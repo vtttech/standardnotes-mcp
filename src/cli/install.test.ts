@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // keytar is a top-level import in install.ts. Mock it so the test doesn't
 // dlopen libsecret on the Linux CI runner (which doesn't have it installed).
-vi.mock("@napi-rs/keyring/keytar", () => ({
+vi.mock("@napi-rs/keyring/keytar.js", () => ({
   default: {
     findCredentials: vi.fn(async () => []),
     getPassword: vi.fn(async () => null),

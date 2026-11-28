@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = new Map<string, string>();
 
-vi.mock("@napi-rs/keyring/keytar", () => ({
+vi.mock("@napi-rs/keyring/keytar.js", () => ({
   default: {
     setPassword: vi.fn(async (_s: string, a: string, p: string) => {
       store.set(a, p);

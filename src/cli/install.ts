@@ -5,7 +5,7 @@ import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
-import keytar from "@napi-rs/keyring/keytar";
+import keytar from "@napi-rs/keyring/keytar.js";
 
 const KEYCHAIN_SERVICE = process.env.KEYCHAIN_SERVICE ?? "mcp-standardnotes";
 

@@ -1,4 +1,4 @@
-import keytar from "@napi-rs/keyring/keytar";
+import keytar from "@napi-rs/keyring/keytar.js";
 
 const SERVICE = process.env.KEYCHAIN_SERVICE ?? "mcp-standardnotes";
 
