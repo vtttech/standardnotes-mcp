@@ -18,7 +18,7 @@ Private stdio MCP server giving Lumo (or any MCP client) end-to-end encrypted re
 ## Setup
 
 ```bash
-git clone https://github.com/vtttech/vtt-standardnotes-mcp.git
+git clone https://github.com/vtttech/vtttech-standardnotes-mcp.git
 cd vtt-standardnotes-mcp
 npm install
 npm run build
