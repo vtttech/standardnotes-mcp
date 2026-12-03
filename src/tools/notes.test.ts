@@ -538,7 +538,9 @@ describe("batch tools", () => {
     });
     const confirmBatchDelete = vi.fn(async () => true);
     const h = registerNoteHandlers(c, { confirmBatchDelete });
-    const res = await h.notes_delete_many({ uuids: [uuid, "other"] });
+    const res = await h.notes_delete_many({
+      uuids: [uuid, "22222222-2222-4222-8222-222222222222"],
+    });
     expect(confirmBatchDelete).toHaveBeenCalledWith(2, false);
     expect(res).toMatchObject({
       ok: false,
