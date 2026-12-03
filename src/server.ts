@@ -48,6 +48,7 @@ import {
   tasksInput,
   taskToggleInput,
 } from "./tools/tasks.js";
+import { exportInput, registerExportHandlers } from "./tools/export.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -366,6 +367,18 @@ export async function startServer(): Promise<void> {
     taskToggleInput.shape,
     wrap(tk.notes_task_toggle),
   );
+
+  // vault_export writes DECRYPTED notes to disk — only registered when the
+  // operator opted in with SN_ALLOW_EXPORT.
+  if (config.allowExport) {
+    const x = registerExportHandlers(client, config.exportDir);
+    registerTool(
+      "vault_export",
+      "Use this when the user asks for a backup or export of their notes as files. Writes decrypted notes as markdown files (plus index.json) into an absolute directory; `tag` limits it to one folder subtree. Protected notes are skipped. This writes PLAINTEXT to disk — confirm the destination with the user first.",
+      exportInput.shape,
+      wrap(x.vault_export),
+    );
+  }
 
   server.resource(
     "tags",

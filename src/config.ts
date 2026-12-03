@@ -21,6 +21,12 @@ export interface ServerConfig {
   deleteElicitation: boolean;
   /** Frontmatter `ai:` governance enforcement. Default true; SN_GOVERNANCE=off disables. */
   governance: boolean;
+  /**
+   * vault_export writes DECRYPTED notes to disk — off unless SN_ALLOW_EXPORT
+   * is set. SN_EXPORT_DIR optionally confines exports to one directory tree.
+   */
+  allowExport: boolean;
+  exportDir: string | null;
 }
 
 function parseBool(raw: string | undefined): boolean {
@@ -49,6 +55,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     },
     deleteElicitation: parseBool(env.SN_DELETE_ELICITATION),
     governance: !(govRaw === "off" || govRaw === "false" || govRaw === "0"),
+    allowExport: parseBool(env.SN_ALLOW_EXPORT),
+    exportDir:
+      env.SN_EXPORT_DIR !== undefined && env.SN_EXPORT_DIR.trim() !== ""
+        ? env.SN_EXPORT_DIR.trim()
+        : null,
   };
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   logger.info("Server policy", {
@@ -61,6 +72,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       : "none",
     deleteElicitation: config.deleteElicitation,
     governance: config.governance,
+    allowExport: config.allowExport,
+    exportDir: config.exportDir,
   });
   return config;
 }
