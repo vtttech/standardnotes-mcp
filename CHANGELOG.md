@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-03
+
+Obsidian-parity round two: Smart Views, batch operations, frontmatter with AI governance, journal tools, vault-wide tasks, export, and note history.
+
+### Added
+- **Smart Views**: your SN saved searches are decrypted and runnable — `smartviews_list` (with readable filter summaries) and `smartviews_notes` (evaluate a view locally). `notes_query` runs ad-hoc SN predicate JSON (and/or/not trees; =, !=, comparisons, startsWith, includes, ReDoS-guarded matches, in).
+- **Batch tools**: `notes_update_many` / `notes_delete_many` — up to 50 notes in one sync push, per-note failure reporting, single batch delete confirmation under `SN_DELETE_ELICITATION`.
+- **Frontmatter**: `notes_frontmatter` get/set/delete on markdown YAML blocks via line surgery (only the target key's lines change).
+- **AI governance**: `ai: read-only` / `ai: no-access` frontmatter is enforced in the client — read-only notes reject all writes; no-access notes are hidden everywhere. `SN_GOVERNANCE=off` disables.
+- **Daily journal**: `daily_list` / `daily_append`, interoperating with the SN Daily view (notes grouped by creation date; appends create today's `Journal YYYY-MM-DD` note, which appears in the app's Daily view).
+- **Tasks**: `notes_tasks` finds markdown checkboxes across the vault (filter by tag/note, open-only by default); `notes_task_toggle` checks them off.
+- **Export**: `vault_export` writes decrypted notes as markdown + `index.json`. Opt-in via `SN_ALLOW_EXPORT`, confinable with `SN_EXPORT_DIR`; protected notes are never exported.
+- **Note history**: `notes_history`, `notes_revision_get`, `notes_revision_restore` — list, read, and restore server-kept revisions (subscription-gated upstream).
+- Notes now expose and preserve `archived` and `pinned` (settable via `notes_update`).
+
+### Fixed
+- `archived`/`pinned` flags were silently stripped when a note was edited via MCP (content is rebuilt on encrypt; the flags are now carried through).
+
 ## [1.2.0] - 2026-12-03
 
 Robustness pass modeled on the leading Obsidian MCP servers: surgical edits, real search, safety rails, and MCP resources/prompts. All new behavior is opt-in; defaults are unchanged.

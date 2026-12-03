@@ -144,6 +144,14 @@ In Lumo's MCP server settings, add a server:
 | `notes_replace_in` | Find-and-replace inside one note: literal or regex, per-rule case/replace-all, replacement counts in the result |
 | `notes_delete` | Trash a note (recoverable) or purge with `permanent: true` |
 | `notes_stats` | Vault stats: counts, sizes, oldest/newest/largest note, decrypt failures |
+| `notes_update_many` / `notes_delete_many` | Patch or trash up to 50 notes in one sync push, per-note failure reporting |
+| `notes_frontmatter` | Get/set/delete YAML frontmatter keys (line-surgery; the rest of the block is preserved byte-for-byte) |
+| `smartviews_list` / `smartviews_notes` | List your SN Smart Views (saved searches) and run one — the saved predicate is evaluated locally |
+| `notes_query` | Ad-hoc structured queries with SN's predicate JSON (keypath/operator/value trees over title, text, trashed, archived, pinned, noteType, tagsCount…) |
+| `daily_list` / `daily_append` | Journal tools that interop with the SN Daily view (which groups notes by creation date): list a day's notes, append to today's journal note or create it |
+| `notes_tasks` / `notes_task_toggle` | Find markdown checkbox tasks across the vault (open by default, filter by tag/note) and check them off |
+| `notes_history` / `notes_revision_get` / `notes_revision_restore` | List server-kept revisions of a note, read a past version, or restore it (requires a subscription tier with note history) |
+| `vault_export` | Export decrypted notes as markdown files + index.json. Only registered when `SN_ALLOW_EXPORT=true` |
 | `tags_list` / `tags_get` / `tags_create` / `tags_update` / `tags_delete` | Full tag (folder) CRUD, including nesting via `parent` |
 | `tags_attach` / `tags_detach` | Link/unlink tags to notes |
 | `sync` | Force a sync with the server |
@@ -171,6 +179,25 @@ Mutating note tools return `previousSizeInBytes` / `currentSizeInBytes` so an ac
 | `SN_READ_TAGS` | unset | Comma-separated tag titles/uuids. When set, ONLY notes under these tags (and their subtrees) are readable. |
 | `SN_DENY_TAGS` | unset | Comma-separated tag titles/uuids to withhold from reads (subtree-aware). Deny wins over `SN_READ_TAGS`. Out-of-scope notes appear as "not found". |
 | `SN_DELETE_ELICITATION` | `false` | `true` = `notes_delete` asks the user to confirm via an elicitation prompt (needs a client that supports elicitation; without one, delete stays immediate). |
+| `SN_GOVERNANCE` | `on` | Frontmatter AI governance: notes with `ai: read-only` reject every AI write; notes with `ai: no-access` are hidden entirely (filtered from list/search/query, read as "not found"). `off` disables enforcement. |
+| `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` — it writes DECRYPTED notes to disk, so it is opt-in. |
+| `SN_EXPORT_DIR` | unset | Confine `vault_export` destinations to this directory tree. |
+
+## AI governance
+
+Any note can declare how the AI may treat it via a YAML frontmatter key:
+
+```yaml
+---
+ai: read-only   # readable, but no MCP tool may modify it
+---
+```
+
+- `ai: ok` (or absent) — full access.
+- `ai: read-only` — readable; every write path (including batch tools) refuses with a `governance_read_only` error.
+- `ai: no-access` — hidden: filtered from list/search/query results; reads and writes fail as "not found".
+
+Enforcement lives in the client, not in prompts — it holds no matter what the agent is instructed to do. Combined with `SN_READ_TAGS`/`SN_DENY_TAGS` (which control *where* the AI can go), this controls *what it may do* once there.
 
 ## Auth lifecycle
 
