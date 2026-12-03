@@ -1,0 +1,93 @@
+import type { DecryptedTag } from "./protocol004.js";
+import { subtreeTagUuids } from "./tagHierarchy.js";
+import { logger } from "../security/logger.js";
+
+/**
+ * Tag-based read scoping — the Standard Notes analog of the Obsidian MCP's
+ * path policy. SN's folder hierarchy is tags, so scope entries are tag
+ * titles or uuids; a note is "under" a tag when any tag in that tag's
+ * subtree references it.
+ *
+ * Semantics (mirroring cyanheads/obsidian-mcp-server):
+ *   - readTags: when set, ONLY notes under these tags are readable
+ *   - denyTags: notes under these tags are withheld, overriding readTags
+ *   - no restrictions → `null` scope (zero filtering cost)
+ * Unknown tag names are skipped with a warning rather than failing every
+ * call — a renamed tag shouldn't brick the server.
+ */
+export interface TagScopeConfig {
+  readTags: string[] | null;
+  denyTags: string[];
+}
+
+export interface ResolvedScope {
+  /** null = unrestricted reads; otherwise only these note uuids are readable */
+  allow: Set<string> | null;
+  /** notes under denied tags — never readable */
+  deny: Set<string>;
+  /** tag uuids that must be hidden from tag listings (denied subtrees) */
+  hiddenTags: Set<string>;
+}
+
+function resolveTag(
+  tags: Map<string, DecryptedTag>,
+  name: string,
+): DecryptedTag | null {
+  return (
+    tags.get(name) ??
+    [...tags.values()].find(
+      (t) => t.title.toLowerCase() === name.toLowerCase(),
+    ) ??
+    null
+  );
+}
+
+function notesUnder(
+  tags: Map<string, DecryptedTag>,
+  names: string[],
+  label: string,
+): { notes: Set<string>; tagUuids: Set<string> } {
+  const notes = new Set<string>();
+  const tagUuids = new Set<string>();
+  for (const name of names) {
+    const matched = resolveTag(tags, name);
+    if (!matched) {
+      logger.warn(`Scope entry "${name}" (${label}) matches no tag; skipping`);
+      continue;
+    }
+    for (const uuid of subtreeTagUuids(tags, matched.uuid)) {
+      tagUuids.add(uuid);
+      const t = tags.get(uuid);
+      if (!t) continue;
+      for (const r of t.references) {
+        if (r.content_type === "Note") notes.add(r.uuid);
+      }
+    }
+  }
+  return { notes, tagUuids };
+}
+
+/**
+ * Resolve the configured scope against the current tag cache. Returns null
+ * when no scoping is configured so callers can skip filtering entirely.
+ * Re-resolved per call: tag membership changes with every sync.
+ */
+export function resolveScope(
+  tags: Map<string, DecryptedTag>,
+  scope: TagScopeConfig,
+): ResolvedScope | null {
+  if (scope.readTags === null && scope.denyTags.length === 0) return null;
+  const allow =
+    scope.readTags !== null
+      ? notesUnder(tags, scope.readTags, "SN_READ_TAGS").notes
+      : null;
+  const denied = notesUnder(tags, scope.denyTags, "SN_DENY_TAGS");
+  return { allow, deny: denied.notes, hiddenTags: denied.tagUuids };
+}
+
+export function scopeAllows(scope: ResolvedScope | null, noteUuid: string): boolean {
+  if (scope === null) return true;
+  if (scope.deny.has(noteUuid)) return false;
+  if (scope.allow !== null && !scope.allow.has(noteUuid)) return false;
+  return true;
+}

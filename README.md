@@ -135,13 +135,27 @@ In Lumo's MCP server settings, add a server:
 
 | Tool | What it does |
 |---|---|
-| `notes_list` / `notes_search` / `notes_get` | Browse, search, read notes (filter by tag with `tag: "<uuid-or-title>"`) |
-| `notes_create` / `notes_update` / `notes_delete` | Write notes (markdown, super, code, rich-text, task, spreadsheet, plain-text) |
-| `notes_create_many` | Batch-create up to 50 notes in one sync push |
-| `notes_stats` | Vault stats: counts, sizes, oldest/newest/largest note |
-| `tags_list` / `tags_get` / `tags_create` / `tags_update` / `tags_delete` | Full tag CRUD |
+| `notes_list` | Browse notes, most recently updated first (filter by folder with `tag: "<uuid-or-title>"`, `includeDescendants` for subtrees) |
+| `notes_search` | Full-text search: `text` mode (all words must match) or `regex` mode; filters for tag, noteType, updatedAfter/Before, trashed; snippet windows around matches; cursor pagination |
+| `notes_get` | Read one note. `format`: `content` (default), `full` (tags/timestamps/flags), `outline` (heading map), `section` (one heading's body) |
+| `notes_create` / `notes_create_many` | Create one note, or up to 50 in one sync push (markdown, super, code, rich-text, task, spreadsheet, plain-text) |
+| `notes_update` | Replace a note's body/title/type/tags, or restore it from trash (`trashed: false`) |
+| `notes_append` | Insert text without resending the body — whole note or one markdown heading section (`"Parent::Child"`), append or prepend |
+| `notes_replace_in` | Find-and-replace inside one note: literal or regex, per-rule case/replace-all, replacement counts in the result |
+| `notes_delete` | Trash a note (recoverable) or purge with `permanent: true` |
+| `notes_stats` | Vault stats: counts, sizes, oldest/newest/largest note, decrypt failures |
+| `tags_list` / `tags_get` / `tags_create` / `tags_update` / `tags_delete` | Full tag (folder) CRUD, including nesting via `parent` |
 | `tags_attach` / `tags_detach` | Link/unlink tags to notes |
 | `sync` | Force a sync with the server |
+
+Mutating note tools return `previousSizeInBytes` / `currentSizeInBytes` so an accidental clobber is visible without a re-read. Section-targeted tools work on plain-text/markdown bodies; `super` (rich-text JSON) notes are whole-body-only.
+
+## Resources & prompts
+
+- `sn://notes/{uuid}` — full note by uuid
+- `sn://tags` — uncapped tag snapshot with note counts
+- `sn://status` — sync state, cache age, decrypt failures, active policy
+- Prompts: `summarize-note`, `weekly-review`, `inbox-triage`
 
 ## Configuration
 
@@ -151,6 +165,12 @@ In Lumo's MCP server settings, add a server:
 | `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server. Change for self-hosted. |
 | `KEYCHAIN_SERVICE` | `mcp-standardnotes` | Keychain service name (useful for multiple accounts). |
 | `SN_CERT_FINGERPRINT` | unset | SHA-256 TLS cert pin for self-hosted servers. See docs/self-hosted.md. |
+| `SN_CACHE_TTL_MS` | `30000` | Read-cache freshness window. `0` = re-sync before every read, `-1` = never. Writes always sync first regardless. |
+| `SN_TIMEZONE` | `America/Los_Angeles` | IANA timezone for date-only search filters (`updatedAfter`/`updatedBefore`). |
+| `SN_READ_ONLY` | `false` | `true` = write tools are not registered at all; the agent only sees read tools. |
+| `SN_READ_TAGS` | unset | Comma-separated tag titles/uuids. When set, ONLY notes under these tags (and their subtrees) are readable. |
+| `SN_DENY_TAGS` | unset | Comma-separated tag titles/uuids to withhold from reads (subtree-aware). Deny wins over `SN_READ_TAGS`. Out-of-scope notes appear as "not found". |
+| `SN_DELETE_ELICITATION` | `false` | `true` = `notes_delete` asks the user to confirm via an elicitation prompt (needs a client that supports elicitation; without one, delete stays immediate). |
 
 ## Auth lifecycle
 

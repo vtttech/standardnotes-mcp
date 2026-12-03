@@ -36,7 +36,7 @@ function fullNote(over: Partial<Note> = {}): Note {
 function fakeClient(): SnClient {
   return {
     listNotes: vi.fn(async () => []),
-    searchNotes: vi.fn(async () => []),
+    searchNotes: vi.fn(async () => ({ hits: [], totalCount: 0, nextCursor: null })),
     getNote: vi.fn(async () => null),
     createNote: vi.fn(async () => "11111111-1111-4111-8111-111111111111"),
     createNotesBatch: vi.fn(async () => [
@@ -45,7 +45,24 @@ function fakeClient(): SnClient {
         title: "t",
       },
     ]),
-    updateNote: vi.fn(async () => undefined),
+    updateNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 8,
+    })),
+    appendNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 12,
+    })),
+    replaceInNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 6,
+      totalReplacements: 2,
+      perReplacement: [{ find: "a", count: 2 }],
+    })),
+    getSection: vi.fn(async () => "section body"),
+    getOutline: vi.fn(async () => [
+      { level: 1, title: "H", path: ["H"] },
+    ]),
     deleteNote: vi.fn(async () => undefined),
     stats: vi.fn(async () => ({
       notes: { total: 0, active: 0, trashed: 0 },
@@ -246,12 +263,32 @@ describe("protected/locked enforcement", () => {
 
   it("notes_search masks protected matches the same way notes_list does", async () => {
     const c = fakeClient();
-    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
-      summary({ uuid, title: "Secret", preview: "very sensitive", protected: true }),
-    ]);
+    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      hits: [
+        {
+          ...summary({
+            uuid,
+            title: "Secret",
+            preview: "very sensitive",
+            protected: true,
+          }),
+          matches: [{ snippet: "very sensitive context", index: 0 }],
+          totalMatches: 1,
+          truncated: false,
+        },
+      ],
+      totalCount: 1,
+      nextCursor: null,
+    });
     const h = registerNoteHandlers(c);
-    const result = await h.notes_search({ query: "x" }) as NoteSummary[];
-    expect(result[0]).toMatchObject({ title: "[Protected]", preview: "" });
+    const result = (await h.notes_search({ query: "x" })) as {
+      hits: Array<NoteSummary & { matches: unknown[] }>;
+    };
+    expect(result.hits[0]).toMatchObject({
+      title: "[Protected]",
+      preview: "",
+      matches: [],
+    });
   });
 
   it("notes_get refuses to surface the body of a protected note", async () => {
@@ -269,7 +306,7 @@ describe("protected/locked enforcement", () => {
       fullNote({ locked: true, text: "recipe body" }),
     );
     const h = registerNoteHandlers(c);
-    const result = await h.notes_get({ uuid }) as Note;
+    const result = await h.notes_get({ uuid, format: "full" }) as Note;
     expect(result.text).toBe("recipe body");
     expect(result.locked).toBe(true);
   });
@@ -316,5 +353,140 @@ describe("protected/locked enforcement", () => {
     const h = registerNoteHandlers(c);
     await expect(h.notes_delete({ uuid })).rejects.toThrow(/edit-locked/i);
     expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("surgical edit tools", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("notes_append passes args through and returns size deltas", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_append({
+      uuid,
+      content: "new line",
+      position: "append",
+      section: "Log",
+    });
+    expect(c.appendNote).toHaveBeenCalledWith({
+      uuid,
+      content: "new line",
+      position: "append",
+      section: "Log",
+    });
+    expect(res).toEqual({
+      ok: true,
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 12,
+    });
+    expect(c.sync).toHaveBeenCalled();
+  });
+
+  it("notes_append defaults position to append", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    await h.notes_append({ uuid, content: "x" });
+    expect(c.appendNote).toHaveBeenCalledWith(
+      expect.objectContaining({ position: "append" }),
+    );
+  });
+
+  it("notes_append refuses a locked note", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      fullNote({ locked: true }),
+    );
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_append({ uuid, content: "x" })).rejects.toThrow(
+      /edit-locked/i,
+    );
+    expect(c.appendNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_replace_in returns per-rule counts", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_replace_in({
+      uuid,
+      replacements: [{ find: "a", replace: "b" }],
+    });
+    expect(c.replaceInNote).toHaveBeenCalledWith({
+      uuid,
+      replacements: [
+        {
+          find: "a",
+          replace: "b",
+          useRegex: false,
+          caseSensitive: true,
+          replaceAll: true,
+        },
+      ],
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      totalReplacements: 2,
+      perReplacement: [{ find: "a", count: 2 }],
+    });
+  });
+
+  it("notes_update accepts trashed=false (restore) and returns size deltas", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      fullNote({ trashed: true }),
+    );
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_update({ uuid, trashed: false });
+    expect(c.updateNote).toHaveBeenCalledWith(
+      expect.objectContaining({ uuid, trashed: false }),
+    );
+    expect(res).toEqual({
+      ok: true,
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 8,
+    });
+  });
+
+  it("notes_update still rejects an empty patch", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_update({ uuid })).rejects.toThrow();
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("delete confirmation (SN_DELETE_ELICITATION)", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("cancels the delete when confirmation is declined", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const h = registerNoteHandlers(c, {
+      confirmDelete: async () => false,
+    });
+    const res = await h.notes_delete({ uuid });
+    expect(res).toEqual({ ok: false, cancelled: true });
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("deletes when confirmation is accepted", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const confirmDelete = vi.fn(async () => true);
+    const h = registerNoteHandlers(c, { confirmDelete });
+    const res = await h.notes_delete({ uuid });
+    expect(confirmDelete).toHaveBeenCalled();
+    expect(c.deleteNote).toHaveBeenCalledWith(uuid, false);
+    expect(res).toMatchObject({ ok: true });
+  });
+
+  it("without confirmDelete, delete stays immediate", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const h = registerNoteHandlers(c);
+    await h.notes_delete({ uuid });
+    expect(c.deleteNote).toHaveBeenCalled();
   });
 });

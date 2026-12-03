@@ -28,6 +28,24 @@ export interface NoteSummary {
   noteType: NoteType;
 }
 
+export interface SizeDelta {
+  previousSizeInBytes: number;
+  currentSizeInBytes: number;
+}
+
+export interface ReplacementSpec {
+  find: string;
+  replace: string;
+  useRegex: boolean;
+  caseSensitive: boolean;
+  replaceAll: boolean;
+}
+
+export interface ReplaceInResult extends SizeDelta {
+  totalReplacements: number;
+  perReplacement: Array<{ find: string; count: number }>;
+}
+
 export interface Note {
   uuid: string;
   title: string;
@@ -59,6 +77,33 @@ export interface Tag {
   updatedAt: string;
   noteUuids: string[];
   parentUuid: string | null;
+}
+
+export interface SearchHit extends NoteSummary {
+  matches: Array<{ snippet: string; index: number }>;
+  totalMatches: number;
+  truncated: boolean;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  totalCount: number;
+  nextCursor: string | null;
+}
+
+export interface SearchOptions {
+  query: string;
+  mode: "text" | "regex";
+  limit: number;
+  cursor?: string;
+  contextLength: number;
+  maxMatchesPerHit: number;
+  tag?: string;
+  includeDescendants: boolean;
+  noteType?: NoteType;
+  updatedAfter?: number;
+  updatedBefore?: number;
+  includeTrashed: boolean;
 }
 
 export interface VaultStats {

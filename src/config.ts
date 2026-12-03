@@ -1,0 +1,61 @@
+import { logger } from "./security/logger.js";
+import type { TagScopeConfig } from "./sn/scope.js";
+
+/**
+ * Startup configuration from environment variables. Everything here is an
+ * opt-in safety rail — with no env vars set, behavior matches previous
+ * releases exactly.
+ *
+ *   SN_READ_ONLY=true        write tools are not registered at all
+ *   SN_READ_TAGS=a,b         only notes under these tags (and their subtree)
+ *                            are readable; comma-separated titles or uuids
+ *   SN_DENY_TAGS=secret      notes under these tags (and their subtree) are
+ *                            withheld from reads; deny wins over read
+ *   SN_DELETE_ELICITATION=true  notes_delete asks the user to confirm first
+ *                            (needs a client with elicitation support; without
+ *                            it, delete stays immediate)
+ */
+export interface ServerConfig {
+  readOnly: boolean;
+  scope: TagScopeConfig;
+  deleteElicitation: boolean;
+}
+
+function parseBool(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  const v = raw.trim().toLowerCase();
+  return v === "true" || v === "1" || v === "yes" || v === "on";
+}
+
+function parseTagList(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const readTags = parseTagList(env.SN_READ_TAGS);
+  const denyTags = parseTagList(env.SN_DENY_TAGS);
+  const config: ServerConfig = {
+    readOnly: parseBool(env.SN_READ_ONLY),
+    scope: {
+      readTags: readTags.length > 0 ? readTags : null,
+      denyTags,
+    },
+    deleteElicitation: parseBool(env.SN_DELETE_ELICITATION),
+  };
+  const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
+  logger.info("Server policy", {
+    readOnly: config.readOnly,
+    tagScope: scoped
+      ? {
+          readTags: config.scope.readTags,
+          denyTags: config.scope.denyTags,
+        }
+      : "none",
+    deleteElicitation: config.deleteElicitation,
+  });
+  return config;
+}
