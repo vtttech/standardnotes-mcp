@@ -115,6 +115,8 @@ export const updateInput = z
       .boolean()
       .optional()
       .describe("Set true to trash the note, false to restore from trash"),
+    archived: z.boolean().optional().describe("Archive / unarchive the note"),
+    pinned: z.boolean().optional().describe("Pin / unpin the note"),
   })
   .refine(
     (v) =>
@@ -122,9 +124,12 @@ export const updateInput = z
       v.text !== undefined ||
       v.noteType !== undefined ||
       v.tags !== undefined ||
-      v.trashed !== undefined,
+      v.trashed !== undefined ||
+      v.archived !== undefined ||
+      v.pinned !== undefined,
     {
-      message: "provide at least one of title, text, noteType, tags, or trashed",
+      message:
+        "provide at least one of title, text, noteType, tags, trashed, archived, or pinned",
     },
   );
 

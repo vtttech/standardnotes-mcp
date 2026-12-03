@@ -29,6 +29,12 @@ import {
   tagsListInput,
   tagsUpdateInput,
 } from "./tools/tags.js";
+import {
+  notesQueryInput,
+  registerSmartViewHandlers,
+  smartviewsListInput,
+  smartviewsNotesInput,
+} from "./tools/smartviews.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -92,6 +98,7 @@ export async function startServer(): Promise<void> {
 
   const h = registerNoteHandlers(client, { confirmDelete });
   const t = registerTagHandlers(client);
+  const sv = registerSmartViewHandlers(client);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -260,6 +267,24 @@ export async function startServer(): Promise<void> {
     "Use this when results look stale — e.g. the user just edited notes in the Standard Notes app and doesn't see the changes — to force a full re-sync. Normally unnecessary: every write already syncs first.",
     syncInput.shape,
     wrap(t.sync),
+  );
+  registerTool(
+    "smartviews_list",
+    "Use this when the user asks about their Smart Views / saved searches (\"what views do I have\"). Returns uuid/title plus a readable summary of each view's filter.",
+    smartviewsListInput.shape,
+    wrap(sv.smartviews_list),
+  );
+  registerTool(
+    "smartviews_notes",
+    "Use this when the user wants the notes inside one of their Smart Views (\"show me my Action items view\"). `view` takes the view's uuid or title. The saved filter is evaluated locally against the decrypted vault. Returns matching note summaries with totalCount; page with limit/offset.",
+    smartviewsNotesInput.shape,
+    wrap(sv.smartviews_notes),
+  );
+  registerTool(
+    "notes_query",
+    "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, protected, noteType, tagsCount. Do NOT use for keyword search — use notes_search.",
+    notesQueryInput.shape,
+    wrap(sv.notes_query),
   );
 
   server.resource(

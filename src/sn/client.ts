@@ -3,6 +3,7 @@ import * as http from "./http.js";
 import {
   decryptItemsKey,
   decryptNote,
+  decryptSmartView,
   decryptTag,
   deriveRootKey,
   encryptNote,
@@ -11,6 +12,7 @@ import {
   normalizeSuperText,
   type DecryptedItemsKey,
   type DecryptedNote,
+  type DecryptedSmartView,
   type DecryptedTag,
   type KeyParams004,
   type RootKey,
@@ -34,6 +36,8 @@ import type {
   SearchOptions,
   SearchResult,
   SizeDelta,
+  SmartViewResult,
+  SmartViewSummary,
   Tag,
   TagSummary,
   VaultStats,
@@ -42,6 +46,12 @@ import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
+import {
+  evaluatePredicate,
+  isPredicateJson,
+  notePredicateTarget,
+  summarizePredicate,
+} from "./predicates.js";
 import {
   resolveScope,
   scopeAllows,
@@ -85,6 +95,8 @@ export interface SnClient {
     noteType?: NoteType;
     tags?: string[];
     trashed?: boolean;
+    archived?: boolean;
+    pinned?: boolean;
   }): Promise<SizeDelta>;
   appendNote(input: {
     uuid: string;
@@ -115,6 +127,15 @@ export interface SnClient {
   deleteTag(uuid: string): Promise<void>;
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
+  listSmartViews(): Promise<SmartViewSummary[]>;
+  runSmartView(
+    idOrTitle: string,
+    opts: { limit: number; offset: number },
+  ): Promise<SmartViewResult>;
+  runPredicateQuery(
+    predicate: unknown,
+    opts: { limit: number; offset: number },
+  ): Promise<SmartViewResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
 }
 
@@ -135,6 +156,7 @@ interface ClientState {
   defaultItemsKeyUuid: string | null;
   notesCache: Map<string, DecryptedNote>;
   tagsCache: Map<string, DecryptedTag>;
+  smartViewsCache: Map<string, DecryptedSmartView>;
   encryptedItemsRaw: Map<string, http.RawItem>;
   syncToken: string | null;
   // Timestamp (ms) of the last successful fullSync — drives ensureFresh's
@@ -224,6 +246,7 @@ export async function createClientFromLogin(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
+    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     syncToken: null,
     lastSyncAt: 0,
@@ -278,6 +301,7 @@ export async function createClientFromSession(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
+    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     // Always start with a null syncToken on cold boot — incremental sync
     // skips items_keys (they rarely change), and we have nothing in
@@ -365,6 +389,7 @@ async function fullSync(state: ClientState): Promise<void> {
         state.encryptedItemsRaw.delete(item.uuid);
         state.notesCache.delete(item.uuid);
         state.tagsCache.delete(item.uuid);
+        state.smartViewsCache.delete(item.uuid);
         state.itemsKeys.delete(item.uuid);
         continue;
       }
@@ -433,6 +458,20 @@ async function fullSync(state: ClientState): Promise<void> {
     }
   }
 
+  // Fourth pass: decrypt smart views (saved searches). Non-fatal on failure —
+  // a broken view shouldn't block vault access.
+  for (const item of state.encryptedItemsRaw.values()) {
+    if (item.content_type !== "SN|SmartView") continue;
+    try {
+      const view = await decryptSmartView(item, itemsKeyBytesByUuid);
+      state.smartViewsCache.set(view.uuid, view);
+    } catch (err) {
+      logger.warn(`Failed to decrypt smart view ${item.uuid}`, {
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   state.lastSyncAt = Date.now();
 
   logger.info("Sync complete", {
@@ -461,6 +500,8 @@ function toSummary(n: DecryptedNote): NoteSummary {
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
+    archived: n.archived,
+    pinned: n.pinned,
     noteType: n.noteType,
   };
 }
@@ -491,6 +532,8 @@ function toFullNote(
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
+    archived: n.archived,
+    pinned: n.pinned,
     tags: tagsForNote(n.uuid, tagsCache),
     noteType: n.noteType,
   };
@@ -548,6 +591,8 @@ function buildClient(state: ClientState): SnClient {
       title: string;
       text: string;
       trashed: boolean;
+      archived: boolean;
+      pinned: boolean;
       noteType: NoteType;
     },
     attempt: number,
@@ -760,6 +805,8 @@ function buildClient(state: ClientState): SnClient {
       title: existing.title,
       text: nextText,
       trashed: existing.trashed,
+      archived: existing.archived,
+      pinned: existing.pinned,
       noteType: existing.noteType,
     };
     const saved = await submitNoteUpdate(uuid, merged, 0);
@@ -845,6 +892,39 @@ function buildClient(state: ClientState): SnClient {
       `Note ${uuid} not found`,
       "Run notes_search or notes_list to find the note's uuid.",
     );
+
+  const tagsCountFor = (noteUuid: string): number => {
+    let count = 0;
+    for (const tag of state.tagsCache.values()) {
+      if (
+        tag.references.some(
+          (r) => r.uuid === noteUuid && r.content_type === "Note",
+        )
+      ) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  // Shared evaluation for smart views and ad-hoc predicate queries:
+  // scope-filtered, predicate-matched, sorted by recency, paginated.
+  const runPredicate = (
+    predicate: Parameters<typeof evaluatePredicate>[0],
+    { limit, offset }: { limit: number; offset: number },
+  ): { notes: NoteSummary[]; totalCount: number } => {
+    const sc = currentScope();
+    const matched = [...state.notesCache.values()]
+      .filter((n) => scopeAllows(sc, n.uuid))
+      .filter((n) =>
+        evaluatePredicate(predicate, notePredicateTarget(n, tagsCountFor(n.uuid))),
+      )
+      .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
+    return {
+      notes: matched.slice(offset, offset + limit).map(toSummary),
+      totalCount: matched.length,
+    };
+  };
 
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
@@ -1010,6 +1090,8 @@ function buildClient(state: ClientState): SnClient {
         trashed: false,
         protected: false,
         locked: false,
+        archived: false,
+        pinned: false,
         noteType: resolvedType,
         createdAt: saved.created_at ?? nowIso,
         updatedAt: saved.updated_at ?? nowIso,
@@ -1093,6 +1175,8 @@ function buildClient(state: ClientState): SnClient {
           trashed: false,
           protected: false,
           locked: false,
+          archived: false,
+          pinned: false,
           noteType: p.noteType,
           createdAt: saved.created_at ?? nowIso,
           updatedAt: saved.updated_at ?? nowIso,
@@ -1113,7 +1197,7 @@ function buildClient(state: ClientState): SnClient {
       return prepared.map((p) => ({ uuid: p.uuid, title: p.title }));
     },
 
-    async updateNote({ uuid, title, text, noteType, tags, trashed }) {
+    async updateNote({ uuid, title, text, noteType, tags, trashed, archived, pinned }) {
       // Sync inconditionnel avant mutation : sinon on peut écraser une
       // révision plus récente produite par une autre instance du serveur
       // (cf. intakes/mcp-standardnotes-cache-staleness.md).
@@ -1130,7 +1214,11 @@ function buildClient(state: ClientState): SnClient {
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
       const contentChanged =
-        title !== undefined || text !== undefined || noteType !== undefined;
+        title !== undefined ||
+        text !== undefined ||
+        noteType !== undefined ||
+        (archived !== undefined && archived !== existing.archived) ||
+        (pinned !== undefined && pinned !== existing.pinned);
       const trashChanged =
         trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
@@ -1146,6 +1234,8 @@ function buildClient(state: ClientState): SnClient {
           title: title ?? existing.title,
           text: nextText,
           trashed: trashed ?? existing.trashed,
+          archived: archived ?? existing.archived,
+          pinned: pinned ?? existing.pinned,
           noteType: nextType,
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
@@ -1248,6 +1338,8 @@ function buildClient(state: ClientState): SnClient {
             title: merged.title,
             text: merged.text,
             trashed: true,
+            archived: merged.archived,
+            pinned: merged.pinned,
             noteType: merged.noteType,
           },
           {
@@ -1402,6 +1494,59 @@ function buildClient(state: ClientState): SnClient {
     async detachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
       await detachTagInternal(noteUuid, tagUuid);
+    },
+
+    async listSmartViews() {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      return [...state.smartViewsCache.values()]
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((v) => ({
+          uuid: v.uuid,
+          title: v.title,
+          predicateSummary: summarizePredicate(v.predicate),
+          updatedAt: v.updatedAt,
+        }));
+    },
+
+    async runSmartView(idOrTitle, { limit, offset }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const view =
+        state.smartViewsCache.get(idOrTitle) ??
+        [...state.smartViewsCache.values()].find(
+          (v) => v.title.toLowerCase() === idOrTitle.toLowerCase(),
+        );
+      if (!view) {
+        const available = [...state.smartViewsCache.values()]
+          .map((v) => v.title)
+          .join(", ");
+        throw new ToolError(
+          "smartview_not_found",
+          `No smart view matches "${idOrTitle}".` +
+            (available ? ` Available: ${available}.` : " No smart views exist."),
+          "Run smartviews_list to see the saved views, or use notes_query for an ad-hoc predicate.",
+        );
+      }
+      if (!isPredicateJson(view.predicate)) {
+        throw new ToolError(
+          "predicate_invalid",
+          `Smart view "${view.title}" has no usable predicate.`,
+          "The view may have been created by an unsupported client. Use notes_query with an explicit predicate instead.",
+        );
+      }
+      const result = runPredicate(view.predicate, { limit, offset });
+      return { view: { uuid: view.uuid, title: view.title }, ...result };
+    },
+
+    async runPredicateQuery(predicate, { limit, offset }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      if (!isPredicateJson(predicate)) {
+        throw new ToolError(
+          "predicate_invalid",
+          "The predicate must be an object with an `operator` field (leaf: {keypath, operator, value}; compound: {operator: \"and\"|\"or\", value: [...]}).",
+          'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
+        );
+      }
+      return { view: null, ...runPredicate(predicate, { limit, offset }) };
     },
 
     async sync() {
