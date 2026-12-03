@@ -45,6 +45,14 @@ function fakeClient(): SnClient {
         title: "t",
       },
     ]),
+    updateNotesBatch: vi.fn(async () => ({
+      updated: ["11111111-1111-4111-8111-111111111111"],
+      failed: [],
+    })),
+    deleteNotesBatch: vi.fn(async () => ({
+      deleted: ["11111111-1111-4111-8111-111111111111"],
+      failed: [],
+    })),
     updateNote: vi.fn(async () => ({
       previousSizeInBytes: 4,
       currentSizeInBytes: 8,
@@ -488,5 +496,54 @@ describe("delete confirmation (SN_DELETE_ELICITATION)", () => {
     const h = registerNoteHandlers(c);
     await h.notes_delete({ uuid });
     expect(c.deleteNote).toHaveBeenCalled();
+  });
+});
+
+describe("batch tools", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("notes_update_many passes patches through and reports result", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_update_many({
+      updates: [{ uuid, archived: true }],
+    });
+    expect(c.updateNotesBatch).toHaveBeenCalledWith([{ uuid, archived: true }]);
+    expect(res).toMatchObject({ ok: true, updated: [uuid], failed: [] });
+    expect(c.sync).toHaveBeenCalled();
+  });
+
+  it("notes_update_many rejects an empty patch entry", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_update_many({ updates: [{ uuid }] })).rejects.toThrow();
+    expect(c.updateNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete_many respects batch confirmation decline", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c, {
+      confirmBatchDelete: async () => false,
+    });
+    const res = await h.notes_delete_many({ uuids: [uuid] });
+    expect(res).toEqual({ ok: false, cancelled: true });
+    expect(c.deleteNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete_many runs when confirmed and reports failures", async () => {
+    const c = fakeClient();
+    (c.deleteNotesBatch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      deleted: [uuid],
+      failed: [{ uuid: "22222222-2222-4222-8222-222222222222", error: "not found" }],
+    });
+    const confirmBatchDelete = vi.fn(async () => true);
+    const h = registerNoteHandlers(c, { confirmBatchDelete });
+    const res = await h.notes_delete_many({ uuids: [uuid, "other"] });
+    expect(confirmBatchDelete).toHaveBeenCalledWith(2, false);
+    expect(res).toMatchObject({
+      ok: false,
+      deleted: [uuid],
+      failed: [{ uuid: "22222222-2222-4222-8222-222222222222", error: "not found" }],
+    });
   });
 });

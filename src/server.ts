@@ -10,6 +10,7 @@ import {
   createInput,
   createManyInput,
   deleteInput,
+  deleteManyInput,
   getInput,
   listInput,
   registerNoteHandlers,
@@ -17,6 +18,7 @@ import {
   searchInput,
   statsInput,
   updateInput,
+  updateManyInput,
 } from "./tools/notes.js";
 import {
   registerTagHandlers,
@@ -96,7 +98,21 @@ export async function startServer(): Promise<void> {
       }
     : undefined;
 
-  const h = registerNoteHandlers(client, { confirmDelete });
+  const confirmBatchDelete = config.deleteElicitation
+    ? async (count: number, permanent: boolean): Promise<boolean> => {
+        try {
+          const res = await server.server.elicitInput({
+            message: `Delete ${count} note(s)${permanent ? " PERMANENTLY (irreversible)" : " (to trash)"}?`,
+            requestedSchema: { type: "object", properties: {} },
+          });
+          return res.action === "accept";
+        } catch {
+          return true;
+        }
+      }
+    : undefined;
+
+  const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
   const t = registerTagHandlers(client);
   const sv = registerSmartViewHandlers(client);
 
@@ -106,9 +122,11 @@ export async function startServer(): Promise<void> {
     "notes_create",
     "notes_create_many",
     "notes_update",
+    "notes_update_many",
     "notes_append",
     "notes_replace_in",
     "notes_delete",
+    "notes_delete_many",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -198,9 +216,21 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_update",
-    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead.",
+    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), archive/pin it, or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead. For the same change across many notes, use notes_update_many.",
     updateInput.shape,
     wrap(h.notes_update),
+  );
+  registerTool(
+    "notes_update_many",
+    "Use this to apply patches to up to 50 notes in one sync push (\"archive all of these\", \"tag these 20 notes as done\"). Each entry is a notes_update-style patch with a uuid. Per-note failures are reported without aborting the rest.",
+    updateManyInput.shape,
+    wrap(h.notes_update_many),
+  );
+  registerTool(
+    "notes_delete_many",
+    "Use this when the user asks to delete/trash several notes at once. Default moves to trash; permanent=true purges irreversibly — only when explicitly requested. Per-note failures reported without aborting the rest.",
+    deleteManyInput.shape,
+    wrap(h.notes_delete_many),
   );
   registerTool(
     "notes_append",

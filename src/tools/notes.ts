@@ -173,6 +173,19 @@ export const deleteInput = z.object({
   permanent: z.boolean().default(false),
 });
 
+export const updateManyInput = z.object({
+  updates: z
+    .array(updateInput)
+    .min(1)
+    .max(50)
+    .describe("One patch object per note, same fields as notes_update"),
+});
+
+export const deleteManyInput = z.object({
+  uuids: z.array(uuidSchema).min(1).max(50),
+  permanent: z.boolean().default(false),
+});
+
 // `protected` (SN top-level content flag) = the user has marked the note as
 // requiring re-auth to view. We surface it as a masked summary in listings and
 // refuse to read/update/delete the content via MCP — pushing the body into an
@@ -204,6 +217,8 @@ export interface NoteHandlerOptions {
    * note about to be deleted; returning false cancels the delete.
    */
   confirmDelete?: (note: Note) => Promise<boolean>;
+  /** Batch variant: called once with the count before a notes_delete_many. */
+  confirmBatchDelete?: (count: number, permanent: boolean) => Promise<boolean>;
 }
 
 export function registerNoteHandlers(
@@ -323,6 +338,24 @@ export function registerNoteHandlers(
       const result = await client.replaceInNote(args);
       await client.sync();
       return { ok: true, ...result };
+    },
+    notes_update_many: async (raw: unknown) => {
+      const { updates } = updateManyInput.parse(raw);
+      const result = await client.updateNotesBatch(updates);
+      await client.sync();
+      return { ok: result.failed.length === 0, ...result };
+    },
+    notes_delete_many: async (raw: unknown) => {
+      const { uuids, permanent } = deleteManyInput.parse(raw);
+      if (opts.confirmBatchDelete) {
+        const confirmed = await opts.confirmBatchDelete(uuids.length, permanent);
+        if (!confirmed) {
+          return { ok: false, cancelled: true };
+        }
+      }
+      const result = await client.deleteNotesBatch(uuids, permanent);
+      await client.sync();
+      return { ok: result.failed.length === 0, permanent, ...result };
     },
     notes_delete: async (raw: unknown) => {
       const { uuid, permanent } = deleteInput.parse(raw);

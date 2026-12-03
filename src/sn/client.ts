@@ -88,6 +88,28 @@ export interface SnClient {
       tags?: string[];
     }>,
   ): Promise<Array<{ uuid: string; title: string }>>;
+  updateNotesBatch(
+    inputs: Array<{
+      uuid: string;
+      title?: string;
+      text?: string;
+      noteType?: NoteType;
+      tags?: string[];
+      trashed?: boolean;
+      archived?: boolean;
+      pinned?: boolean;
+    }>,
+  ): Promise<{
+    updated: string[];
+    failed: Array<{ uuid: string; error: string }>;
+  }>;
+  deleteNotesBatch(
+    uuids: string[],
+    permanent: boolean,
+  ): Promise<{
+    deleted: string[];
+    failed: Array<{ uuid: string; error: string }>;
+  }>;
   updateNote(input: {
     uuid: string;
     title?: string;
@@ -1195,6 +1217,208 @@ function buildClient(state: ClientState): SnClient {
         }
       }
       return prepared.map((p) => ({ uuid: p.uuid, title: p.title }));
+    },
+
+    async updateNotesBatch(inputs) {
+      // One sync + one push for the whole batch; per-note failures are
+      // collected instead of aborting the rest.
+      await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const failed: Array<{ uuid: string; error: string }> = [];
+      type Prepared = {
+        uuid: string;
+        merged: {
+          uuid: string;
+          title: string;
+          text: string;
+          trashed: boolean;
+          archived: boolean;
+          pinned: boolean;
+          noteType: NoteType;
+        };
+        existing: DecryptedNote;
+        tags?: string[];
+        item: Record<string, unknown>;
+      };
+      const prepared: Prepared[] = [];
+      for (const input of inputs) {
+        const existing = state.notesCache.get(input.uuid);
+        if (!existing || !scopeAllows(sc, input.uuid)) {
+          failed.push({ uuid: input.uuid, error: "not found" });
+          continue;
+        }
+        if (existing.protected || existing.locked) {
+          failed.push({
+            uuid: input.uuid,
+            error: existing.protected ? "protected" : "edit-locked",
+          });
+          continue;
+        }
+        const raw = state.encryptedItemsRaw.get(input.uuid);
+        if (!raw) {
+          failed.push({ uuid: input.uuid, error: "no encrypted record" });
+          continue;
+        }
+        const nextType: NoteType = input.noteType ?? existing.noteType;
+        const nextTextRaw = input.text ?? existing.text;
+        const nextText =
+          nextType === "super" && input.text !== undefined
+            ? normalizeSuperText(input.text)
+            : nextTextRaw;
+        const merged = {
+          uuid: input.uuid,
+          title: input.title ?? existing.title,
+          text: nextText,
+          trashed: input.trashed ?? existing.trashed,
+          archived: input.archived ?? existing.archived,
+          pinned: input.pinned ?? existing.pinned,
+          noteType: nextType,
+        };
+        const encrypted = await encryptNote(merged, {
+          uuid: defaultItemsKey().uuid,
+          itemsKey: defaultItemsKey().itemsKey,
+        });
+        prepared.push({
+          uuid: input.uuid,
+          merged,
+          existing,
+          tags: input.tags,
+          item: {
+            ...raw,
+            content: encrypted.content,
+            enc_item_key: encrypted.enc_item_key,
+            items_key_id: encrypted.items_key_id,
+            updated_at: new Date().toISOString(),
+            updated_at_timestamp: raw.updated_at_timestamp,
+          },
+        });
+      }
+      if (prepared.length > 0) {
+        const res = await pushItems(prepared.map((p) => p.item));
+        const savedByUuid = new Map(res.saved_items.map((i) => [i.uuid, i]));
+        for (const p of prepared) {
+          const saved = savedByUuid.get(p.uuid);
+          if (!saved) {
+            failed.push({ uuid: p.uuid, error: "server did not save" });
+            continue;
+          }
+          state.notesCache.set(p.uuid, {
+            ...p.existing,
+            ...p.merged,
+            createdAt: saved.created_at ?? p.existing.createdAt,
+            updatedAt: saved.updated_at ?? p.existing.updatedAt,
+            created_at_timestamp:
+              saved.created_at_timestamp ?? p.existing.created_at_timestamp,
+            updated_at_timestamp:
+              saved.updated_at_timestamp ?? p.existing.updated_at_timestamp,
+          });
+        }
+      }
+      // Tag changes ride on the tag items, not the note push — apply after.
+      for (const p of prepared) {
+        if (p.tags !== undefined && state.notesCache.has(p.uuid)) {
+          try {
+            await syncTagsToNote(p.uuid, p.tags);
+          } catch (err) {
+            failed.push({
+              uuid: p.uuid,
+              error: `note saved but tags failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+        }
+      }
+      const failedUuids = new Set(failed.map((f) => f.uuid));
+      return {
+        updated: prepared.map((p) => p.uuid).filter((u) => !failedUuids.has(u)),
+        failed,
+      };
+    },
+
+    async deleteNotesBatch(uuids, permanent) {
+      await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const failed: Array<{ uuid: string; error: string }> = [];
+      const items: Array<Record<string, unknown>> = [];
+      const trashing: Array<{ uuid: string; existing: DecryptedNote }> = [];
+      for (const uuid of uuids) {
+        const raw = state.encryptedItemsRaw.get(uuid);
+        const existing = state.notesCache.get(uuid);
+        if (!raw || !existing || !scopeAllows(sc, uuid)) {
+          failed.push({ uuid, error: "not found" });
+          continue;
+        }
+        if (existing.protected || existing.locked) {
+          failed.push({
+            uuid,
+            error: existing.protected ? "protected" : "edit-locked",
+          });
+          continue;
+        }
+        if (permanent) {
+          items.push({
+            uuid,
+            content_type: "Note",
+            deleted: true,
+            content: "",
+            enc_item_key: "",
+            updated_at_timestamp: raw.updated_at_timestamp,
+          });
+        } else {
+          const encrypted = await encryptNote(
+            {
+              uuid,
+              title: existing.title,
+              text: existing.text,
+              trashed: true,
+              archived: existing.archived,
+              pinned: existing.pinned,
+              noteType: existing.noteType,
+            },
+            {
+              uuid: defaultItemsKey().uuid,
+              itemsKey: defaultItemsKey().itemsKey,
+            },
+          );
+          items.push({
+            ...raw,
+            content: encrypted.content,
+            enc_item_key: encrypted.enc_item_key,
+            items_key_id: encrypted.items_key_id,
+            updated_at: new Date().toISOString(),
+            updated_at_timestamp: raw.updated_at_timestamp,
+          });
+          trashing.push({ uuid, existing });
+        }
+      }
+      if (items.length > 0) {
+        const res = await pushItems(items);
+        const savedByUuid = new Map(res.saved_items.map((i) => [i.uuid, i]));
+        for (const uuid of uuids) {
+          if (failed.some((f) => f.uuid === uuid)) continue;
+          if (permanent) {
+            state.notesCache.delete(uuid);
+            state.encryptedItemsRaw.delete(uuid);
+          } else {
+            const t = trashing.find((x) => x.uuid === uuid);
+            const saved = savedByUuid.get(uuid);
+            if (t) {
+              state.notesCache.set(uuid, {
+                ...t.existing,
+                trashed: true,
+                updatedAt: saved?.updated_at ?? t.existing.updatedAt,
+                updated_at_timestamp:
+                  saved?.updated_at_timestamp ??
+                  t.existing.updated_at_timestamp,
+              });
+            }
+          }
+        }
+      }
+      const failedUuids = new Set(failed.map((f) => f.uuid));
+      return {
+        deleted: uuids.filter((u) => !failedUuids.has(u)),
+        failed,
+      };
     },
 
     async updateNote({ uuid, title, text, noteType, tags, trashed, archived, pinned }) {
