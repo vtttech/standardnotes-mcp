@@ -43,6 +43,11 @@ import {
   dailyListInput,
   registerDailyHandlers,
 } from "./tools/daily.js";
+import {
+  registerTaskHandlers,
+  tasksInput,
+  taskToggleInput,
+} from "./tools/tasks.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -126,6 +131,7 @@ export async function startServer(): Promise<void> {
   const t = registerTagHandlers(client);
   const sv = registerSmartViewHandlers(client);
   const d = registerDailyHandlers(client);
+  const tk = registerTaskHandlers(client);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -140,6 +146,7 @@ export async function startServer(): Promise<void> {
     "notes_delete_many",
     "notes_frontmatter",
     "daily_append",
+    "notes_task_toggle",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -346,6 +353,18 @@ export async function startServer(): Promise<void> {
     "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed — the note appears in the SN app's Daily view automatically. `date` targets a past day, but only if a journal note already exists for it.",
     dailyAppendInput.shape,
     wrap(d.daily_append),
+  );
+  registerTool(
+    "notes_tasks",
+    "Use this when the user asks about their to-dos (\"what's on my task list\", \"open tasks in the work folder\"). Finds markdown checkbox items (- [ ] / - [x]) across the vault, open tasks only by default. Each task carries its note uuid and line number — feed those to notes_task_toggle to check it off.",
+    tasksInput.shape,
+    wrap(tk.notes_tasks),
+  );
+  registerTool(
+    "notes_task_toggle",
+    "Use this to check off or uncheck a task found by notes_tasks. `uuid` and `line` come from the notes_tasks result. If it fails with task_not_found, re-run notes_tasks — the note changed since the listing.",
+    taskToggleInput.shape,
+    wrap(tk.notes_task_toggle),
   );
 
   server.resource(

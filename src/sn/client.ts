@@ -59,6 +59,7 @@ import {
   type TagScopeConfig,
 } from "./scope.js";
 import { aiPolicyOf, type AiPolicy } from "./governance.js";
+import { extractTasks, setTaskState } from "./tasks.js";
 import {
   deleteFrontmatterKey,
   parseFrontmatter,
@@ -166,6 +167,25 @@ export interface SnClient {
     startMs: number,
     endMs: number,
   ): Promise<NoteSummary[]>;
+  listTasks(opts: {
+    includeDone: boolean;
+    tag?: string;
+    noteUuid?: string;
+    limit: number;
+  }): Promise<
+    Array<{
+      noteUuid: string;
+      noteTitle: string;
+      line: number;
+      text: string;
+      done: boolean;
+    }>
+  >;
+  toggleTask(
+    noteUuid: string,
+    line: number,
+    done: boolean,
+  ): Promise<SizeDelta>;
   runSmartView(
     idOrTitle: string,
     opts: { limit: number; offset: number },
@@ -1817,6 +1837,45 @@ function buildClient(state: ClientState): SnClient {
         })
         .sort((a, b) => createdTs(a) - createdTs(b))
         .map(toSummary);
+    },
+
+    async listTasks({ includeDone, tag, noteUuid, limit }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      let tagFilter: Set<string> | null = null;
+      if (tag !== undefined && tag !== "") {
+        tagFilter = resolveTagFilter(tag, true);
+      }
+      const tasks: Array<{
+        noteUuid: string;
+        noteTitle: string;
+        line: number;
+        text: string;
+        done: boolean;
+      }> = [];
+      for (const n of state.notesCache.values()) {
+        if (tasks.length >= limit) break;
+        if (n.trashed || n.noteType === "super") continue;
+        if (noteUuid !== undefined && n.uuid !== noteUuid) continue;
+        if (!scopeAllows(sc, n.uuid) || !aiReadable(n)) continue;
+        if (tagFilter !== null && !tagFilter.has(n.uuid)) continue;
+        for (const t of extractTasks(n.text)) {
+          if (!includeDone && t.done) continue;
+          tasks.push({
+            noteUuid: n.uuid,
+            noteTitle: n.title,
+            line: t.line,
+            text: t.text,
+            done: t.done,
+          });
+          if (tasks.length >= limit) break;
+        }
+      }
+      return tasks;
+    },
+
+    async toggleTask(noteUuid, line, done) {
+      return applyTextEdit(noteUuid, (text) => setTaskState(text, line, done));
     },
 
     async listSmartViews() {
