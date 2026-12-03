@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { logger } from "./security/logger.js";
@@ -155,115 +155,255 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_list",
-    "List notes (decrypted locally). Returns uuid/title/updatedAt/preview. Optional `tag` filters by tag UUID or title; set `includeDescendants: true` to also include notes filed under any child/grandchild tag (SN folder behavior).",
+    "Use this when the user asks what's in their notes, wants to browse a folder, or you need note uuids. Returns uuid/title/updatedAt/preview, most recently updated first. `tag` (UUID or title, e.g. \"work\") filters by folder; add includeDescendants=true to include child folders (SN sidebar behavior). Do NOT use to find notes by content — use notes_search.",
     listInput.shape,
     wrap(h.notes_list),
   );
   registerTool(
     "notes_stats",
-    "Vault statistics: counts (total/active/trashed), tags, byNoteType, sizes, oldest/newest/largest note.",
+    "Use this for \"how many notes do I have\", vault size, note-type breakdown, or sync-health questions (cache age, decrypt failures). Read-only.",
     statsInput.shape,
     wrap(h.notes_stats),
   );
   registerTool(
     "notes_search",
-    "Full-text search across decrypted notes. mode=text: every space-separated token must match; mode=regex: single pattern. Filters: tag (with includeDescendants for folder behavior), noteType, updatedAfter/updatedBefore, includeTrashed. Returns snippet windows around each match plus totalCount and a nextCursor for paging.",
+    "Use this whenever the user wants to FIND notes by content or keywords (\"find my notes about X\"). mode=text (default): every space-separated word must match title or body; mode=regex: a single pattern, e.g. \"\\\\d{3}-\\\\d{4}\". Filters: tag, noteType, updatedAfter/updatedBefore (\"YYYY-MM-DD\" is interpreted in the user's timezone), includeTrashed. Returns snippet windows around each match, totalCount, and nextCursor — pass nextCursor back as `cursor` to page. Do NOT use to browse a folder — use notes_list with `tag`.",
     searchInput.shape,
     wrap(h.notes_search),
   );
   registerTool(
     "notes_get",
-    "Fetch one note by UUID. format=content (default): uuid/title/text/noteType; format=full: adds tags/timestamps/flags; format=outline: heading map without the body; format=section: one heading's body (needs `section`).",
+    "Use this when the user wants to READ a specific note. Find the uuid first with notes_search or notes_list. format=content (default): uuid/title/text/noteType. format=full: adds tags, timestamps, flags. format=outline: heading map without the body — use before section edits on long notes. format=section: one heading's body (requires `section`, e.g. \"Projects::Alpha\").",
     getInput.shape,
     wrap(h.notes_get),
   );
   registerTool(
     "notes_create",
-    "Create a new note.",
+    "Use this to create ONE new note (\"make a note about X\"). `title` and `text` required; `noteType` defaults to markdown; `tags` takes tag UUIDs from tags_list. Do NOT use for bulk import — use notes_create_many.",
     createInput.shape,
     wrap(h.notes_create),
   );
   registerTool(
     "notes_create_many",
-    "Create up to 50 notes in a single sync push. Returns the list of created uuid+title.",
+    "Use this to create several notes in a single sync push (bulk import, up to 50). Same fields as notes_create per entry. Returns created uuid+title pairs.",
     createManyInput.shape,
     wrap(h.notes_create_many),
   );
   registerTool(
     "notes_update",
-    "Update an existing note by UUID. Sets any of title/text/noteType/tags; set trashed=false to restore a trashed note. For targeted edits (append a line, fix one string) prefer notes_append or notes_replace_in over resending the whole body.",
+    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead.",
     updateInput.shape,
     wrap(h.notes_update),
   );
   registerTool(
     "notes_append",
-    "Insert text into a note without resending its body. Optional `section` targets a markdown heading (\"Heading\" or \"Parent::Child\"); position append (end of section/note) or prepend (right under the heading/start). Plain-text/markdown notes only.",
+    "Use this whenever the user wants to ADD text to an existing note (\"add X to my log\", \"append this to the meeting notes\") without rewriting it. Optional `section` targets a markdown heading (\"Log\" or \"Parent::Child\"): position=append (default) lands at the end of the section, position=prepend right under the heading. Without `section`, inserts at the end/start of the note. Plain-text/markdown notes only.",
     appendInput.shape,
     wrap(h.notes_append),
   );
   registerTool(
     "notes_replace_in",
-    "Find-and-replace inside one note's body: literal or regex, case sensitivity and replace-all per rule, rules applied in order. Returns per-rule replacement counts. Plain-text/markdown notes only.",
+    "Use this to CHANGE or FIX existing text inside one note (\"fix the typo\", \"rename X to Y everywhere in that note\"). Literal match by default; useRegex=true for patterns; per-rule caseSensitive/replaceAll. Rules run in order and each reports its replacement count. Plain-text/markdown notes only. Do NOT use to add new content — use notes_append.",
     replaceInInput.shape,
     wrap(h.notes_replace_in),
   );
   registerTool(
     "notes_delete",
-    "Trash a note (permanent=true purges irreversibly).",
+    "Use this when the user asks to delete or trash a note. Default moves to trash (recoverable via notes_update trashed=false). permanent=true purges irreversibly — only when the user explicitly asks for permanent deletion. Do NOT use to remove a note from a folder — use tags_detach.",
     deleteInput.shape,
     wrap(h.notes_delete),
   );
   registerTool(
     "tags_list",
-    "List all tags (uuid, title, updatedAt, noteCount, parentUuid).",
+    "Use this to see the folder/tag structure (\"what folders do I have\") or to find a tag's uuid. Returns uuid/title/noteCount/parentUuid for every tag.",
     tagsListInput.shape,
     wrap(t.tags_list),
   );
   registerTool(
     "tags_get",
-    "Fetch a single tag (title, linked note UUIDs, parentUuid) by UUID.",
+    "Use this to inspect one tag or folder: its title, parent folder, and the uuids of the notes filed under it.",
     tagsGetInput.shape,
     wrap(t.tags_get),
   );
   registerTool(
     "tags_create",
-    "Create a new tag. Pass `parent` (tag UUID) to nest it under a folder.",
+    "Use this to create a folder/tag (\"make a folder for X\"). Pass `parent` (tag UUID) to nest it under another folder. Creating a tag does not file any notes — use tags_attach for that.",
     tagsCreateInput.shape,
     wrap(t.tags_create),
   );
   registerTool(
     "tags_update",
-    "Rename a tag and/or move it in the folder hierarchy. `parent`: tag UUID to re-parent, null to detach, omit to leave unchanged.",
+    "Use this to rename a tag or move it in the folder hierarchy. `parent`: tag UUID to re-parent under, null to move to the top level, omit to leave unchanged.",
     tagsUpdateInput.shape,
     wrap(t.tags_update),
   );
   registerTool(
     "tags_delete",
-    "Delete a tag (permanent — tags have no trash state).",
+    "Use this ONLY when the user explicitly asks to delete a tag/folder. PERMANENT — tags have no trash state. The notes filed under it are not deleted.",
     tagsDeleteInput.shape,
     wrap(t.tags_delete),
   );
   registerTool(
     "tags_attach",
-    "Attach an existing tag to a note.",
+    "Use this to file a note under a tag/folder (\"tag this note as work\"). Needs both uuids — find them with notes_search and tags_list.",
     tagsAttachInput.shape,
     wrap(t.tags_attach),
   );
   registerTool(
     "tags_detach",
-    "Remove a tag from a note.",
+    "Use this to remove a note from a tag/folder. The note itself is not deleted.",
     tagsDetachInput.shape,
     wrap(t.tags_detach),
   );
   registerTool(
     "sync",
-    "Force a full sync with the server. Returns decrypted note/tag counts.",
+    "Use this when results look stale — e.g. the user just edited notes in the Standard Notes app and doesn't see the changes — to force a full re-sync. Normally unnecessary: every write already syncs first.",
     syncInput.shape,
     wrap(t.sync),
   );
 
-  // Silence zod unused warning on strict builds
-  void z;
+  server.resource(
+    "tags",
+    "sn://tags",
+    { description: "Every tag with its note count — uncapped snapshot of the folder structure" },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "application/json",
+          text: JSON.stringify(await client.listTags(), null, 2),
+        },
+      ],
+    }),
+  );
+
+  server.resource(
+    "status",
+    "sn://status",
+    { description: "Sync state, cache age, decrypt failures, and the active server policy" },
+    async (uri) => {
+      const stats = await client.stats();
+      const policy = {
+        readOnly: config.readOnly,
+        tagScope:
+          config.scope.readTags !== null || config.scope.denyTags.length > 0
+            ? config.scope
+            : null,
+        deleteElicitation: config.deleteElicitation,
+      };
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify({ ...stats, policy }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.resource(
+    "note",
+    new ResourceTemplate("sn://notes/{uuid}", { list: undefined }),
+    { description: "Full note by uuid (same shape as notes_get format=full)" },
+    async (uri, variables) => {
+      const uuid = String(variables.uuid);
+      const note = await client.getNote(uuid);
+      if (!note) throw new Error(`Note ${uuid} not found`);
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(note, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.prompt(
+    "summarize-note",
+    "Summarize one note concisely, main points and action items first. Arg: uuid of the note.",
+    { uuid: z.string().uuid() },
+    ({ uuid }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: `Use the notes_get tool (format=full) to read the note with uuid ${uuid}, then give me a concise summary: main points first, then any action items it contains. Do not modify the note.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.prompt(
+    "weekly-review",
+    "Review the notes changed in the last 7 days and draft a weekly summary note.",
+    {},
+    async () => {
+      const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const recent = (
+        await client.listNotes({
+          limit: 200,
+          offset: 0,
+          includeTrashed: false,
+        })
+      ).filter((n) => Date.parse(n.updatedAt) >= cutoff);
+      const listing =
+        recent
+          .map((n) => `- ${n.title} (${n.uuid}, updated ${n.updatedAt})`)
+          .join("\n") || "(no notes changed in the last 7 days)";
+      return {
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: `These notes changed in the last 7 days:\n${listing}\n\nRead each one with notes_get, then create a new note titled "Weekly review — ${new Date().toISOString().slice(0, 10)}" summarizing the week, grouped by theme, referencing each source note by title.`,
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.prompt(
+    "inbox-triage",
+    "Find untagged notes and suggest which existing tags (folders) they belong in.",
+    {},
+    async () => {
+      const [notes, tags] = await Promise.all([
+        client.listNotes({ limit: 200, offset: 0, includeTrashed: false }),
+        client.listTags(),
+      ]);
+      const tagged = new Set<string>();
+      for (const t of tags) {
+        const full = await client.getTag(t.uuid);
+        for (const id of full?.noteUuids ?? []) tagged.add(id);
+      }
+      const untagged = notes.filter((n) => !tagged.has(n.uuid));
+      const listing =
+        untagged
+          .map((n) => `- ${n.title} (${n.uuid}): ${n.preview.slice(0, 80)}`)
+          .join("\n") || "(every note is tagged)";
+      const tagNames = tags.map((t) => t.title).join(", ") || "(none yet)";
+      return {
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling tags_attach for anything.`,
+            },
+          },
+        ],
+      };
+    },
+  );
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
