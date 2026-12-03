@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
+import { ToolError } from "../security/errors.js";
+import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
 
 const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 
@@ -29,11 +31,60 @@ export const listInput = z.object({
 export const statsInput = z.object({});
 
 export const searchInput = z.object({
-  query: z.string().min(1).max(500),
-  limit: z.number().int().min(1).max(50).default(20),
+  query: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe(
+      'mode "text": every space-separated token must match (title or body). mode "regex": a single regular expression.',
+    ),
+  mode: z.enum(["text", "regex"]).default("text"),
+  limit: z.number().int().min(1).max(100).default(20),
+  cursor: z
+    .string()
+    .optional()
+    .describe("nextCursor value from a previous search call, for paging"),
+  contextLength: z
+    .number()
+    .int()
+    .min(20)
+    .max(500)
+    .default(100)
+    .describe("Approximate characters of context around each match snippet"),
+  maxMatchesPerHit: z.number().int().min(1).max(50).default(10),
+  tag: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Restrict to notes filed under this tag (UUID or title)"),
+  includeDescendants: z.boolean().default(false),
+  noteType: noteTypeSchema.optional(),
+  updatedAfter: z
+    .string()
+    .optional()
+    .describe(
+      'Only notes updated on/after this date. "YYYY-MM-DD" is interpreted in SN_TIMEZONE; full ISO datetimes are taken as-is.',
+    ),
+  updatedBefore: z.string().optional(),
+  includeTrashed: z.boolean().default(false),
 });
 
-export const getInput = z.object({ uuid: uuidSchema });
+export const getInput = z.object({
+  uuid: uuidSchema,
+  format: z
+    .enum(["content", "full", "outline", "section"])
+    .default("content")
+    .describe(
+      "content: uuid/title/text/noteType. full: everything incl. tags, timestamps, flags. outline: heading map only, no body. section: one heading's body (requires `section`).",
+    ),
+  section: z
+    .string()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe('Heading path for format=section, e.g. "Projects::Alpha"'),
+});
 
 const tagsArraySchema = z.array(uuidSchema).max(64);
 
@@ -150,16 +201,70 @@ export function registerNoteHandlers(client: SnClient) {
       return notes.map(maskProtected);
     },
     notes_search: async (raw: unknown) => {
-      const { query, limit } = searchInput.parse(raw);
-      const hits = await client.searchNotes(query, limit);
-      return hits.map(maskProtected);
+      const args = searchInput.parse(raw);
+      const tz = resolveTimeZone();
+      const result = await client.searchNotes({
+        query: args.query,
+        mode: args.mode,
+        limit: args.limit,
+        cursor: args.cursor,
+        contextLength: args.contextLength,
+        maxMatchesPerHit: args.maxMatchesPerHit,
+        tag: args.tag,
+        includeDescendants: args.includeDescendants,
+        noteType: args.noteType,
+        updatedAfter:
+          args.updatedAfter !== undefined
+            ? parseDateInput(args.updatedAfter, tz, false)
+            : undefined,
+        updatedBefore:
+          args.updatedBefore !== undefined
+            ? parseDateInput(args.updatedBefore, tz, true)
+            : undefined,
+        includeTrashed: args.includeTrashed,
+      });
+      return {
+        ...result,
+        // Snippets carry note body text — blank them for protected notes
+        // just like title/preview.
+        hits: result.hits.map((h) =>
+          h.protected ? { ...maskProtected(h), matches: [] } : h,
+        ),
+      };
     },
     notes_get: async (raw: unknown) => {
-      const { uuid } = getInput.parse(raw);
+      const { uuid, format, section } = getInput.parse(raw);
       const note = await client.getNote(uuid);
-      if (!note) throw new Error(`Note ${uuid} not found`);
+      if (!note) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${uuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
       if (note.protected) refuseRead(note, "read");
-      return note;
+      if (format === "full") return note;
+      if (format === "outline") {
+        const headings = await client.getOutline(uuid);
+        return { uuid: note.uuid, title: note.title, headings };
+      }
+      if (format === "section") {
+        if (section === undefined || section === "") {
+          throw new ToolError(
+            "section_required",
+            "format=section requires the `section` parameter.",
+            'Pass a heading like "Log" or "Projects::Alpha". Use format=outline to list headings.',
+          );
+        }
+        const body = await client.getSection(uuid, section);
+        return { uuid: note.uuid, title: note.title, section, body };
+      }
+      return {
+        uuid: note.uuid,
+        title: note.title,
+        text: note.text,
+        noteType: note.noteType,
+      };
     },
     notes_create: async (raw: unknown) => {
       const args = createInput.parse(raw);

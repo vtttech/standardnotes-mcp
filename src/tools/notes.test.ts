@@ -36,7 +36,7 @@ function fullNote(over: Partial<Note> = {}): Note {
 function fakeClient(): SnClient {
   return {
     listNotes: vi.fn(async () => []),
-    searchNotes: vi.fn(async () => []),
+    searchNotes: vi.fn(async () => ({ hits: [], totalCount: 0, nextCursor: null })),
     getNote: vi.fn(async () => null),
     createNote: vi.fn(async () => "11111111-1111-4111-8111-111111111111"),
     createNotesBatch: vi.fn(async () => [
@@ -263,12 +263,32 @@ describe("protected/locked enforcement", () => {
 
   it("notes_search masks protected matches the same way notes_list does", async () => {
     const c = fakeClient();
-    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
-      summary({ uuid, title: "Secret", preview: "very sensitive", protected: true }),
-    ]);
+    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      hits: [
+        {
+          ...summary({
+            uuid,
+            title: "Secret",
+            preview: "very sensitive",
+            protected: true,
+          }),
+          matches: [{ snippet: "very sensitive context", index: 0 }],
+          totalMatches: 1,
+          truncated: false,
+        },
+      ],
+      totalCount: 1,
+      nextCursor: null,
+    });
     const h = registerNoteHandlers(c);
-    const result = await h.notes_search({ query: "x" }) as NoteSummary[];
-    expect(result[0]).toMatchObject({ title: "[Protected]", preview: "" });
+    const result = (await h.notes_search({ query: "x" })) as {
+      hits: Array<NoteSummary & { matches: unknown[] }>;
+    };
+    expect(result.hits[0]).toMatchObject({
+      title: "[Protected]",
+      preview: "",
+      matches: [],
+    });
   });
 
   it("notes_get refuses to surface the body of a protected note", async () => {
@@ -286,7 +306,7 @@ describe("protected/locked enforcement", () => {
       fullNote({ locked: true, text: "recipe body" }),
     );
     const h = registerNoteHandlers(c);
-    const result = await h.notes_get({ uuid }) as Note;
+    const result = await h.notes_get({ uuid, format: "full" }) as Note;
     expect(result.text).toBe("recipe body");
     expect(result.locked).toBe(true);
   });

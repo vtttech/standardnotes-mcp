@@ -79,6 +79,33 @@ export interface Tag {
   parentUuid: string | null;
 }
 
+export interface SearchHit extends NoteSummary {
+  matches: Array<{ snippet: string; index: number }>;
+  totalMatches: number;
+  truncated: boolean;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  totalCount: number;
+  nextCursor: string | null;
+}
+
+export interface SearchOptions {
+  query: string;
+  mode: "text" | "regex";
+  limit: number;
+  cursor?: string;
+  contextLength: number;
+  maxMatchesPerHit: number;
+  tag?: string;
+  includeDescendants: boolean;
+  noteType?: NoteType;
+  updatedAfter?: number;
+  updatedBefore?: number;
+  includeTrashed: boolean;
+}
+
 export interface VaultStats {
   notes: { total: number; active: number; trashed: number };
   tags: number;

@@ -31,6 +31,8 @@ import type {
   NoteType,
   ReplaceInResult,
   ReplacementSpec,
+  SearchOptions,
+  SearchResult,
   SizeDelta,
   Tag,
   TagSummary,
@@ -39,6 +41,7 @@ import type {
 import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
+import { searchDecryptedNotes } from "./search.js";
 import { fromHex, toHex } from "./crypto.js";
 
 export interface SnClient {
@@ -53,7 +56,7 @@ export interface SnClient {
     includeDescendants?: boolean;
   }): Promise<NoteSummary[]>;
   stats(): Promise<VaultStats>;
-  searchNotes(query: string, limit: number): Promise<NoteSummary[]>;
+  searchNotes(opts: SearchOptions): Promise<SearchResult>;
   getNote(uuid: string): Promise<Note | null>;
   createNote(input: {
     title: string;
@@ -764,34 +767,69 @@ function buildClient(state: ClientState): SnClient {
     };
   };
 
+  // Resolve a tag filter (UUID or case-insensitive title) to the set of
+  // note UUIDs it covers, optionally walking the whole subtree (SN sidebar
+  // folder behavior). Shared by listNotes and searchNotes.
+  const resolveTagFilter = (
+    tag: string,
+    includeDescendants: boolean,
+  ): Set<string> => {
+    const matched =
+      state.tagsCache.get(tag) ??
+      [...state.tagsCache.values()].find(
+        (t) => t.title.toLowerCase() === tag.toLowerCase(),
+      );
+    if (!matched) {
+      throw new ToolError(
+        "tag_not_found",
+        `Tag not found: ${tag}`,
+        "Run tags_list to see the available tags and their uuids.",
+      );
+    }
+    const tagUuids = includeDescendants
+      ? subtreeTagUuids(state.tagsCache, matched.uuid)
+      : new Set([matched.uuid]);
+    const allowed = new Set<string>();
+    for (const uuid of tagUuids) {
+      const t = state.tagsCache.get(uuid);
+      if (!t) continue;
+      for (const r of t.references) {
+        if (r.content_type === "Note") allowed.add(r.uuid);
+      }
+    }
+    return allowed;
+  };
+
+  const decodeCursor = (cursor: string | undefined): number => {
+    if (cursor === undefined || cursor === "") return 0;
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(cursor, "base64url").toString("utf8"),
+      ) as { o?: unknown };
+      if (typeof parsed.o === "number" && parsed.o >= 0) return parsed.o;
+    } catch {
+      // fall through
+    }
+    throw new ToolError(
+      "cursor_invalid",
+      "The search cursor is not valid.",
+      "Restart the search without a cursor and page using the returned nextCursor values.",
+    );
+  };
+
+  const encodeCursor = (offset: number): string =>
+    Buffer.from(JSON.stringify({ o: offset }), "utf8").toString("base64url");
+
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       let allowedNoteUuids: Set<string> | null = null;
       if (tag !== undefined && tag !== "") {
-        const matched =
-          state.tagsCache.get(tag) ??
-          [...state.tagsCache.values()].find(
-            (t) => t.title.toLowerCase() === tag.toLowerCase(),
-          );
-        if (!matched) {
-          throw new Error(`Tag not found: ${tag}`);
-        }
         // With includeDescendants, walk the sub-tree from the matched tag
         // and union the note refs of every tag inside it. Mirrors the SN
         // sidebar: clicking a parent folder shows every note filed under
         // any child, grandchild, etc.
-        const tagUuids = includeDescendants
-          ? subtreeTagUuids(state.tagsCache, matched.uuid)
-          : new Set([matched.uuid]);
-        allowedNoteUuids = new Set<string>();
-        for (const uuid of tagUuids) {
-          const t = state.tagsCache.get(uuid);
-          if (!t) continue;
-          for (const r of t.references) {
-            if (r.content_type === "Note") allowedNoteUuids.add(r.uuid);
-          }
-        }
+        allowedNoteUuids = resolveTagFilter(tag, includeDescendants ?? false);
       }
       const all = [...state.notesCache.values()]
         .filter((n) => includeTrashed || !n.trashed)
@@ -850,21 +888,42 @@ function buildClient(state: ClientState): SnClient {
       };
     },
 
-    async searchNotes(query, limit) {
+    async searchNotes(opts) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      const q = query.toLowerCase();
-      const hits: DecryptedNote[] = [];
-      for (const n of state.notesCache.values()) {
-        if (n.trashed) continue;
-        if (n.title.toLowerCase().includes(q) || n.text.toLowerCase().includes(q)) {
-          hits.push(n);
-          if (hits.length >= limit * 4) break;
-        }
+      let allowedNoteUuids: Set<string> | null = null;
+      if (opts.tag !== undefined && opts.tag !== "") {
+        allowedNoteUuids = resolveTagFilter(
+          opts.tag,
+          opts.includeDescendants,
+        );
       }
-      return hits
-        .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp)
-        .slice(0, limit)
-        .map(toSummary);
+      const offset = decodeCursor(opts.cursor);
+      const { hits, totalCount } = searchDecryptedNotes(
+        state.notesCache.values(),
+        {
+          query: opts.query,
+          mode: opts.mode,
+          contextLength: opts.contextLength,
+          maxMatchesPerHit: opts.maxMatchesPerHit,
+          includeTrashed: opts.includeTrashed,
+          noteType: opts.noteType,
+          updatedAfter: opts.updatedAfter,
+          updatedBefore: opts.updatedBefore,
+          allowedNoteUuids,
+        },
+      );
+      const page = hits.slice(offset, offset + opts.limit);
+      const nextOffset = offset + page.length;
+      return {
+        hits: page.map((h) => ({
+          ...toSummary(h.note),
+          matches: h.matches,
+          totalMatches: h.totalMatches,
+          truncated: h.truncated,
+        })),
+        totalCount,
+        nextCursor: nextOffset < hits.length ? encodeCursor(nextOffset) : null,
+      };
     },
 
     async getNote(uuid) {

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { logger } from "./security/logger.js";
+import { isToolError } from "./security/errors.js";
 import { createClientFromSession } from "./sn/client.js";
 import {
   appendInput,
@@ -51,10 +52,35 @@ export async function startServer(): Promise<void> {
   const wrap =
     <T>(fn: (raw: T) => Promise<unknown>) =>
     async (args: T) => {
-      const result = await fn(args);
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-      };
+      try {
+        const result = await fn(args);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+        };
+      } catch (err) {
+        // ToolErrors carry a machine-readable reason + recovery hint so the
+        // agent can self-correct instead of retrying the same call blindly.
+        if (isToolError(err)) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  {
+                    reason: err.reason,
+                    message: err.message,
+                    recoveryHint: err.recoveryHint,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        }
+        throw err;
+      }
     };
 
   server.tool(
@@ -71,13 +97,13 @@ export async function startServer(): Promise<void> {
   );
   server.tool(
     "notes_search",
-    "Full-text search across decrypted notes.",
+    "Full-text search across decrypted notes. mode=text: every space-separated token must match; mode=regex: single pattern. Filters: tag (with includeDescendants for folder behavior), noteType, updatedAfter/updatedBefore, includeTrashed. Returns snippet windows around each match plus totalCount and a nextCursor for paging.",
     searchInput.shape,
     wrap(h.notes_search),
   );
   server.tool(
     "notes_get",
-    "Fetch a single note's full content by UUID.",
+    "Fetch one note by UUID. format=content (default): uuid/title/text/noteType; format=full: adds tags/timestamps/flags; format=outline: heading map without the body; format=section: one heading's body (needs `section`).",
     getInput.shape,
     wrap(h.notes_get),
   );
