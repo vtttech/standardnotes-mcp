@@ -49,6 +49,12 @@ import {
   taskToggleInput,
 } from "./tools/tasks.js";
 import { exportInput, registerExportHandlers } from "./tools/export.js";
+import {
+  historyInput,
+  registerHistoryHandlers,
+  revisionGetInput,
+  revisionRestoreInput,
+} from "./tools/history.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -133,6 +139,7 @@ export async function startServer(): Promise<void> {
   const sv = registerSmartViewHandlers(client);
   const d = registerDailyHandlers(client);
   const tk = registerTaskHandlers(client);
+  const hist = registerHistoryHandlers(client);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -148,6 +155,7 @@ export async function startServer(): Promise<void> {
     "notes_frontmatter",
     "daily_append",
     "notes_task_toggle",
+    "notes_revision_restore",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -354,6 +362,24 @@ export async function startServer(): Promise<void> {
     "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed — the note appears in the SN app's Daily view automatically. `date` targets a past day, but only if a journal note already exists for it.",
     dailyAppendInput.shape,
     wrap(d.daily_append),
+  );
+  registerTool(
+    "notes_history",
+    "Use this when the user asks about a note's history or past versions (\"what did this note say last week\", \"undo my last edit\"). Lists the server-kept revisions of one note, newest first. Requires a subscription tier with note history.",
+    historyInput.shape,
+    wrap(hist.notes_history),
+  );
+  registerTool(
+    "notes_revision_get",
+    "Use this to READ one past version of a note (from notes_history). Returns the decrypted title/text as of that revision. Read-only — to make it current again use notes_revision_restore.",
+    revisionGetInput.shape,
+    wrap(hist.notes_revision_get),
+  );
+  registerTool(
+    "notes_revision_restore",
+    "Use this to RESTORE a note to a past version (from notes_history). Replaces the current content with the revision's content; the current state is itself kept as a revision, so this is undoable.",
+    revisionRestoreInput.shape,
+    wrap(hist.notes_revision_restore),
   );
   registerTool(
     "notes_tasks",

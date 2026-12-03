@@ -163,6 +163,29 @@ export interface SnClient {
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
   listSmartViews(): Promise<SmartViewSummary[]>;
+  listNoteRevisions(noteUuid: string): Promise<
+    Array<{
+      uuid: string;
+      createdAt: string;
+      updatedAt: string;
+      requiredRole: string;
+    }>
+  >;
+  getNoteRevision(
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<{
+    revisionUuid: string;
+    noteUuid: string;
+    title: string;
+    text: string;
+    noteType: NoteType;
+    revisionCreatedAt: string;
+  }>;
+  restoreNoteRevision(
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<SizeDelta>;
   listNotesCreatedBetween(
     startMs: number,
     endMs: number,
@@ -396,6 +419,26 @@ async function persistSession(state: ClientState): Promise<void> {
   });
 }
 
+async function refreshTokens(state: ClientState): Promise<void> {
+  logger.info("Access token rejected (401); refreshing");
+  let fresh: http.SessionTokens;
+  try {
+    fresh = await http.refreshSession(
+      { serverUrl: state.serverUrl },
+      state.authToken,
+      state.refreshToken,
+    );
+  } catch (refreshErr) {
+    throw new Error(
+      "Session refresh failed; run `npm run login` to re-authenticate. " +
+        (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
+    );
+  }
+  state.authToken = fresh.access_token;
+  state.refreshToken = fresh.refresh_token;
+  await persistSession(state);
+}
+
 async function callSync(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
@@ -413,27 +456,35 @@ async function callSync(
     ) {
       throw err;
     }
-    logger.info("Access token rejected (401); refreshing");
-    let fresh: http.SessionTokens;
-    try {
-      fresh = await http.refreshSession(
-        { serverUrl: state.serverUrl },
-        state.authToken,
-        state.refreshToken,
-      );
-    } catch (refreshErr) {
-      throw new Error(
-        "Session refresh failed; run `npm run login` to re-authenticate. " +
-          (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
-      );
-    }
-    state.authToken = fresh.access_token;
-    state.refreshToken = fresh.refresh_token;
-    await persistSession(state);
+    await refreshTokens(state);
     return await http.sync(
       { serverUrl: state.serverUrl, authToken: state.authToken },
       params,
     );
+  }
+}
+
+/** Authenticated GET with the same 401-refresh-retry behavior as callSync. */
+async function authedCall<T>(
+  state: ClientState,
+  fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
+): Promise<T> {
+  const cfg = (): { serverUrl: string; authToken: string } => ({
+    serverUrl: state.serverUrl,
+    authToken: state.authToken,
+  });
+  try {
+    return await fn(cfg());
+  } catch (err) {
+    if (
+      !(err instanceof http.SnApiError) ||
+      err.status !== 401 ||
+      !state.refreshToken
+    ) {
+      throw err;
+    }
+    await refreshTokens(state);
+    return await fn(cfg());
   }
 }
 
@@ -1007,6 +1058,55 @@ function buildClient(state: ClientState): SnClient {
     return {
       notes: matched.slice(offset, offset + limit).map(toSummary),
       totalCount: matched.length,
+    };
+  };
+
+  // Fetch + decrypt one revision. AAD of the stored payload is the NOTE's
+  // uuid, not the revision's — decrypt with item_uuid as the item identity.
+  const fetchRevision = async (
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<{
+    revisionUuid: string;
+    noteUuid: string;
+    title: string;
+    text: string;
+    noteType: NoteType;
+    revisionCreatedAt: string;
+  }> => {
+    const rev = await authedCall(state, (cfg) =>
+      http.getRevision(cfg, noteUuid, revisionUuid),
+    );
+    if (!rev.content || !rev.enc_item_key) {
+      throw new ToolError(
+        "revision_empty",
+        `Revision ${revisionUuid} has no content payload.`,
+        "Pick another revision from notes_history.",
+      );
+    }
+    const itemsKeyBytes = new Map<string, Uint8Array>();
+    for (const [u, k] of state.itemsKeys.entries()) {
+      itemsKeyBytes.set(u, k.itemsKey);
+    }
+    const decrypted = await decryptNote(
+      {
+        uuid: rev.item_uuid,
+        content_type: "Note",
+        content: rev.content,
+        enc_item_key: rev.enc_item_key,
+        items_key_id: rev.items_key_id,
+        created_at: rev.created_at,
+        updated_at: rev.updated_at,
+      },
+      itemsKeyBytes,
+    );
+    return {
+      revisionUuid: rev.uuid,
+      noteUuid,
+      title: decrypted.title,
+      text: decrypted.text,
+      noteType: decrypted.noteType,
+      revisionCreatedAt: rev.created_at,
     };
   };
 
@@ -1876,6 +1976,77 @@ function buildClient(state: ClientState): SnClient {
 
     async toggleTask(noteUuid, line, done) {
       return applyTextEdit(noteUuid, (text) => setTaskState(text, line, done));
+    },
+
+    async listNoteRevisions(noteUuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(currentScope(), noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      try {
+        const revisions = await authedCall(state, (cfg) =>
+          http.listRevisions(cfg, noteUuid),
+        );
+        return revisions.map((r) => ({
+          uuid: r.uuid,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+          requiredRole: r.required_role,
+        }));
+      } catch (err) {
+        if (err instanceof http.SnApiError && err.status === 403) {
+          throw new ToolError(
+            "revisions_unavailable",
+            "The server refused revision access (403). Note history requires a Standard Notes subscription role that this account does not have.",
+            "Check the account's subscription, or use the SN app's built-in note history.",
+          );
+        }
+        throw err;
+      }
+    },
+
+    async getNoteRevision(noteUuid, revisionUuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(currentScope(), noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      return fetchRevision(noteUuid, revisionUuid);
+    },
+
+    async restoreNoteRevision(noteUuid, revisionUuid) {
+      await ensureFresh(state, 0, () => fullSync(state));
+      const existing = state.notesCache.get(noteUuid);
+      if (!existing || !scopeAllows(currentScope(), noteUuid)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(existing);
+      const rev = await fetchRevision(noteUuid, revisionUuid);
+      const merged = {
+        uuid: noteUuid,
+        title: rev.title,
+        text: rev.text,
+        trashed: existing.trashed,
+        archived: existing.archived,
+        pinned: existing.pinned,
+        noteType: rev.noteType,
+      };
+      const saved = await submitNoteUpdate(noteUuid, merged, 0);
+      state.notesCache.set(noteUuid, {
+        ...existing,
+        ...merged,
+        createdAt: saved.created_at ?? existing.createdAt,
+        updatedAt: saved.updated_at ?? existing.updatedAt,
+        created_at_timestamp:
+          saved.created_at_timestamp ?? existing.created_at_timestamp,
+        updated_at_timestamp:
+          saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+      });
+      return {
+        previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
+        currentSizeInBytes: Buffer.byteLength(rev.text, "utf8"),
+      };
     },
 
     async listSmartViews() {
