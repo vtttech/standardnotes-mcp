@@ -3,6 +3,7 @@ import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
 import { ToolError } from "../security/errors.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
+import { parseFrontmatter } from "../sn/frontmatter.js";
 
 const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 
@@ -185,6 +186,28 @@ export const deleteManyInput = z.object({
   uuids: z.array(uuidSchema).min(1).max(50),
   permanent: z.boolean().default(false),
 });
+
+export const frontmatterInput = z
+  .object({
+    uuid: uuidSchema,
+    operation: z.enum(["get", "set", "delete"]),
+    key: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Frontmatter key, e.g. \"status\" or \"ai\". Omit for get to return all keys."),
+    value: z
+      .unknown()
+      .optional()
+      .describe("For set: string, number, boolean, or array of strings"),
+  })
+  .refine((v) => v.operation === "get" || v.key !== undefined, {
+    message: "set and delete require `key`",
+  })
+  .refine((v) => v.operation !== "set" || v.value !== undefined, {
+    message: "set requires `value`",
+  });
 
 // `protected` (SN top-level content flag) = the user has marked the note as
 // requiring re-auth to view. We surface it as a masked summary in listings and
@@ -376,6 +399,39 @@ export function registerNoteHandlers(
     notes_stats: async (raw: unknown) => {
       statsInput.parse(raw ?? {});
       return client.stats();
+    },
+    notes_frontmatter: async (raw: unknown) => {
+      const { uuid, operation, key, value } = frontmatterInput.parse(raw);
+      const note = await client.getNote(uuid);
+      if (!note) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${uuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
+      if (note.protected) refuseRead(note, "read frontmatter of");
+      if (operation === "get") {
+        const { data } = parseFrontmatter(note.text);
+        if (key !== undefined) {
+          return {
+            uuid,
+            key,
+            exists: Object.prototype.hasOwnProperty.call(data, key),
+            value: data[key] ?? null,
+          };
+        }
+        return { uuid, frontmatter: data };
+      }
+      if (note.locked) refuseWrite(note, "edit frontmatter of");
+      const result = await client.updateFrontmatter({
+        uuid,
+        operation,
+        key: key as string,
+        value,
+      });
+      await client.sync();
+      return { ok: true, uuid, key, ...result };
     },
   };
 }

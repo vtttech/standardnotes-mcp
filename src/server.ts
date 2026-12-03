@@ -11,6 +11,7 @@ import {
   createManyInput,
   deleteInput,
   deleteManyInput,
+  frontmatterInput,
   getInput,
   listInput,
   registerNoteHandlers,
@@ -54,6 +55,7 @@ export async function startServer(): Promise<void> {
     serverUrl,
     email,
     scope: config.scope,
+    governance: config.governance,
   });
 
   const scoped =
@@ -69,6 +71,9 @@ export async function startServer(): Promise<void> {
       : null,
     config.deleteElicitation
       ? "Deletions require user confirmation via elicitation."
+      : null,
+    config.governance
+      ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified; notes with "ai: no-access" are hidden entirely.'
       : null,
   ]
     .filter((s): s is string => s !== null)
@@ -127,6 +132,7 @@ export async function startServer(): Promise<void> {
     "notes_replace_in",
     "notes_delete",
     "notes_delete_many",
+    "notes_frontmatter",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -297,6 +303,12 @@ export async function startServer(): Promise<void> {
     "Use this when results look stale — e.g. the user just edited notes in the Standard Notes app and doesn't see the changes — to force a full re-sync. Normally unnecessary: every write already syncs first.",
     syncInput.shape,
     wrap(t.sync),
+  );
+  registerTool(
+    "notes_frontmatter",
+    "Use this to read or change a note's YAML frontmatter (the --- block at the top of markdown notes) — the structured metadata used for AI governance and organization. operation=get (all keys, or one `key`), set (`key` + `value`: string/number/boolean/string array), delete (`key`). Writes touch only the target key's lines; the rest of the block is preserved byte-for-byte. Note: `ai: read-only` / `ai: no-access` frontmatter governs what the AI may do with a note.",
+    frontmatterInput.shape,
+    wrap(h.notes_frontmatter),
   );
   registerTool(
     "smartviews_list",

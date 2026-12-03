@@ -58,6 +58,12 @@ import {
   type ResolvedScope,
   type TagScopeConfig,
 } from "./scope.js";
+import { aiPolicyOf, type AiPolicy } from "./governance.js";
+import {
+  deleteFrontmatterKey,
+  parseFrontmatter,
+  setFrontmatterKey,
+} from "./frontmatter.js";
 import { fromHex, toHex } from "./crypto.js";
 
 export interface SnClient {
@@ -134,6 +140,12 @@ export interface SnClient {
   getOutline(
     noteUuid: string,
   ): Promise<Array<{ level: number; title: string; path: string[] }>>;
+  updateFrontmatter(input: {
+    uuid: string;
+    operation: "set" | "delete";
+    key: string;
+    value?: unknown;
+  }): Promise<SizeDelta & { frontmatter: Record<string, unknown> }>;
   deleteNote(uuid: string, permanent: boolean): Promise<void>;
   listTags(): Promise<TagSummary[]>;
   getTag(uuid: string): Promise<Tag | null>;
@@ -166,6 +178,8 @@ export interface SnClientConfig {
   email: string;
   /** Tag-based read scope (SN_READ_TAGS / SN_DENY_TAGS). Absent = unrestricted. */
   scope?: TagScopeConfig;
+  /** Frontmatter AI governance enforcement (SN_GOVERNANCE). Default true. */
+  governance?: boolean;
 }
 
 interface ClientState {
@@ -190,6 +204,7 @@ interface ClientState {
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
   scope: TagScopeConfig;
+  governance: boolean;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -275,6 +290,7 @@ export async function createClientFromLogin(
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
+    governance: config.governance ?? true,
   };
 
   await saveSession(config.email, {
@@ -335,6 +351,7 @@ export async function createClientFromSession(
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
+    governance: config.governance ?? true,
   };
   await fullSync(state);
   return buildClient(state);
@@ -812,6 +829,7 @@ function buildClient(state: ClientState): SnClient {
         "Run notes_search or notes_list to find the note's uuid.",
       );
     }
+    assertAiWritable(existing);
     if (existing.noteType === "super") {
       throw new ToolError(
         "unsupported_note_type",
@@ -915,8 +933,27 @@ function buildClient(state: ClientState): SnClient {
       "Run notes_search or notes_list to find the note's uuid.",
     );
 
-  const tagsCountFor = (noteUuid: string): number => {
-    let count = 0;
+  // Frontmatter AI governance (see src/sn/governance.ts). `ai: no-access`
+  // notes are invisible; `ai: read-only` notes reject every write path.
+  const aiPolicy = (n: DecryptedNote): AiPolicy =>
+    state.governance ? aiPolicyOf(n.text) : "ok";
+
+  const aiReadable = (n: DecryptedNote): boolean =>
+    aiPolicy(n) !== "no-access";
+
+  const assertAiWritable = (n: DecryptedNote): void => {
+    const p = aiPolicy(n);
+    if (p === "no-access") throw noteNotFound(n.uuid);
+    if (p === "read-only") {
+      throw new ToolError(
+        "governance_read_only",
+        `Note ${n.uuid} has frontmatter "ai: read-only" — the user has marked it as not editable by AI.`,
+        "Do not retry. If the user explicitly wants it edited, they can change or remove the `ai` frontmatter key.",
+      );
+    }
+  };
+
+  const tagsCountFor = (noteUuid: string): number => {    let count = 0;
     for (const tag of state.tagsCache.values()) {
       if (
         tag.references.some(
@@ -938,6 +975,7 @@ function buildClient(state: ClientState): SnClient {
     const sc = currentScope();
     const matched = [...state.notesCache.values()]
       .filter((n) => scopeAllows(sc, n.uuid))
+      .filter((n) => aiReadable(n))
       .filter((n) =>
         evaluatePredicate(predicate, notePredicateTarget(n, tagsCountFor(n.uuid))),
       )
@@ -963,6 +1001,7 @@ function buildClient(state: ClientState): SnClient {
       const all = [...state.notesCache.values()]
         .filter((n) => includeTrashed || !n.trashed)
         .filter((n) => scopeAllows(sc, n.uuid))
+        .filter((n) => aiReadable(n))
         .filter((n) => !allowedNoteUuids || allowedNoteUuids.has(n.uuid))
         .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
       return all.slice(offset, offset + limit).map(toSummary);
@@ -1040,8 +1079,12 @@ function buildClient(state: ClientState): SnClient {
           noteType: opts.noteType,
           updatedAfter: opts.updatedAfter,
           updatedBefore: opts.updatedBefore,
-          isAllowed: (uuid) =>
-            scopeAllows(sc, uuid) && (tagFilter === null || tagFilter.has(uuid)),
+          isAllowed: (uuid) => {
+            if (!scopeAllows(sc, uuid)) return false;
+            if (tagFilter !== null && !tagFilter.has(uuid)) return false;
+            const n = state.notesCache.get(uuid);
+            return n !== undefined && aiReadable(n);
+          },
         },
       );
       const page = hits.slice(offset, offset + opts.limit);
@@ -1062,7 +1105,8 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), uuid)) return null;
       const n = state.notesCache.get(uuid);
-      return n ? toFullNote(n, state.tagsCache) : null;
+      if (!n || !aiReadable(n)) return null;
+      return toFullNote(n, state.tagsCache);
     },
 
     async createNote({ title, text, noteType, tags }) {
@@ -1254,6 +1298,14 @@ function buildClient(state: ClientState): SnClient {
           });
           continue;
         }
+        if (!aiReadable(existing)) {
+          failed.push({ uuid: input.uuid, error: "not found" });
+          continue;
+        }
+        if (aiPolicy(existing) === "read-only") {
+          failed.push({ uuid: input.uuid, error: "governance: ai read-only" });
+          continue;
+        }
         const raw = state.encryptedItemsRaw.get(input.uuid);
         if (!raw) {
           failed.push({ uuid: input.uuid, error: "no encrypted record" });
@@ -1354,6 +1406,14 @@ function buildClient(state: ClientState): SnClient {
           });
           continue;
         }
+        if (!aiReadable(existing)) {
+          failed.push({ uuid, error: "not found" });
+          continue;
+        }
+        if (aiPolicy(existing) === "read-only") {
+          failed.push({ uuid, error: "governance: ai read-only" });
+          continue;
+        }
         if (permanent) {
           items.push({
             uuid,
@@ -1437,6 +1497,7 @@ function buildClient(state: ClientState): SnClient {
       }
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
+      assertAiWritable(existing);
       const contentChanged =
         title !== undefined ||
         text !== undefined ||
@@ -1518,7 +1579,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) throw noteNotFound(noteUuid);
+      if (!n || !aiReadable(n)) throw noteNotFound(noteUuid);
       return getSectionBody(n.text, sectionPath);
     },
 
@@ -1526,7 +1587,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) throw noteNotFound(noteUuid);
+      if (!n || !aiReadable(n)) throw noteNotFound(noteUuid);
       return outline(n.text).map((h) => ({
         level: h.level,
         title: h.title,
@@ -1537,6 +1598,8 @@ function buildClient(state: ClientState): SnClient {
     async deleteNote(uuid, permanent) {
       await ensureFresh(state, 0, () => fullSync(state));
       if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
+      const existingForPolicy = state.notesCache.get(uuid);
+      if (existingForPolicy) assertAiWritable(existingForPolicy);
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} not found`);
       if (permanent) {
@@ -1718,6 +1781,19 @@ function buildClient(state: ClientState): SnClient {
     async detachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
       await detachTagInternal(noteUuid, tagUuid);
+    },
+
+    async updateFrontmatter({ uuid, operation, key, value }) {
+      let frontmatter: Record<string, unknown> = {};
+      const delta = await applyTextEdit(uuid, (text) => {
+        const next =
+          operation === "set"
+            ? setFrontmatterKey(text, key, value)
+            : deleteFrontmatterKey(text, key);
+        frontmatter = parseFrontmatter(next).data;
+        return next;
+      });
+      return { ...delta, frontmatter };
     },
 
     async listSmartViews() {
