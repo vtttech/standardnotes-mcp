@@ -162,6 +162,10 @@ export interface SnClient {
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
   listSmartViews(): Promise<SmartViewSummary[]>;
+  listNotesCreatedBetween(
+    startMs: number,
+    endMs: number,
+  ): Promise<NoteSummary[]>;
   runSmartView(
     idOrTitle: string,
     opts: { limit: number; offset: number },
@@ -1794,6 +1798,25 @@ function buildClient(state: ClientState): SnClient {
         return next;
       });
       return { ...delta, frontmatter };
+    },
+
+    async listNotesCreatedBetween(startMs, endMs) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      const createdTs = (n: DecryptedNote): number =>
+        n.created_at_timestamp > 0
+          ? n.created_at_timestamp
+          : (Date.parse(n.createdAt) || 0);
+      return [...state.notesCache.values()]
+        .filter((n) => !n.trashed)
+        .filter((n) => scopeAllows(sc, n.uuid))
+        .filter((n) => aiReadable(n))
+        .filter((n) => {
+          const ts = createdTs(n);
+          return ts >= startMs && ts <= endMs;
+        })
+        .sort((a, b) => createdTs(a) - createdTs(b))
+        .map(toSummary);
     },
 
     async listSmartViews() {

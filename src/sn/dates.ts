@@ -57,6 +57,16 @@ function tzOffsetMs(instant: Date, timeZone: string): number {
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+/** Today's date as YYYY-MM-DD in the given timezone (en-CA formats ISO-style). */
+export function todayInZone(timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 /**
  * Parse a filter date to epoch ms. `endOfDay: true` maps a date-only value
  * to 23:59:59.999 local instead of 00:00:00.000 (for `updatedBefore`).

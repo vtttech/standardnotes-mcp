@@ -38,6 +38,11 @@ import {
   smartviewsListInput,
   smartviewsNotesInput,
 } from "./tools/smartviews.js";
+import {
+  dailyAppendInput,
+  dailyListInput,
+  registerDailyHandlers,
+} from "./tools/daily.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -120,6 +125,7 @@ export async function startServer(): Promise<void> {
   const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
   const t = registerTagHandlers(client);
   const sv = registerSmartViewHandlers(client);
+  const d = registerDailyHandlers(client);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -133,6 +139,7 @@ export async function startServer(): Promise<void> {
     "notes_delete",
     "notes_delete_many",
     "notes_frontmatter",
+    "daily_append",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -327,6 +334,18 @@ export async function startServer(): Promise<void> {
     "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, protected, noteType, tagsCount. Do NOT use for keyword search — use notes_search.",
     notesQueryInput.shape,
     wrap(sv.notes_query),
+  );
+  registerTool(
+    "daily_list",
+    "Use this for \"what did I write/journal on <date>\". Returns the notes created on that date (defaults to today in the user's timezone), matching how the SN Daily view groups notes by creation date.",
+    dailyListInput.shape,
+    wrap(d.daily_list),
+  );
+  registerTool(
+    "daily_append",
+    "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed — the note appears in the SN app's Daily view automatically. `date` targets a past day, but only if a journal note already exists for it.",
+    dailyAppendInput.shape,
+    wrap(d.daily_append),
   );
 
   server.resource(
