@@ -1,4 +1,4 @@
-# vtt-standardnotes-mcp
+# standardnotes-mcp
 
 Private stdio MCP server giving Lumo (or any MCP client) end-to-end encrypted read/write access to a [Standard Notes](https://standardnotes.com) vault.
 
@@ -18,8 +18,8 @@ Private stdio MCP server giving Lumo (or any MCP client) end-to-end encrypted re
 ## Setup
 
 ```bash
-git clone https://github.com/vtttech/vtttech-standardnotes-mcp.git
-cd vtt-standardnotes-mcp
+git clone https://github.com/vtttech/standardnotes-mcp.git
+cd standardnotes-mcp
 npm install
 npm run build
 ```
@@ -65,7 +65,7 @@ If `secret-tool` hangs or errors, the Secret Service is not running (common on h
 - The keyring must be unlocked to store/retrieve the session. Logging into your desktop normally unlocks the `login` keyring automatically; over SSH there is no PAM keyring unlock, so `npm run login` may prompt for a keyring password or fail to reach the D-Bus session bus. Run `npm run login` from a normal desktop session.
 - If you truly cannot run a desktop session, export `DBUS_SESSION_BUS_ADDRESS` pointing at the user bus (`unix:path=/run/user/<uid>/bus`) and unlock the keyring with `gnome-keyring-daemon --unlock`, entering the keyring password at the prompt.
 
-**MCP client paths on Linux:** the Windows example above uses `C:\path\...`; on Linux it is simply `/home/<user>/path/to/vtt-standardnotes-mcp/dist/index.js`.
+**MCP client paths on Linux:** the Windows example above uses `C:\path\...`; on Linux it is simply `/home/<user>/path/to/standardnotes-mcp/dist/index.js`.
 
 ```json
 {
@@ -73,7 +73,7 @@ If `secret-tool` hangs or errors, the Secret Service is not running (common on h
     "standard-notes": {
       "type": "stdio",
       "command": "node",
-      "args": ["/home/<user>/vtt-standardnotes-mcp/dist/index.js"],
+      "args": ["/home/<user>/standardnotes-mcp/dist/index.js"],
       "env": { "SN_EMAIL": "you@example.com" }
     }
   }
@@ -112,7 +112,7 @@ In Lumo's MCP server settings, add a server:
 - **Display name:** `Standard Notes`
 - **Transport:** Local (command)
 - **Command:** `node`
-- **Args:** `"C:\path\to\vtt-standardnotes-mcp\dist\index.js"` (wherever the repo lives on this machine)
+- **Args:** `"C:\path\to\standardnotes-mcp\dist\index.js"` (wherever the repo lives on this machine)
 - **Environment:** `SN_EMAIL=you@example.com`
 - **Secret environment:** leave empty
 
@@ -124,7 +124,7 @@ In Lumo's MCP server settings, add a server:
     "standard-notes": {
       "type": "stdio",
       "command": "node",
-      "args": ["/absolute/path/to/vtt-standardnotes-mcp/dist/index.js"],
+      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
       "env": { "SN_EMAIL": "you@example.com" }
     }
   }

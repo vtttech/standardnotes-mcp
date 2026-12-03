@@ -1,17 +1,17 @@
 {
-  "name": "vtt-standardnotes-mcp",
-  "version": "1.0.0",
+  "name": "standardnotes-mcp",
+  "version": "1.1.0",
   "description": "Private stdio MCP server for Standard Notes: E2EE vault access with OS-keychain session login. Personal build based on lozit/mcp-standardnotes (MIT).",
   "license": "MIT",
   "author": "VTT",
-  "mcpName": "io.github.vtttech/vtttech-standardnotes-mcp",
-  "homepage": "https://github.com/vtttech/vtttech-standardnotes-mcp",
+  "mcpName": "io.github.vtttech/standardnotes-mcp",
+  "homepage": "https://github.com/vtttech/standardnotes-mcp",
   "bugs": {
-    "url": "https://github.com/vtttech/vtttech-standardnotes-mcp/issues"
+    "url": "https://github.com/vtttech/standardnotes-mcp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vtttech/vtttech-standardnotes-mcp.git"
+    "url": "git+https://github.com/vtttech/standardnotes-mcp.git"
   },
   "keywords": [
     "mcp",
