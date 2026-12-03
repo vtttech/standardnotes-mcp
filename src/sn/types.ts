@@ -28,6 +28,24 @@ export interface NoteSummary {
   noteType: NoteType;
 }
 
+export interface SizeDelta {
+  previousSizeInBytes: number;
+  currentSizeInBytes: number;
+}
+
+export interface ReplacementSpec {
+  find: string;
+  replace: string;
+  useRegex: boolean;
+  caseSensitive: boolean;
+  replaceAll: boolean;
+}
+
+export interface ReplaceInResult extends SizeDelta {
+  totalReplacements: number;
+  perReplacement: Array<{ find: string; count: number }>;
+}
+
 export interface Note {
   uuid: string;
   title: string;

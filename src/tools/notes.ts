@@ -60,17 +60,57 @@ export const updateInput = z
     text: z.string().max(MAX_TEXT_BYTES).optional(),
     noteType: noteTypeSchema.optional(),
     tags: tagsArraySchema.optional(),
+    trashed: z
+      .boolean()
+      .optional()
+      .describe("Set true to trash the note, false to restore from trash"),
   })
   .refine(
     (v) =>
       v.title !== undefined ||
       v.text !== undefined ||
       v.noteType !== undefined ||
-      v.tags !== undefined,
+      v.tags !== undefined ||
+      v.trashed !== undefined,
     {
-      message: "provide at least one of title, text, noteType, or tags",
+      message: "provide at least one of title, text, noteType, tags, or trashed",
     },
   );
+
+export const appendInput = z.object({
+  uuid: uuidSchema,
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_TEXT_BYTES)
+    .describe("Text to insert"),
+  position: z.enum(["append", "prepend"]).default("append"),
+  section: z
+    .string()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe(
+      'Markdown heading to target, as "Heading" or a path like "Parent::Child". Omit to insert at the start/end of the whole note.',
+    ),
+});
+
+export const replaceInInput = z.object({
+  uuid: uuidSchema,
+  replacements: z
+    .array(
+      z.object({
+        find: z.string().min(1).max(1024),
+        replace: z.string().max(MAX_TEXT_BYTES),
+        useRegex: z.boolean().default(false),
+        caseSensitive: z.boolean().default(true),
+        replaceAll: z.boolean().default(true),
+      }),
+    )
+    .min(1)
+    .max(20)
+    .describe("Replacements run in order, each over the previous result"),
+});
 
 export const deleteInput = z.object({
   uuid: uuidSchema,
@@ -139,9 +179,29 @@ export function registerNoteHandlers(client: SnClient) {
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "update");
       }
-      await client.updateNote(args);
+      const delta = await client.updateNote(args);
       await client.sync();
-      return { ok: true };
+      return { ok: true, ...delta };
+    },
+    notes_append: async (raw: unknown) => {
+      const args = appendInput.parse(raw);
+      const existing = await client.getNote(args.uuid);
+      if (existing && (existing.protected || existing.locked)) {
+        refuseWrite(existing, "append to");
+      }
+      const delta = await client.appendNote(args);
+      await client.sync();
+      return { ok: true, ...delta };
+    },
+    notes_replace_in: async (raw: unknown) => {
+      const args = replaceInInput.parse(raw);
+      const existing = await client.getNote(args.uuid);
+      if (existing && (existing.protected || existing.locked)) {
+        refuseWrite(existing, "edit");
+      }
+      const result = await client.replaceInNote(args);
+      await client.sync();
+      return { ok: true, ...result };
     },
     notes_delete: async (raw: unknown) => {
       const { uuid, permanent } = deleteInput.parse(raw);

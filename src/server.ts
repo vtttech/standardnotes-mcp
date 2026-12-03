@@ -4,12 +4,14 @@ import { z } from "zod";
 import { logger } from "./security/logger.js";
 import { createClientFromSession } from "./sn/client.js";
 import {
+  appendInput,
   createInput,
   createManyInput,
   deleteInput,
   getInput,
   listInput,
   registerNoteHandlers,
+  replaceInInput,
   searchInput,
   statsInput,
   updateInput,
@@ -93,9 +95,21 @@ export async function startServer(): Promise<void> {
   );
   server.tool(
     "notes_update",
-    "Update an existing note by UUID.",
+    "Update an existing note by UUID. Sets any of title/text/noteType/tags; set trashed=false to restore a trashed note. For targeted edits (append a line, fix one string) prefer notes_append or notes_replace_in over resending the whole body.",
     updateInput.shape,
     wrap(h.notes_update),
+  );
+  server.tool(
+    "notes_append",
+    "Insert text into a note without resending its body. Optional `section` targets a markdown heading (\"Heading\" or \"Parent::Child\"); position append (end of section/note) or prepend (right under the heading/start). Plain-text/markdown notes only.",
+    appendInput.shape,
+    wrap(h.notes_append),
+  );
+  server.tool(
+    "notes_replace_in",
+    "Find-and-replace inside one note's body: literal or regex, case sensitivity and replace-all per rule, rules applied in order. Returns per-rule replacement counts. Plain-text/markdown notes only.",
+    replaceInInput.shape,
+    wrap(h.notes_replace_in),
   );
   server.tool(
     "notes_delete",

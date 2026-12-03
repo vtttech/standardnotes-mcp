@@ -29,10 +29,16 @@ import type {
   Note,
   NoteSummary,
   NoteType,
+  ReplaceInResult,
+  ReplacementSpec,
+  SizeDelta,
   Tag,
   TagSummary,
   VaultStats,
 } from "./types.js";
+import { ToolError } from "../security/errors.js";
+import { assertSafeRegex } from "../security/regex.js";
+import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { fromHex, toHex } from "./crypto.js";
 
 export interface SnClient {
@@ -69,7 +75,22 @@ export interface SnClient {
     text?: string;
     noteType?: NoteType;
     tags?: string[];
-  }): Promise<void>;
+    trashed?: boolean;
+  }): Promise<SizeDelta>;
+  appendNote(input: {
+    uuid: string;
+    content: string;
+    position: "append" | "prepend";
+    section?: string;
+  }): Promise<SizeDelta>;
+  replaceInNote(input: {
+    uuid: string;
+    replacements: ReplacementSpec[];
+  }): Promise<ReplaceInResult>;
+  getSection(noteUuid: string, sectionPath: string): Promise<string>;
+  getOutline(
+    noteUuid: string,
+  ): Promise<Array<{ level: number; title: string; path: string[] }>>;
   deleteNote(uuid: string, permanent: boolean): Promise<void>;
   listTags(): Promise<TagSummary[]>;
   getTag(uuid: string): Promise<Tag | null>;
@@ -673,6 +694,76 @@ function buildClient(state: ClientState): SnClient {
     }
   };
 
+  const escapeRegExp = (s: string): string =>
+    s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  const applyOneReplacement = (
+    text: string,
+    r: ReplacementSpec,
+  ): { text: string; count: number } => {
+    if (r.useRegex) assertSafeRegex(r.find);
+    const source = r.useRegex ? r.find : escapeRegExp(r.find);
+    const flags = (r.replaceAll ? "g" : "") + (r.caseSensitive ? "" : "i");
+    const re = new RegExp(source, flags);
+    let count = 0;
+    const out = text.replace(re, () => {
+      count++;
+      return r.replace;
+    });
+    return { text: out, count };
+  };
+
+  // Shared write path for the surgical text edits (append / replace_in).
+  // Mirrors updateNote's invariants: unconditional sync first, super notes
+  // refused (their body is rich-text JSON — line surgery would corrupt it),
+  // conflict-retried push via submitNoteUpdate.
+  const applyTextEdit = async (
+    uuid: string,
+    transform: (text: string) => string,
+  ): Promise<SizeDelta> => {
+    await ensureFresh(state, 0, () => fullSync(state));
+    const existing = state.notesCache.get(uuid);
+    if (!existing) {
+      throw new ToolError(
+        "note_not_found",
+        `Note ${uuid} not found`,
+        "Run notes_search or notes_list to find the note's uuid.",
+      );
+    }
+    if (existing.noteType === "super") {
+      throw new ToolError(
+        "unsupported_note_type",
+        `Note ${uuid} is a super (rich-text) note; section append and search-replace only work on plain-text/markdown bodies.`,
+        "Use notes_update to replace the whole body instead.",
+      );
+    }
+    const raw = state.encryptedItemsRaw.get(uuid);
+    if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
+    const nextText = transform(existing.text);
+    const merged = {
+      uuid,
+      title: existing.title,
+      text: nextText,
+      trashed: existing.trashed,
+      noteType: existing.noteType,
+    };
+    const saved = await submitNoteUpdate(uuid, merged, 0);
+    state.notesCache.set(uuid, {
+      ...existing,
+      text: nextText,
+      createdAt: saved.created_at ?? existing.createdAt,
+      updatedAt: saved.updated_at ?? existing.updatedAt,
+      created_at_timestamp:
+        saved.created_at_timestamp ?? existing.created_at_timestamp,
+      updated_at_timestamp:
+        saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+    });
+    return {
+      previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
+      currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
+    };
+  };
+
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
@@ -932,21 +1023,30 @@ function buildClient(state: ClientState): SnClient {
       return prepared.map((p) => ({ uuid: p.uuid, title: p.title }));
     },
 
-    async updateNote({ uuid, title, text, noteType, tags }) {
+    async updateNote({ uuid, title, text, noteType, tags, trashed }) {
       // Sync inconditionnel avant mutation : sinon on peut écraser une
       // révision plus récente produite par une autre instance du serveur
       // (cf. intakes/mcp-standardnotes-cache-staleness.md).
       await ensureFresh(state, 0, () => fullSync(state));
       const existing = state.notesCache.get(uuid);
-      if (!existing) throw new Error(`Note ${uuid} not found`);
+      if (!existing) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${uuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
       const contentChanged =
         title !== undefined || text !== undefined || noteType !== undefined;
-      if (contentChanged) {
+      const trashChanged =
+        trashed !== undefined && trashed !== existing.trashed;
+      let nextText = existing.text;
+      if (contentChanged || trashChanged) {
         const nextType: NoteType = noteType ?? existing.noteType;
         const nextTextRaw = text ?? existing.text;
-        const nextText =
+        nextText =
           nextType === "super" && text !== undefined
             ? normalizeSuperText(text)
             : nextTextRaw;
@@ -954,7 +1054,7 @@ function buildClient(state: ClientState): SnClient {
           uuid,
           title: title ?? existing.title,
           text: nextText,
-          trashed: existing.trashed,
+          trashed: trashed ?? existing.trashed,
           noteType: nextType,
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
@@ -972,6 +1072,71 @@ function buildClient(state: ClientState): SnClient {
       if (tags !== undefined) {
         await syncTagsToNote(uuid, tags);
       }
+      return {
+        previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
+        currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
+      };
+    },
+
+    async appendNote({ uuid, content, position, section }) {
+      return applyTextEdit(uuid, (text) => {
+        if (section !== undefined && section !== "") {
+          return insertIntoSection(text, section, content, position);
+        }
+        const eol = text.includes("\r\n") ? "\r\n" : "\n";
+        if (text === "") return content;
+        if (position === "prepend") return content + eol + eol + text;
+        const sep = text.endsWith("\n") ? eol : eol + eol;
+        return text + sep + content;
+      });
+    },
+
+    async replaceInNote({ uuid, replacements }) {
+      const perReplacement: Array<{ find: string; count: number }> = [];
+      const delta = await applyTextEdit(uuid, (text) => {
+        let out = text;
+        for (const r of replacements) {
+          const res = applyOneReplacement(out, r);
+          out = res.text;
+          perReplacement.push({ find: r.find, count: res.count });
+        }
+        return out;
+      });
+      return {
+        ...delta,
+        totalReplacements: perReplacement.reduce((n, p) => n + p.count, 0),
+        perReplacement,
+      };
+    },
+
+    async getSection(noteUuid, sectionPath) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${noteUuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
+      return getSectionBody(n.text, sectionPath);
+    },
+
+    async getOutline(noteUuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${noteUuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
+      return outline(n.text).map((h) => ({
+        level: h.level,
+        title: h.title,
+        path: h.path,
+      }));
     },
 
     async deleteNote(uuid, permanent) {

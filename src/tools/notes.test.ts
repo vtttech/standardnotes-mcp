@@ -45,7 +45,24 @@ function fakeClient(): SnClient {
         title: "t",
       },
     ]),
-    updateNote: vi.fn(async () => undefined),
+    updateNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 8,
+    })),
+    appendNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 12,
+    })),
+    replaceInNote: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 6,
+      totalReplacements: 2,
+      perReplacement: [{ find: "a", count: 2 }],
+    })),
+    getSection: vi.fn(async () => "section body"),
+    getOutline: vi.fn(async () => [
+      { level: 1, title: "H", path: ["H"] },
+    ]),
     deleteNote: vi.fn(async () => undefined),
     stats: vi.fn(async () => ({
       notes: { total: 0, active: 0, trashed: 0 },
@@ -316,5 +333,106 @@ describe("protected/locked enforcement", () => {
     const h = registerNoteHandlers(c);
     await expect(h.notes_delete({ uuid })).rejects.toThrow(/edit-locked/i);
     expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("surgical edit tools", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("notes_append passes args through and returns size deltas", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_append({
+      uuid,
+      content: "new line",
+      position: "append",
+      section: "Log",
+    });
+    expect(c.appendNote).toHaveBeenCalledWith({
+      uuid,
+      content: "new line",
+      position: "append",
+      section: "Log",
+    });
+    expect(res).toEqual({
+      ok: true,
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 12,
+    });
+    expect(c.sync).toHaveBeenCalled();
+  });
+
+  it("notes_append defaults position to append", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    await h.notes_append({ uuid, content: "x" });
+    expect(c.appendNote).toHaveBeenCalledWith(
+      expect.objectContaining({ position: "append" }),
+    );
+  });
+
+  it("notes_append refuses a locked note", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      fullNote({ locked: true }),
+    );
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_append({ uuid, content: "x" })).rejects.toThrow(
+      /edit-locked/i,
+    );
+    expect(c.appendNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_replace_in returns per-rule counts", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_replace_in({
+      uuid,
+      replacements: [{ find: "a", replace: "b" }],
+    });
+    expect(c.replaceInNote).toHaveBeenCalledWith({
+      uuid,
+      replacements: [
+        {
+          find: "a",
+          replace: "b",
+          useRegex: false,
+          caseSensitive: true,
+          replaceAll: true,
+        },
+      ],
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      totalReplacements: 2,
+      perReplacement: [{ find: "a", count: 2 }],
+    });
+  });
+
+  it("notes_update accepts trashed=false (restore) and returns size deltas", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      fullNote({ trashed: true }),
+    );
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_update({ uuid, trashed: false });
+    expect(c.updateNote).toHaveBeenCalledWith(
+      expect.objectContaining({ uuid, trashed: false }),
+    );
+    expect(res).toEqual({
+      ok: true,
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 8,
+    });
+  });
+
+  it("notes_update still rejects an empty patch", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_update({ uuid })).rejects.toThrow();
+    expect(c.updateNote).not.toHaveBeenCalled();
   });
 });
