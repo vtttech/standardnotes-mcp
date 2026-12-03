@@ -193,7 +193,18 @@ function refuseWrite(note: Note | NoteSummary, op: string): never {
   );
 }
 
-export function registerNoteHandlers(client: SnClient) {
+export interface NoteHandlerOptions {
+  /**
+   * When set (SN_DELETE_ELICITATION=true), called before any delete with the
+   * note about to be deleted; returning false cancels the delete.
+   */
+  confirmDelete?: (note: Note) => Promise<boolean>;
+}
+
+export function registerNoteHandlers(
+  client: SnClient,
+  opts: NoteHandlerOptions = {},
+) {
   return {
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
@@ -313,6 +324,12 @@ export function registerNoteHandlers(client: SnClient) {
       const existing = await client.getNote(uuid);
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "delete");
+      }
+      if (opts.confirmDelete && existing) {
+        const confirmed = await opts.confirmDelete(existing);
+        if (!confirmed) {
+          return { ok: false, cancelled: true };
+        }
       }
       await client.deleteNote(uuid, permanent);
       await client.sync();

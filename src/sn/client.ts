@@ -42,6 +42,12 @@ import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
+import {
+  resolveScope,
+  scopeAllows,
+  type ResolvedScope,
+  type TagScopeConfig,
+} from "./scope.js";
 import { fromHex, toHex } from "./crypto.js";
 
 export interface SnClient {
@@ -115,6 +121,8 @@ export interface SnClient {
 export interface SnClientConfig {
   serverUrl: string;
   email: string;
+  /** Tag-based read scope (SN_READ_TAGS / SN_DENY_TAGS). Absent = unrestricted. */
+  scope?: TagScopeConfig;
 }
 
 interface ClientState {
@@ -137,6 +145,7 @@ interface ClientState {
   // items_key that arrives on a later sync page) can clear the count.
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
+  scope: TagScopeConfig;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -220,6 +229,7 @@ export async function createClientFromLogin(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    scope: config.scope ?? { readTags: null, denyTags: [] },
   };
 
   await saveSession(config.email, {
@@ -278,6 +288,7 @@ export async function createClientFromSession(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    scope: config.scope ?? { readTags: null, denyTags: [] },
   };
   await fullSync(state);
   return buildClient(state);
@@ -725,6 +736,7 @@ function buildClient(state: ClientState): SnClient {
     transform: (text: string) => string,
   ): Promise<SizeDelta> => {
     await ensureFresh(state, 0, () => fullSync(state));
+    if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
     const existing = state.notesCache.get(uuid);
     if (!existing) {
       throw new ToolError(
@@ -820,9 +832,24 @@ function buildClient(state: ClientState): SnClient {
   const encodeCursor = (offset: number): string =>
     Buffer.from(JSON.stringify({ o: offset }), "utf8").toString("base64url");
 
+  // Read scope (SN_READ_TAGS / SN_DENY_TAGS), re-resolved per call because
+  // tag membership changes with every sync. Out-of-scope notes are treated
+  // as nonexistent — "not found" rather than "forbidden" so the scope's
+  // contents can't be probed.
+  const currentScope = (): ResolvedScope | null =>
+    resolveScope(state.tagsCache, state.scope);
+
+  const noteNotFound = (uuid: string): ToolError =>
+    new ToolError(
+      "note_not_found",
+      `Note ${uuid} not found`,
+      "Run notes_search or notes_list to find the note's uuid.",
+    );
+
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
       let allowedNoteUuids: Set<string> | null = null;
       if (tag !== undefined && tag !== "") {
         // With includeDescendants, walk the sub-tree from the matched tag
@@ -833,6 +860,7 @@ function buildClient(state: ClientState): SnClient {
       }
       const all = [...state.notesCache.values()]
         .filter((n) => includeTrashed || !n.trashed)
+        .filter((n) => scopeAllows(sc, n.uuid))
         .filter((n) => !allowedNoteUuids || allowedNoteUuids.has(n.uuid))
         .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
       return all.slice(offset, offset + limit).map(toSummary);
@@ -840,7 +868,10 @@ function buildClient(state: ClientState): SnClient {
 
     async stats() {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      const notes = [...state.notesCache.values()];
+      const sc = currentScope();
+      const notes = [...state.notesCache.values()].filter((n) =>
+        scopeAllows(sc, n.uuid),
+      );
       const active = notes.filter((n) => !n.trashed);
       const byNoteType: Record<string, number> = {};
       let totalTextBytes = 0;
@@ -890,12 +921,10 @@ function buildClient(state: ClientState): SnClient {
 
     async searchNotes(opts) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      let allowedNoteUuids: Set<string> | null = null;
+      const sc = currentScope();
+      let tagFilter: Set<string> | null = null;
       if (opts.tag !== undefined && opts.tag !== "") {
-        allowedNoteUuids = resolveTagFilter(
-          opts.tag,
-          opts.includeDescendants,
-        );
+        tagFilter = resolveTagFilter(opts.tag, opts.includeDescendants);
       }
       const offset = decodeCursor(opts.cursor);
       const { hits, totalCount } = searchDecryptedNotes(
@@ -909,7 +938,8 @@ function buildClient(state: ClientState): SnClient {
           noteType: opts.noteType,
           updatedAfter: opts.updatedAfter,
           updatedBefore: opts.updatedBefore,
-          allowedNoteUuids,
+          isAllowed: (uuid) =>
+            scopeAllows(sc, uuid) && (tagFilter === null || tagFilter.has(uuid)),
         },
       );
       const page = hits.slice(offset, offset + opts.limit);
@@ -928,6 +958,7 @@ function buildClient(state: ClientState): SnClient {
 
     async getNote(uuid) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      if (!scopeAllows(currentScope(), uuid)) return null;
       const n = state.notesCache.get(uuid);
       return n ? toFullNote(n, state.tagsCache) : null;
     },
@@ -1087,6 +1118,7 @@ function buildClient(state: ClientState): SnClient {
       // révision plus récente produite par une autre instance du serveur
       // (cf. intakes/mcp-standardnotes-cache-staleness.md).
       await ensureFresh(state, 0, () => fullSync(state));
+      if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
       const existing = state.notesCache.get(uuid);
       if (!existing) {
         throw new ToolError(
@@ -1170,27 +1202,17 @@ function buildClient(state: ClientState): SnClient {
 
     async getSection(noteUuid, sectionPath) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) {
-        throw new ToolError(
-          "note_not_found",
-          `Note ${noteUuid} not found`,
-          "Run notes_search or notes_list to find the note's uuid.",
-        );
-      }
+      if (!n) throw noteNotFound(noteUuid);
       return getSectionBody(n.text, sectionPath);
     },
 
     async getOutline(noteUuid) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) {
-        throw new ToolError(
-          "note_not_found",
-          `Note ${noteUuid} not found`,
-          "Run notes_search or notes_list to find the note's uuid.",
-        );
-      }
+      if (!n) throw noteNotFound(noteUuid);
       return outline(n.text).map((h) => ({
         level: h.level,
         title: h.title,
@@ -1200,6 +1222,7 @@ function buildClient(state: ClientState): SnClient {
 
     async deleteNote(uuid, permanent) {
       await ensureFresh(state, 0, () => fullSync(state));
+      if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} not found`);
       if (permanent) {
@@ -1254,15 +1277,32 @@ function buildClient(state: ClientState): SnClient {
 
     async listTags() {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
       return [...state.tagsCache.values()]
+        .filter((t) => sc === null || !sc.hiddenTags.has(t.uuid))
         .sort((a, b) => a.title.localeCompare(b.title))
-        .map(toTagSummary);
+        .map((t) => {
+          const summary = toTagSummary(t);
+          if (sc !== null) {
+            summary.noteCount = t.references.filter(
+              (r) => r.content_type === "Note" && scopeAllows(sc, r.uuid),
+            ).length;
+          }
+          return summary;
+        });
     },
 
     async getTag(uuid) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      if (sc !== null && sc.hiddenTags.has(uuid)) return null;
       const t = state.tagsCache.get(uuid);
-      return t ? toFullTag(t) : null;
+      if (!t) return null;
+      const full = toFullTag(t);
+      if (sc !== null) {
+        full.noteUuids = full.noteUuids.filter((id) => scopeAllows(sc, id));
+      }
+      return full;
     },
 
     async createTag({ title, parent }) {

@@ -19,7 +19,8 @@ export interface SearchCoreOptions {
   noteType?: string;
   updatedAfter?: number;
   updatedBefore?: number;
-  allowedNoteUuids?: Set<string> | null;
+  /** Tag filter and/or read-scope: note is searchable only when this returns true. */
+  isAllowed?: (noteUuid: string) => boolean;
 }
 
 export interface RawSearchHit {
@@ -129,7 +130,7 @@ export function searchDecryptedNotes(
   let totalCount = 0;
   for (const n of notes) {
     if (!opts.includeTrashed && n.trashed) continue;
-    if (opts.allowedNoteUuids && !opts.allowedNoteUuids.has(n.uuid)) continue;
+    if (opts.isAllowed && !opts.isAllowed(n.uuid)) continue;
     if (opts.noteType !== undefined && n.noteType !== opts.noteType) continue;
     const ts = updatedTs(n);
     if (opts.updatedAfter !== undefined && ts < opts.updatedAfter) continue;

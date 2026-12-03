@@ -456,3 +456,37 @@ describe("surgical edit tools", () => {
     expect(c.updateNote).not.toHaveBeenCalled();
   });
 });
+
+describe("delete confirmation (SN_DELETE_ELICITATION)", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("cancels the delete when confirmation is declined", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const h = registerNoteHandlers(c, {
+      confirmDelete: async () => false,
+    });
+    const res = await h.notes_delete({ uuid });
+    expect(res).toEqual({ ok: false, cancelled: true });
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("deletes when confirmation is accepted", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const confirmDelete = vi.fn(async () => true);
+    const h = registerNoteHandlers(c, { confirmDelete });
+    const res = await h.notes_delete({ uuid });
+    expect(confirmDelete).toHaveBeenCalled();
+    expect(c.deleteNote).toHaveBeenCalledWith(uuid, false);
+    expect(res).toMatchObject({ ok: true });
+  });
+
+  it("without confirmDelete, delete stays immediate", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const h = registerNoteHandlers(c);
+    await h.notes_delete({ uuid });
+    expect(c.deleteNote).toHaveBeenCalled();
+  });
+});

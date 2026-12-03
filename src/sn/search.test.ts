@@ -126,10 +126,10 @@ describe("searchDecryptedNotes filters", () => {
     expect(before.hits[0]?.note.title).toBe("old");
   });
 
-  it("filters by allowedNoteUuids (tag filter)", () => {
+  it("filters by isAllowed predicate (tag filter / read scope)", () => {
     const { totalCount, hits } = searchDecryptedNotes(
       all,
-      opts({ query: "common", allowedNoteUuids: new Set([tagged.uuid]) }),
+      opts({ query: "common", isAllowed: (id) => id === tagged.uuid }),
     );
     expect(totalCount).toBe(1);
     expect(hits[0]?.note.uuid).toBe(tagged.uuid);
