@@ -89,6 +89,12 @@ async function main(): Promise<void> {
       `Server entrypoint not found at ${paths.server}. Run \`npm run build\` first.`,
     );
   }
+  if (process.stdin.isTTY !== true) {
+    process.stdout.write(
+      "Note: stdin is not a terminal, so line editing (backspace) may not work.\n" +
+        "For a fully interactive run use: node dist/cli/setup.js\n\n",
+    );
+  }
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
