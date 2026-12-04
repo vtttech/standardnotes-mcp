@@ -116,6 +116,14 @@ In Lumo's MCP server settings, add a server:
 - **Environment:** `SN_EMAIL=you@example.com`
 - **Secret environment:** leave empty
 
+### Guided setup (any client)
+
+```bash
+npm run setup
+```
+
+Interactive, client-agnostic wiring: pick one or more AI clients (Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or a custom name), choose each one's governance identity (`SN_CLIENT_NAME`, used by `ai-<name>` frontmatter rules), and the config is written or printed ready to paste.
+
 ### Other MCP clients
 
 ```json
@@ -144,6 +152,14 @@ In Lumo's MCP server settings, add a server:
 | `notes_replace_in` | Find-and-replace inside one note: literal or regex, per-rule case/replace-all, replacement counts in the result |
 | `notes_delete` | Trash a note (recoverable) or purge with `permanent: true` |
 | `notes_stats` | Vault stats: counts, sizes, oldest/newest/largest note, decrypt failures |
+| `notes_update_many` / `notes_delete_many` | Patch or trash up to 50 notes in one sync push, per-note failure reporting |
+| `notes_frontmatter` | Get/set/delete YAML frontmatter keys (line-surgery; the rest of the block is preserved byte-for-byte) |
+| `smartviews_list` / `smartviews_notes` | List your SN Smart Views (saved searches) and run one — the saved predicate is evaluated locally |
+| `notes_query` | Ad-hoc structured queries with SN's predicate JSON (keypath/operator/value trees over title, text, trashed, archived, pinned, noteType, tagsCount…) |
+| `daily_list` / `daily_append` | Journal tools that interop with the SN Daily view (which groups notes by creation date): list a day's notes, append to today's journal note or create it |
+| `notes_tasks` / `notes_task_toggle` | Find markdown checkbox tasks across the vault (open by default, filter by tag/note) and check them off |
+| `notes_history` / `notes_revision_get` / `notes_revision_restore` | List server-kept revisions of a note, read a past version, or restore it (requires a subscription tier with note history) |
+| `vault_export` | Export decrypted notes as markdown files + index.json. Only registered when `SN_ALLOW_EXPORT=true` |
 | `tags_list` / `tags_get` / `tags_create` / `tags_update` / `tags_delete` | Full tag (folder) CRUD, including nesting via `parent` |
 | `tags_attach` / `tags_detach` | Link/unlink tags to notes |
 | `sync` | Force a sync with the server |
@@ -171,6 +187,31 @@ Mutating note tools return `previousSizeInBytes` / `currentSizeInBytes` so an ac
 | `SN_READ_TAGS` | unset | Comma-separated tag titles/uuids. When set, ONLY notes under these tags (and their subtrees) are readable. |
 | `SN_DENY_TAGS` | unset | Comma-separated tag titles/uuids to withhold from reads (subtree-aware). Deny wins over `SN_READ_TAGS`. Out-of-scope notes appear as "not found". |
 | `SN_DELETE_ELICITATION` | `false` | `true` = `notes_delete` asks the user to confirm via an elicitation prompt (needs a client that supports elicitation; without one, delete stays immediate). |
+| `SN_GOVERNANCE` | `on` | Frontmatter AI governance: notes with `ai: read-only` reject every AI write; notes with `ai: no-access` are hidden entirely (filtered from list/search/query, read as "not found"). `off` disables enforcement. |
+| `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` — it writes DECRYPTED notes to disk, so it is opt-in. |
+| `SN_EXPORT_DIR` | unset | Confine `vault_export` destinations to this directory tree. |
+| `SN_CLIENT_NAME` | handshake name | Explicit AI client identity for per-client governance keys (`ai-<name>`). Set per client in each MCP config for the strongest guarantee. |
+
+## AI governance
+
+Any note can declare how the AI may treat it via a YAML frontmatter key:
+
+```yaml
+---
+ai: read-only        # every AI: readable, not editable
+ai-claude: no-access # Claude only: invisible
+ai-kimi: ok          # Kimi: full access (per-client keys override `ai`)
+---
+```
+
+- `ai: ok` (or absent) — full access.
+- `ai: read-only` — readable; every write path (including batch tools) refuses with a `governance_read_only` error.
+- `ai: no-access` — hidden: filtered from list/search/query results; reads and writes fail as "not found".
+- `ai-<name>: <policy>` — per-client rule. `<name>` matches the caller's identity case-insensitively by substring (`ai-claude` matches a client identifying as `claude-desktop`). A matching per-client key overrides the global `ai` key.
+
+The caller's identity comes from `SN_CLIENT_NAME` — set it per client in each MCP config, e.g. `"env": { "SN_EMAIL": "...", "SN_CLIENT_NAME": "claude" }` — and when unset, from the name the client reports in the MCP handshake. Set it explicitly for the strongest guarantee: the identity is then anchored in a config file you wrote, not self-reported.
+
+Enforcement lives in the client, not in prompts — the refused content never enters the model's context, so it holds no matter what the agent is instructed to do. (One honest limit: this defends against the AI model and against accidents. A deliberately malicious client *app* could ignore this server entirely and read the keychain itself; the boundary against that is a separate SN account, not any MCP rule.) Combined with `SN_READ_TAGS`/`SN_DENY_TAGS` (which control *where* the AI can go), this controls *what it may do* once there.
 
 ## Auth lifecycle
 
@@ -185,8 +226,13 @@ Mutating note tools return `previousSizeInBytes` / `currentSizeInBytes` so an ac
 - Session tokens and master key hex live in the OS keychain only.
 - stdio transport. No HTTP listener.
 - Logs go to stderr through a redactor that masks passwords, keys, JWTs, and token-like strings.
-- All tool inputs validated with zod.
+- All tool inputs validated with zod; user-supplied regexes are length-capped and ReDoS-guarded.
 - Crypto primitives from `libsodium-wrappers-sumo` (Argon2id + XChaCha20-Poly1305).
+- Blast-radius controls: `SN_READ_ONLY`, tag read scope (`SN_READ_TAGS`/`SN_DENY_TAGS`), delete confirmation (`SN_DELETE_ELICITATION`), and frontmatter AI governance (see above) — all enforced server-side, not by prompt.
+- `vault_export` writes decrypted plaintext to disk and is therefore opt-in (`SN_ALLOW_EXPORT`), with optional directory confinement (`SN_EXPORT_DIR`). Protected notes are never exported.
+- Every write force-syncs first, so the AI can never silently overwrite a newer edit made in another app.
+
+See [SECURITY.md](./SECURITY.md) for the full security posture and how to report vulnerabilities.
 
 ## Troubleshooting
 

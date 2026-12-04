@@ -19,6 +19,20 @@ export interface ServerConfig {
   readOnly: boolean;
   scope: TagScopeConfig;
   deleteElicitation: boolean;
+  /** Frontmatter `ai:` governance enforcement. Default true; SN_GOVERNANCE=off disables. */
+  governance: boolean;
+  /**
+   * vault_export writes DECRYPTED notes to disk — off unless SN_ALLOW_EXPORT
+   * is set. SN_EXPORT_DIR optionally confines exports to one directory tree.
+   */
+  allowExport: boolean;
+  exportDir: string | null;
+  /**
+   * Explicit AI client identity for per-client governance keys (ai-<name>).
+   * Set per-client in each MCP config; when unset, the client-reported
+   * handshake name is used instead.
+   */
+  clientName: string | null;
 }
 
 function parseBool(raw: string | undefined): boolean {
@@ -38,6 +52,7 @@ function parseTagList(raw: string | undefined): string[] {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const readTags = parseTagList(env.SN_READ_TAGS);
   const denyTags = parseTagList(env.SN_DENY_TAGS);
+  const govRaw = (env.SN_GOVERNANCE ?? "").trim().toLowerCase();
   const config: ServerConfig = {
     readOnly: parseBool(env.SN_READ_ONLY),
     scope: {
@@ -45,6 +60,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       denyTags,
     },
     deleteElicitation: parseBool(env.SN_DELETE_ELICITATION),
+    governance: !(govRaw === "off" || govRaw === "false" || govRaw === "0"),
+    allowExport: parseBool(env.SN_ALLOW_EXPORT),
+    exportDir:
+      env.SN_EXPORT_DIR !== undefined && env.SN_EXPORT_DIR.trim() !== ""
+        ? env.SN_EXPORT_DIR.trim()
+        : null,
+    clientName:
+      env.SN_CLIENT_NAME !== undefined && env.SN_CLIENT_NAME.trim() !== ""
+        ? env.SN_CLIENT_NAME.trim()
+        : null,
   };
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   logger.info("Server policy", {
@@ -56,6 +81,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         }
       : "none",
     deleteElicitation: config.deleteElicitation,
+    governance: config.governance,
+    allowExport: config.allowExport,
+    exportDir: config.exportDir,
+    clientName: config.clientName,
   });
   return config;
 }

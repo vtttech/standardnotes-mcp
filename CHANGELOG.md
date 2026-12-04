@@ -4,6 +4,40 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-03
+
+Obsidian-parity round two: Smart Views, batch operations, frontmatter with per-AI governance, journal tools, vault-wide tasks, export, note history, and guided multi-client setup.
+
+Major bump because response shapes changed relative to 1.1.0 (the 1.2.0/1.3.0 headings below were internal milestones, never tagged or published; their changes are all part of this release).
+
+### Breaking (relative to 1.1.0)
+- `notes_search` returns `{ hits, totalCount, nextCursor }` instead of a bare array of summaries.
+- `notes_get` default (`format=content`) returns `{ uuid, title, text, noteType }`; the previous full shape is available via `format=full`.
+- `zod` is now v4 (dependency-level; tool behavior unchanged).
+
+### Added
+- **Smart Views**: your SN saved searches are decrypted and runnable — `smartviews_list` (with readable filter summaries) and `smartviews_notes` (evaluate a view locally). `notes_query` runs ad-hoc SN predicate JSON (and/or/not trees; =, !=, comparisons, startsWith, includes, ReDoS-guarded matches, in).
+- **Batch tools**: `notes_update_many` / `notes_delete_many` — up to 50 notes in one sync push, per-note failure reporting, single batch delete confirmation under `SN_DELETE_ELICITATION`.
+- **Frontmatter**: `notes_frontmatter` get/set/delete on markdown YAML blocks via line surgery (only the target key's lines change).
+- **AI governance**: `ai: read-only` / `ai: no-access` frontmatter is enforced in the client — read-only notes reject all writes; no-access notes are hidden everywhere. `SN_GOVERNANCE=off` disables.
+- **Per-AI governance**: `ai-<name>: <policy>` frontmatter keys apply per AI client (e.g. `ai-claude: no-access`, `ai-kimi: ok`). Client identity from operator-set `SN_CLIENT_NAME` or the MCP handshake name; matching per-client keys override the global `ai` key.
+- **Guided setup**: `npm run setup` — interactive, client-agnostic MCP wiring (Claude Desktop/Code, ChatGPT, Kimi Code, Lumo, Cursor, or custom) that pins each client's governance identity in its config. `sn://status` now reports the active client identity.
+- **Daily journal**: `daily_list` / `daily_append`, interoperating with the SN Daily view (notes grouped by creation date; appends create today's `Journal YYYY-MM-DD` note, which appears in the app's Daily view).
+- **Tasks**: `notes_tasks` finds markdown checkboxes across the vault (filter by tag/note, open-only by default); `notes_task_toggle` checks them off.
+- **Export**: `vault_export` writes decrypted notes as markdown + `index.json`. Opt-in via `SN_ALLOW_EXPORT`, confinable with `SN_EXPORT_DIR`; protected notes are never exported.
+- **Note history**: `notes_history`, `notes_revision_get`, `notes_revision_restore` — list, read, and restore server-kept revisions (subscription-gated upstream).
+- Notes now expose and preserve `archived` and `pinned` (settable via `notes_update`).
+
+### Fixed
+- `archived`/`pinned` flags were silently stripped when a note was edited via MCP (content is rebuilt on encrypt; the flags are now carried through).
+
+### Changed
+- SECURITY.md rewritten: supported versions updated, accidentally pasted `npm audit` dump removed, and the full security posture documented (blast-radius controls, governance enforcement, ReDoS guard, write-integrity invariants). README security section expanded to match.
+- `.env.example` documents all current env vars (cache TTL, timezone, safety rails, governance, export).
+
+### Removed
+- Dead "reserved for future" code in the client (unused `generateItemsKeyRaw` import kept alive with `void`, unused `StoredSession` re-export).
+
 ## [1.2.0] - 2026-12-03
 
 Robustness pass modeled on the leading Obsidian MCP servers: surgical edits, real search, safety rails, and MCP resources/prompts. All new behavior is opt-in; defaults are unchanged.
@@ -27,6 +61,9 @@ Robustness pass modeled on the leading Obsidian MCP servers: surgical edits, rea
 ## [1.1.0] - 2026-12-03
 
 Repo renamed to `standardnotes-mcp`; internal tooling cleaned up accordingly.
+
+### Security
+- Resolved all 24 `npm audit` vulnerabilities (14 moderate, 8 high, 2 critical → 0): `@modelcontextprotocol/sdk` → 1.32.2, `undici` → 7.30.3, `vitest`/`vite` → latest, `@typescript-eslint` → v8, and **zod 3 → 4.6.7** (memory-exhaustion DoS advisory). The zod 4 migration changed one internal API usage (`.refine()` schemas now expose `.shape` directly); tool behavior is unchanged.
 
 ### Removed
 - Claude Desktop setup prompt at the end of `npm run login`. Login now exits after storing the keychain session. This is a Lumo-facing MCP; Claude onboarding does not belong in the login flow. (The `mcp-standardnotes-install` command remains available for anyone who still wants it.)

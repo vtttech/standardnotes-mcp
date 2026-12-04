@@ -3,6 +3,7 @@ import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
 import { ToolError } from "../security/errors.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
+import { parseFrontmatter } from "../sn/frontmatter.js";
 
 const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 
@@ -115,6 +116,8 @@ export const updateInput = z
       .boolean()
       .optional()
       .describe("Set true to trash the note, false to restore from trash"),
+    archived: z.boolean().optional().describe("Archive / unarchive the note"),
+    pinned: z.boolean().optional().describe("Pin / unpin the note"),
   })
   .refine(
     (v) =>
@@ -122,9 +125,12 @@ export const updateInput = z
       v.text !== undefined ||
       v.noteType !== undefined ||
       v.tags !== undefined ||
-      v.trashed !== undefined,
+      v.trashed !== undefined ||
+      v.archived !== undefined ||
+      v.pinned !== undefined,
     {
-      message: "provide at least one of title, text, noteType, tags, or trashed",
+      message:
+        "provide at least one of title, text, noteType, tags, trashed, archived, or pinned",
     },
   );
 
@@ -168,6 +174,41 @@ export const deleteInput = z.object({
   permanent: z.boolean().default(false),
 });
 
+export const updateManyInput = z.object({
+  updates: z
+    .array(updateInput)
+    .min(1)
+    .max(50)
+    .describe("One patch object per note, same fields as notes_update"),
+});
+
+export const deleteManyInput = z.object({
+  uuids: z.array(uuidSchema).min(1).max(50),
+  permanent: z.boolean().default(false),
+});
+
+export const frontmatterInput = z
+  .object({
+    uuid: uuidSchema,
+    operation: z.enum(["get", "set", "delete"]),
+    key: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Frontmatter key, e.g. \"status\" or \"ai\". Omit for get to return all keys."),
+    value: z
+      .unknown()
+      .optional()
+      .describe("For set: string, number, boolean, or array of strings"),
+  })
+  .refine((v) => v.operation === "get" || v.key !== undefined, {
+    message: "set and delete require `key`",
+  })
+  .refine((v) => v.operation !== "set" || v.value !== undefined, {
+    message: "set requires `value`",
+  });
+
 // `protected` (SN top-level content flag) = the user has marked the note as
 // requiring re-auth to view. We surface it as a masked summary in listings and
 // refuse to read/update/delete the content via MCP — pushing the body into an
@@ -199,6 +240,8 @@ export interface NoteHandlerOptions {
    * note about to be deleted; returning false cancels the delete.
    */
   confirmDelete?: (note: Note) => Promise<boolean>;
+  /** Batch variant: called once with the count before a notes_delete_many. */
+  confirmBatchDelete?: (count: number, permanent: boolean) => Promise<boolean>;
 }
 
 export function registerNoteHandlers(
@@ -319,6 +362,24 @@ export function registerNoteHandlers(
       await client.sync();
       return { ok: true, ...result };
     },
+    notes_update_many: async (raw: unknown) => {
+      const { updates } = updateManyInput.parse(raw);
+      const result = await client.updateNotesBatch(updates);
+      await client.sync();
+      return { ok: result.failed.length === 0, ...result };
+    },
+    notes_delete_many: async (raw: unknown) => {
+      const { uuids, permanent } = deleteManyInput.parse(raw);
+      if (opts.confirmBatchDelete) {
+        const confirmed = await opts.confirmBatchDelete(uuids.length, permanent);
+        if (!confirmed) {
+          return { ok: false, cancelled: true };
+        }
+      }
+      const result = await client.deleteNotesBatch(uuids, permanent);
+      await client.sync();
+      return { ok: result.failed.length === 0, permanent, ...result };
+    },
     notes_delete: async (raw: unknown) => {
       const { uuid, permanent } = deleteInput.parse(raw);
       const existing = await client.getNote(uuid);
@@ -338,6 +399,39 @@ export function registerNoteHandlers(
     notes_stats: async (raw: unknown) => {
       statsInput.parse(raw ?? {});
       return client.stats();
+    },
+    notes_frontmatter: async (raw: unknown) => {
+      const { uuid, operation, key, value } = frontmatterInput.parse(raw);
+      const note = await client.getNote(uuid);
+      if (!note) {
+        throw new ToolError(
+          "note_not_found",
+          `Note ${uuid} not found`,
+          "Run notes_search or notes_list to find the note's uuid.",
+        );
+      }
+      if (note.protected) refuseRead(note, "read frontmatter of");
+      if (operation === "get") {
+        const { data } = parseFrontmatter(note.text);
+        if (key !== undefined) {
+          return {
+            uuid,
+            key,
+            exists: Object.prototype.hasOwnProperty.call(data, key),
+            value: data[key] ?? null,
+          };
+        }
+        return { uuid, frontmatter: data };
+      }
+      if (note.locked) refuseWrite(note, "edit frontmatter of");
+      const result = await client.updateFrontmatter({
+        uuid,
+        operation,
+        key: key as string,
+        value,
+      });
+      await client.sync();
+      return { ok: true, uuid, key, ...result };
     },
   };
 }

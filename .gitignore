@@ -9,3 +9,6 @@ coverage/
 
 # Personal drafts / problem descriptions (never pushed)
 intakes/
+
+# Local agent rules (operator tooling, not for the repo)
+AGENTS.md

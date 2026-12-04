@@ -10,6 +10,8 @@ import {
   createInput,
   createManyInput,
   deleteInput,
+  deleteManyInput,
+  frontmatterInput,
   getInput,
   listInput,
   registerNoteHandlers,
@@ -17,6 +19,7 @@ import {
   searchInput,
   statsInput,
   updateInput,
+  updateManyInput,
 } from "./tools/notes.js";
 import {
   registerTagHandlers,
@@ -29,6 +32,29 @@ import {
   tagsListInput,
   tagsUpdateInput,
 } from "./tools/tags.js";
+import {
+  notesQueryInput,
+  registerSmartViewHandlers,
+  smartviewsListInput,
+  smartviewsNotesInput,
+} from "./tools/smartviews.js";
+import {
+  dailyAppendInput,
+  dailyListInput,
+  registerDailyHandlers,
+} from "./tools/daily.js";
+import {
+  registerTaskHandlers,
+  tasksInput,
+  taskToggleInput,
+} from "./tools/tasks.js";
+import { exportInput, registerExportHandlers } from "./tools/export.js";
+import {
+  historyInput,
+  registerHistoryHandlers,
+  revisionGetInput,
+  revisionRestoreInput,
+} from "./tools/history.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -46,6 +72,12 @@ export async function startServer(): Promise<void> {
     serverUrl,
     email,
     scope: config.scope,
+    governance: config.governance,
+    // Per-client governance identity: SN_CLIENT_NAME (operator-set, trusted)
+    // wins; otherwise fall back to the name the client reports at initialize.
+    // Read lazily — the handshake name only exists after connect.
+    clientName: () =>
+      config.clientName ?? server.server.getClientVersion()?.name ?? null,
   });
 
   const scoped =
@@ -61,6 +93,9 @@ export async function startServer(): Promise<void> {
       : null,
     config.deleteElicitation
       ? "Deletions require user confirmation via elicitation."
+      : null,
+    config.governance
+      ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified, "ai: no-access" notes are hidden entirely, and per-client keys like "ai-claude: no-access" apply to matching clients only.'
       : null,
   ]
     .filter((s): s is string => s !== null)
@@ -90,8 +125,26 @@ export async function startServer(): Promise<void> {
       }
     : undefined;
 
-  const h = registerNoteHandlers(client, { confirmDelete });
+  const confirmBatchDelete = config.deleteElicitation
+    ? async (count: number, permanent: boolean): Promise<boolean> => {
+        try {
+          const res = await server.server.elicitInput({
+            message: `Delete ${count} note(s)${permanent ? " PERMANENTLY (irreversible)" : " (to trash)"}?`,
+            requestedSchema: { type: "object", properties: {} },
+          });
+          return res.action === "accept";
+        } catch {
+          return true;
+        }
+      }
+    : undefined;
+
+  const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
   const t = registerTagHandlers(client);
+  const sv = registerSmartViewHandlers(client);
+  const d = registerDailyHandlers(client);
+  const tk = registerTaskHandlers(client);
+  const hist = registerHistoryHandlers(client);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -99,9 +152,15 @@ export async function startServer(): Promise<void> {
     "notes_create",
     "notes_create_many",
     "notes_update",
+    "notes_update_many",
     "notes_append",
     "notes_replace_in",
     "notes_delete",
+    "notes_delete_many",
+    "notes_frontmatter",
+    "daily_append",
+    "notes_task_toggle",
+    "notes_revision_restore",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -191,9 +250,21 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_update",
-    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead.",
+    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), archive/pin it, or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead. For the same change across many notes, use notes_update_many.",
     updateInput.shape,
     wrap(h.notes_update),
+  );
+  registerTool(
+    "notes_update_many",
+    "Use this to apply patches to up to 50 notes in one sync push (\"archive all of these\", \"tag these 20 notes as done\"). Each entry is a notes_update-style patch with a uuid. Per-note failures are reported without aborting the rest.",
+    updateManyInput.shape,
+    wrap(h.notes_update_many),
+  );
+  registerTool(
+    "notes_delete_many",
+    "Use this when the user asks to delete/trash several notes at once. Default moves to trash; permanent=true purges irreversibly — only when explicitly requested. Per-note failures reported without aborting the rest.",
+    deleteManyInput.shape,
+    wrap(h.notes_delete_many),
   );
   registerTool(
     "notes_append",
@@ -261,6 +332,84 @@ export async function startServer(): Promise<void> {
     syncInput.shape,
     wrap(t.sync),
   );
+  registerTool(
+    "notes_frontmatter",
+    "Use this to read or change a note's YAML frontmatter (the --- block at the top of markdown notes) — the structured metadata used for AI governance and organization. operation=get (all keys, or one `key`), set (`key` + `value`: string/number/boolean/string array), delete (`key`). Writes touch only the target key's lines; the rest of the block is preserved byte-for-byte. Note: `ai: read-only` / `ai: no-access` frontmatter governs what the AI may do with a note.",
+    frontmatterInput.shape,
+    wrap(h.notes_frontmatter),
+  );
+  registerTool(
+    "smartviews_list",
+    "Use this when the user asks about their Smart Views / saved searches (\"what views do I have\"). Returns uuid/title plus a readable summary of each view's filter.",
+    smartviewsListInput.shape,
+    wrap(sv.smartviews_list),
+  );
+  registerTool(
+    "smartviews_notes",
+    "Use this when the user wants the notes inside one of their Smart Views (\"show me my Action items view\"). `view` takes the view's uuid or title. The saved filter is evaluated locally against the decrypted vault. Returns matching note summaries with totalCount; page with limit/offset.",
+    smartviewsNotesInput.shape,
+    wrap(sv.smartviews_notes),
+  );
+  registerTool(
+    "notes_query",
+    "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, protected, noteType, tagsCount. Do NOT use for keyword search — use notes_search.",
+    notesQueryInput.shape,
+    wrap(sv.notes_query),
+  );
+  registerTool(
+    "daily_list",
+    "Use this for \"what did I write/journal on <date>\". Returns the notes created on that date (defaults to today in the user's timezone), matching how the SN Daily view groups notes by creation date.",
+    dailyListInput.shape,
+    wrap(d.daily_list),
+  );
+  registerTool(
+    "daily_append",
+    "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed — the note appears in the SN app's Daily view automatically. `date` targets a past day, but only if a journal note already exists for it.",
+    dailyAppendInput.shape,
+    wrap(d.daily_append),
+  );
+  registerTool(
+    "notes_history",
+    "Use this when the user asks about a note's history or past versions (\"what did this note say last week\", \"undo my last edit\"). Lists the server-kept revisions of one note, newest first. Requires a subscription tier with note history.",
+    historyInput.shape,
+    wrap(hist.notes_history),
+  );
+  registerTool(
+    "notes_revision_get",
+    "Use this to READ one past version of a note (from notes_history). Returns the decrypted title/text as of that revision. Read-only — to make it current again use notes_revision_restore.",
+    revisionGetInput.shape,
+    wrap(hist.notes_revision_get),
+  );
+  registerTool(
+    "notes_revision_restore",
+    "Use this to RESTORE a note to a past version (from notes_history). Replaces the current content with the revision's content; the current state is itself kept as a revision, so this is undoable.",
+    revisionRestoreInput.shape,
+    wrap(hist.notes_revision_restore),
+  );
+  registerTool(
+    "notes_tasks",
+    "Use this when the user asks about their to-dos (\"what's on my task list\", \"open tasks in the work folder\"). Finds markdown checkbox items (- [ ] / - [x]) across the vault, open tasks only by default. Each task carries its note uuid and line number — feed those to notes_task_toggle to check it off.",
+    tasksInput.shape,
+    wrap(tk.notes_tasks),
+  );
+  registerTool(
+    "notes_task_toggle",
+    "Use this to check off or uncheck a task found by notes_tasks. `uuid` and `line` come from the notes_tasks result. If it fails with task_not_found, re-run notes_tasks — the note changed since the listing.",
+    taskToggleInput.shape,
+    wrap(tk.notes_task_toggle),
+  );
+
+  // vault_export writes DECRYPTED notes to disk — only registered when the
+  // operator opted in with SN_ALLOW_EXPORT.
+  if (config.allowExport) {
+    const x = registerExportHandlers(client, config.exportDir);
+    registerTool(
+      "vault_export",
+      "Use this when the user asks for a backup or export of their notes as files. Writes decrypted notes as markdown files (plus index.json) into an absolute directory; `tag` limits it to one folder subtree. Protected notes are skipped. This writes PLAINTEXT to disk — confirm the destination with the user first.",
+      exportInput.shape,
+      wrap(x.vault_export),
+    );
+  }
 
   server.resource(
     "tags",
@@ -284,6 +433,10 @@ export async function startServer(): Promise<void> {
     async (uri) => {
       const stats = await client.stats();
       const policy = {
+        clientIdentity:
+          config.clientName ??
+          server.server.getClientVersion()?.name ??
+          null,
         readOnly: config.readOnly,
         tagScope:
           config.scope.readTags !== null || config.scope.denyTags.length > 0
