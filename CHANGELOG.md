@@ -4,9 +4,16 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.0] - 2026-12-03
+## [2.0.0] - 2026-12-03
 
-Obsidian-parity round two: Smart Views, batch operations, frontmatter with AI governance, journal tools, vault-wide tasks, export, and note history.
+Obsidian-parity round two: Smart Views, batch operations, frontmatter with per-AI governance, journal tools, vault-wide tasks, export, note history, and guided multi-client setup.
+
+Major bump because response shapes changed relative to 1.1.0 (the 1.2.0/1.3.0 headings below were internal milestones, never tagged or published; their changes are all part of this release).
+
+### Breaking (relative to 1.1.0)
+- `notes_search` returns `{ hits, totalCount, nextCursor }` instead of a bare array of summaries.
+- `notes_get` default (`format=content`) returns `{ uuid, title, text, noteType }`; the previous full shape is available via `format=full`.
+- `zod` is now v4 (dependency-level; tool behavior unchanged).
 
 ### Added
 - **Smart Views**: your SN saved searches are decrypted and runnable — `smartviews_list` (with readable filter summaries) and `smartviews_notes` (evaluate a view locally). `notes_query` runs ad-hoc SN predicate JSON (and/or/not trees; =, !=, comparisons, startsWith, includes, ReDoS-guarded matches, in).
