@@ -46,6 +46,9 @@ Robustness pass modeled on the leading Obsidian MCP servers: surgical edits, rea
 
 Repo renamed to `standardnotes-mcp`; internal tooling cleaned up accordingly.
 
+### Security
+- Resolved all 24 `npm audit` vulnerabilities (14 moderate, 8 high, 2 critical → 0): `@modelcontextprotocol/sdk` → 1.32.2, `undici` → 7.30.3, `vitest`/`vite` → latest, `@typescript-eslint` → v8, and **zod 3 → 4.6.7** (memory-exhaustion DoS advisory). The zod 4 migration changed one internal API usage (`.refine()` schemas now expose `.shape` directly); tool behavior is unchanged.
+
 ### Removed
 - Claude Desktop setup prompt at the end of `npm run login`. Login now exits after storing the keychain session. This is a Lumo-facing MCP; Claude onboarding does not belong in the login flow. (The `mcp-standardnotes-install` command remains available for anyone who still wants it.)
 
