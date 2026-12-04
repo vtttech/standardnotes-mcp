@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.4] - 2026-12-04
+
+### Security
+- Closed the last two orphan vectors (found in live testing): `tags_detach` now refuses to remove a note's LAST in-scope tag (`scope_orphan`), and `tags_delete` on an in-scope tag refuses while the tag still holds notes with no other in-scope tag OR child tags (deleting a mid-level tag would drop its children — and their notes — out of scope). Both errors carry remediation hints (re-file first, then detach/delete).
+
 ## [2.1.3] - 2026-12-04
 
 ### Security
