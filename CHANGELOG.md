@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-04
+
+### Security
+- Closed a scope-write gap found in live testing: `notes_create` / `notes_create_many` performed no scope checks, so a tag-scoped client (e.g. `SN_READ_TAGS=WSD`) could create notes outside its scope — notes it could then neither see nor clean up. Under an allowlist scope, creates must now file the note under at least one in-scope tag (`scope_create_denied` otherwise), and denied tags are rejected.
+- Same protection for retags: `notes_update` / `notes_update_many` with a `tags` patch must keep at least one in-scope tag, so a scoped client cannot untag an existing note out of its own scope (same orphaning vector).
+
 ## [2.1.1] - 2026-12-04
 
 ### Security

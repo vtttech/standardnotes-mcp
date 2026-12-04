@@ -27,6 +27,13 @@ export interface ResolvedScope {
   deny: Set<string>;
   /** tag uuids that must be hidden from tag listings (denied subtrees) */
   hiddenTags: Set<string>;
+  /**
+   * tag uuids inside the read allowlist (subtree-inclusive), or null when no
+   * read allowlist is configured. Creates and retags must keep at least one
+   * of these when set, so a scoped client cannot mint or orphan notes it
+   * would immediately lose sight of.
+   */
+  allowTags: Set<string> | null;
 }
 
 function resolveTag(
@@ -77,12 +84,17 @@ export function resolveScope(
   scope: TagScopeConfig,
 ): ResolvedScope | null {
   if (scope.readTags === null && scope.denyTags.length === 0) return null;
-  const allow =
+  const read =
     scope.readTags !== null
-      ? notesUnder(tags, scope.readTags, "SN_READ_TAGS").notes
+      ? notesUnder(tags, scope.readTags, "SN_READ_TAGS")
       : null;
   const denied = notesUnder(tags, scope.denyTags, "SN_DENY_TAGS");
-  return { allow, deny: denied.notes, hiddenTags: denied.tagUuids };
+  return {
+    allow: read !== null ? read.notes : null,
+    deny: denied.notes,
+    hiddenTags: denied.tagUuids,
+    allowTags: read !== null ? read.tagUuids : null,
+  };
 }
 
 export function scopeAllows(scope: ResolvedScope | null, noteUuid: string): boolean {
