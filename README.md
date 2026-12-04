@@ -34,6 +34,8 @@ Prompts for email, password, and 2FA code. Derives your master key in RAM via Ar
 
 After login, the server resumes from the keychain session automatically on every start. No password needed again until the session is revoked or you run `logout`.
 
+`npm run setup` runs this login flow automatically when no session is stored, so on a fresh machine you can skip straight to setup. Run `npm run login` standalone to re-login or add another account.
+
 ### Linux specifics
 
 The code is identical on every platform. The keychain layer (`@napi-rs/keyring`) handles the backend swap automatically: on Windows it uses the Credential Manager, on Linux it talks to the **Secret Service** (D-Bus API), normally provided by `gnome-keyring`. Your session lands there instead of the Windows Credential Vault - same schema, same login flow.
@@ -123,6 +125,8 @@ npm run setup
 ```
 
 Interactive, client-agnostic wiring: pick one or more AI clients (Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or a custom name), choose each one's governance identity (`SN_CLIENT_NAME`, used by `ai-<name>` frontmatter rules), and the config is written or printed ready to paste.
+
+If no keychain session exists yet (or none matches `SN_EMAIL`), setup runs the login flow first — so a fresh machine only needs this one command. With a session already stored, setup goes straight to wiring, which makes it the tool for changing client configs later.
 
 At the identity step you can press Enter/Y to accept the suggested name, answer `n`, or simply type a different name at the prompt. Two things worth knowing:
 
