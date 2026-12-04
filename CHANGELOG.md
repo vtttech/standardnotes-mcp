@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-04
+
+### Security
+- Closed a read-escalation via tag writes (found in live testing): `tags_update` let a scoped client re-parent ANY tag under an allowed one, exposing every note in it — converting write access into full read access. Tag mutations (`tags_create`/`tags_update`/`tags_delete`) now only operate on tags inside the allowlist scope; re-parenting to a parent outside the scope or to top level is refused; new tags must nest under an in-scope tag.
+- Scope roots (the tags named in `SN_READ_TAGS`) are now immutable to the scoped client — they cannot be renamed, moved, or deleted (`scope_tag_root`).
+- `tags_list` / `tags_get` / tag filters no longer reveal tags outside the allowlist scope (previously all tag titles were visible, leaking vault structure).
+
 ## [2.1.2] - 2026-12-04
 
 ### Security
