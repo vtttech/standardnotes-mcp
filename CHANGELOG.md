@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-04
+
+### Security
+- Closed a tag-scope escape: `tags_attach` / `tags_detach` performed no scope or governance checks, so a tag-scoped client (e.g. `SN_READ_TAGS=WSD`) could attach an out-of-scope note to an allowed tag and then read it. Both tools now reject out-of-scope and `ai: no-access` notes as not-found, refuse `ai: read-only` notes, and reject denied (hidden) tags.
+
 ## [2.1.0] - 2026-12-04
 
 ### Added

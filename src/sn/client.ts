@@ -1907,11 +1907,39 @@ function buildClient(state: ClientState): SnClient {
 
     async attachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      // Scope escape guard: without this, a tag-scoped client could attach
+      // an invisible note to an allowed tag and then read it.
+      const sc = currentScope();
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(n);
+      if (sc !== null && sc.hiddenTags.has(tagUuid)) {
+        throw new ToolError(
+          "tag_not_found",
+          `Tag ${tagUuid} not found`,
+          "Run tags_list to see the available tags and their uuids.",
+        );
+      }
       await attachTagInternal(noteUuid, tagUuid);
     },
 
     async detachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(n);
+      if (sc !== null && sc.hiddenTags.has(tagUuid)) {
+        throw new ToolError(
+          "tag_not_found",
+          `Tag ${tagUuid} not found`,
+          "Run tags_list to see the available tags and their uuids.",
+        );
+      }
       await detachTagInternal(noteUuid, tagUuid);
     },
 
