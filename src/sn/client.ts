@@ -2004,7 +2004,43 @@ function buildClient(state: ClientState): SnClient {
 
     async deleteTag(uuid) {
       await ensureFresh(state, 0, () => fullSync(state));
-      assertTagMutable(currentScope(), uuid);
+      const scDelete = currentScope();
+      assertTagMutable(scDelete, uuid);
+      // Under an allowlist, deleting a tag can orphan more than notes:
+      // child tags lose their parent link and fall out of scope, taking
+      // their notes with them. Refuse while either is at stake.
+      if (scDelete !== null && scDelete.allowTags !== null) {
+        const allowTags = scDelete.allowTags;
+        const childTags = [...state.tagsCache.values()].filter(
+          (t) => parentUuidOf(t) === uuid && allowTags.has(t.uuid),
+        );
+        if (childTags.length > 0) {
+          throw new ToolError(
+            "scope_orphan",
+            `Tag ${uuid} has ${childTags.length} child tag(s); deleting it would drop them (and their notes) outside your config scope.`,
+            "Move the child tags to another in-scope parent first (tags_update), then delete.",
+          );
+        }
+        const tag = state.tagsCache.get(uuid);
+        const orphanedNotes = (tag?.references ?? []).filter((r) => {
+          if (r.content_type !== "Note") return false;
+          return ![...state.tagsCache.values()].some(
+            (t) =>
+              t.uuid !== uuid &&
+              allowTags.has(t.uuid) &&
+              t.references.some(
+                (x) => x.uuid === r.uuid && x.content_type === "Note",
+              ),
+          );
+        });
+        if (orphanedNotes.length > 0) {
+          throw new ToolError(
+            "scope_orphan",
+            `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag — they would immediately fall outside your config scope.`,
+            "Re-file those notes under another in-scope tag first (tags_attach), then delete.",
+          );
+        }
+      }
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Tag ${uuid} not found`);
       await pushItems([
@@ -2044,6 +2080,26 @@ function buildClient(state: ClientState): SnClient {
       }
       assertAiWritable(n);
       assertTagVisible(sc, tagUuid);
+      // Under an allowlist, detaching the note's LAST in-scope tag would
+      // orphan it: visible now, unreachable the moment the detach lands.
+      if (sc !== null && sc.allowTags !== null) {
+        const allowTags = sc.allowTags;
+        const remaining = [...state.tagsCache.values()].filter(
+          (t) =>
+            t.uuid !== tagUuid &&
+            allowTags.has(t.uuid) &&
+            t.references.some(
+              (r) => r.uuid === noteUuid && r.content_type === "Note",
+            ),
+        );
+        if (remaining.length === 0) {
+          throw new ToolError(
+            "scope_orphan",
+            "Detaching this tag would leave the note with no in-scope tag — it would immediately fall outside your config scope.",
+            "Attach another in-scope tag first (tags_attach), then detach this one.",
+          );
+        }
+      }
       await detachTagInternal(noteUuid, tagUuid);
     },
 
