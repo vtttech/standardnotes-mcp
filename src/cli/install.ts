@@ -27,8 +27,12 @@ export interface ResolvedPaths {
 /** Returns absolute paths for node + the server entrypoint. */
 export function resolvePaths(): ResolvedPaths {
   const here = dirname(fileURLToPath(import.meta.url));
-  // install.js lives in dist/cli/, server entry is dist/index.js
-  const server = resolve(here, "..", "index.js");
+  // The server entrypoint is always the BUILT artifact (dist/index.js) —
+  // even when this CLI runs from src/ via tsx (`npm run setup`).
+  const runningFromSrc = here.replace(/\\/g, "/").endsWith("src/cli");
+  const server = runningFromSrc
+    ? resolve(here, "..", "..", "dist", "index.js")
+    : resolve(here, "..", "index.js");
   return { node: process.execPath, server };
 }
 

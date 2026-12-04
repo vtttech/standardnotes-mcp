@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-04
+
+### Fixed
+- `npm run setup` (and the installer run via tsx from `src/`) failed with "Server entrypoint not found": `resolvePaths()` assumed the built `dist/cli` layout. It now always resolves the server entrypoint to `dist/index.js` regardless of where the CLI runs from.
+
 ## [2.0.0] - 2026-12-03
 
 Obsidian-parity round two: Smart Views, batch operations, frontmatter with per-AI governance, journal tools, vault-wide tasks, export, note history, and guided multi-client setup.
