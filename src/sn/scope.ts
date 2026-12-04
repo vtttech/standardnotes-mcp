@@ -34,6 +34,12 @@ export interface ResolvedScope {
    * would immediately lose sight of.
    */
   allowTags: Set<string> | null;
+  /**
+   * uuids of the exact tags named in SN_READ_TAGS (the scope roots), or null
+   * when no allowlist is configured. Roots cannot be renamed, re-parented,
+   * or deleted by the scoped client — that would rewrite V's structure.
+   */
+  allowRoots: Set<string> | null;
 }
 
 function resolveTag(
@@ -89,11 +95,20 @@ export function resolveScope(
       ? notesUnder(tags, scope.readTags, "SN_READ_TAGS")
       : null;
   const denied = notesUnder(tags, scope.denyTags, "SN_DENY_TAGS");
+  let allowRoots: Set<string> | null = null;
+  if (scope.readTags !== null) {
+    allowRoots = new Set<string>();
+    for (const name of scope.readTags) {
+      const matched = resolveTag(tags, name);
+      if (matched) allowRoots.add(matched.uuid);
+    }
+  }
   return {
     allow: read !== null ? read.notes : null,
     deny: denied.notes,
     hiddenTags: denied.tagUuids,
     allowTags: read !== null ? read.tagUuids : null,
+    allowRoots,
   };
 }
 

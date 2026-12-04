@@ -105,3 +105,16 @@ describe("allowTags (create/retag enforcement input)", () => {
     expect(sc?.allowTags?.has("t-personal")).toBe(false);
   });
 });
+
+describe("allowRoots (scope-root immutability input)", () => {
+  it("contains only the exact tags named in readTags", () => {
+    const sc = resolveScope(vault(), { readTags: ["work"], denyTags: [] });
+    expect(sc?.allowRoots?.has("t-work")).toBe(true);
+    expect(sc?.allowRoots?.has("t-projects")).toBe(false);
+  });
+
+  it("is null without an allowlist", () => {
+    const sc = resolveScope(vault(), { readTags: null, denyTags: [] });
+    expect(sc).toBeNull();
+  });
+});

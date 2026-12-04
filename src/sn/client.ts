@@ -961,7 +961,12 @@ function buildClient(state: ClientState): SnClient {
       [...state.tagsCache.values()].find(
         (t) => t.title.toLowerCase() === tag.toLowerCase(),
       );
-    if (!matched) {
+    const scf = currentScope();
+    if (
+      !matched ||
+      (scf !== null && scf.hiddenTags.has(matched.uuid)) ||
+      (scf !== null && scf.allowTags !== null && !scf.allowTags.has(matched.uuid))
+    ) {
       throw new ToolError(
         "tag_not_found",
         `Tag not found: ${tag}`,
@@ -1061,6 +1066,39 @@ function buildClient(state: ClientState): SnClient {
         "scope_create_denied",
         "Your config scope (SN_READ_TAGS) requires notes you create or retag to stay filed under an in-scope tag; none of the provided tags qualify.",
         "Run tags_list to get an in-scope tag uuid and include it in `tags`.",
+      );
+    }
+  };
+
+  const tagNotFoundErr = (tagUuid: string): ToolError =>
+    new ToolError(
+      "tag_not_found",
+      `Tag ${tagUuid} not found`,
+      "Run tags_list to see the available tags and their uuids.",
+    );
+
+  // Tag visibility under scope: a scoped client only sees tags inside its
+  // allowlist (and never denied tags). Without this, tag titles outside the
+  // scope leak via tags_list — and tag writes become a read-escalation:
+  // moving an out-of-scope tag under an allowed one would expose every
+  // note in it.
+  const assertTagVisible = (sc: ResolvedScope | null, tagUuid: string): void => {
+    if (sc === null) return;
+    if (sc.hiddenTags.has(tagUuid)) throw tagNotFoundErr(tagUuid);
+    if (sc.allowTags !== null && !sc.allowTags.has(tagUuid)) {
+      throw tagNotFoundErr(tagUuid);
+    }
+  };
+
+  // Scope roots (the tags named in SN_READ_TAGS) are V's structure: a
+  // scoped client may work inside them but never rename/move/delete them.
+  const assertTagMutable = (sc: ResolvedScope | null, tagUuid: string): void => {
+    assertTagVisible(sc, tagUuid);
+    if (sc !== null && sc.allowRoots !== null && sc.allowRoots.has(tagUuid)) {
+      throw new ToolError(
+        "scope_tag_root",
+        `Tag ${tagUuid} is a scope root and cannot be renamed, moved, or deleted by this client.`,
+        "Ask V to restructure scope roots from the Standard Notes app.",
       );
     }
   };
@@ -1837,6 +1875,7 @@ function buildClient(state: ClientState): SnClient {
       const sc = currentScope();
       return [...state.tagsCache.values()]
         .filter((t) => sc === null || !sc.hiddenTags.has(t.uuid))
+        .filter((t) => sc === null || sc.allowTags === null || sc.allowTags.has(t.uuid))
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((t) => {
           const summary = toTagSummary(t);
@@ -1853,6 +1892,9 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       if (sc !== null && sc.hiddenTags.has(uuid)) return null;
+      if (sc !== null && sc.allowTags !== null && !sc.allowTags.has(uuid)) {
+        return null;
+      }
       const t = state.tagsCache.get(uuid);
       if (!t) return null;
       const full = toFullTag(t);
@@ -1866,8 +1908,19 @@ function buildClient(state: ClientState): SnClient {
       // Sync forcé : le duplicate-title-under-same-parent check ne vaut
       // rien sur un cache périmé.
       await ensureFresh(state, 0, () => fullSync(state));
-      if (parent !== undefined && !state.tagsCache.has(parent)) {
-        throw new Error(`Parent tag ${parent} not found`);
+      const scCreateTag = currentScope();
+      if (scCreateTag !== null && scCreateTag.allowTags !== null && parent === undefined) {
+        throw new ToolError(
+          "scope_create_denied",
+          "Your config scope (SN_READ_TAGS) requires new tags to be nested under an in-scope tag.",
+          "Pass `parent` with an in-scope tag uuid (run tags_list).",
+        );
+      }
+      if (parent !== undefined) {
+        assertTagVisible(scCreateTag, parent);
+        if (!state.tagsCache.has(parent)) {
+          throw new Error(`Parent tag ${parent} not found`);
+        }
       }
       // SN allows same-title tags under different parents (like folders), so
       // scope the duplicate check to actual siblings, not the whole vault.
@@ -1888,6 +1941,22 @@ function buildClient(state: ClientState): SnClient {
 
     async updateTag({ uuid, title, parent }) {
       await ensureFresh(state, 0, () => fullSync(state));
+      const scUpdateTag = currentScope();
+      assertTagMutable(scUpdateTag, uuid);
+      if (
+        parent === null &&
+        scUpdateTag !== null &&
+        scUpdateTag.allowTags !== null
+      ) {
+        throw new ToolError(
+          "scope_move_denied",
+          "Moving a tag to the top level would take it (and its notes) outside your config scope.",
+          "Re-parent within your scope, or ask V to move it from the Standard Notes app.",
+        );
+      }
+      if (parent !== undefined && parent !== null) {
+        assertTagVisible(scUpdateTag, parent);
+      }
       const existing = state.tagsCache.get(uuid);
       if (!existing) throw new Error(`Tag ${uuid} not found`);
       if (title === undefined && parent === undefined) {
@@ -1935,6 +2004,7 @@ function buildClient(state: ClientState): SnClient {
 
     async deleteTag(uuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      assertTagMutable(currentScope(), uuid);
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Tag ${uuid} not found`);
       await pushItems([
@@ -1961,13 +2031,7 @@ function buildClient(state: ClientState): SnClient {
         throw noteNotFound(noteUuid);
       }
       assertAiWritable(n);
-      if (sc !== null && sc.hiddenTags.has(tagUuid)) {
-        throw new ToolError(
-          "tag_not_found",
-          `Tag ${tagUuid} not found`,
-          "Run tags_list to see the available tags and their uuids.",
-        );
-      }
+      assertTagVisible(sc, tagUuid);
       await attachTagInternal(noteUuid, tagUuid);
     },
 
@@ -1979,13 +2043,7 @@ function buildClient(state: ClientState): SnClient {
         throw noteNotFound(noteUuid);
       }
       assertAiWritable(n);
-      if (sc !== null && sc.hiddenTags.has(tagUuid)) {
-        throw new ToolError(
-          "tag_not_found",
-          `Tag ${tagUuid} not found`,
-          "Run tags_list to see the available tags and their uuids.",
-        );
-      }
+      assertTagVisible(sc, tagUuid);
       await detachTagInternal(noteUuid, tagUuid);
     },
 
