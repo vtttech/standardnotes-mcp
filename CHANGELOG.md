@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.5] - 2026-12-04
+
+### Changed
+- README rewritten top to bottom: quick start via `npm run setup`, connecting AI clients, a dedicated "Limiting an AI to folders" section (scopes), frontmatter governance with the write-order and fail-safe patterns, an honest three-layer security model (model / client app / OS user), grouped tool tables, and consolidated configuration. Linux keychain details moved to platform notes; the keytar migration script moved to docs/troubleshooting.md.
+
 ## [2.1.4] - 2026-12-04
 
 ### Security
