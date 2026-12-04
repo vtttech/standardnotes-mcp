@@ -144,26 +144,48 @@ async function main(): Promise<void> {
     }
     if (selected.length === 0) throw new Error("No clients selected.");
 
-    process.stdout.write(
-      "\nGovernance identity (SN_CLIENT_NAME): notes can carry per-AI rules like\n" +
-        "`ai-claude: no-access` — the name entered here is what those rules match.\n" +
-        "It is written into each client's config, so the AI cannot change it.\n\n",
-    );
+    const askNameFor = async (): Promise<string> => {
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        const name = await ask(
+          "  Enter a governance name (letters, digits, dashes): ",
+        );
+        if (/^[a-z0-9-]+$/i.test(name)) return name;
+        process.stdout.write("  Letters, digits, and dashes only — try again.\n");
+      }
+    };
 
     const wired: Array<{ label: string; name: string }> = [];
     for (const choice of selected) {
-      process.stdout.write(`${choice.label}:\n`);
-      const answer = await ask(
-        `  Identity name${choice.defaultName ? ` [${choice.defaultName}]` : ""}: `,
-      );
-      const clientName = answer || choice.defaultName;
-      if (clientName === "") {
-        throw new Error(`An identity name is required for ${choice.label}.`);
-      }
-      if (!/^[a-z0-9-]+$/i.test(clientName)) {
-        throw new Error(
-          "Identity must be letters, digits, and dashes only (it becomes a frontmatter key suffix).",
+      process.stdout.write(`\n── ${choice.label} ──\n`);
+      let clientName: string;
+      if (choice.defaultName !== "") {
+        const d = choice.defaultName;
+        process.stdout.write(
+          `Each note can carry rules that apply to this client only, like\n` +
+            `"ai-${d}: no-access" (hide the note from it) or "ai-${d}: read-only"\n` +
+            `(no edits). Those rules match on a name stored in the client's\n` +
+            `config — the AI itself cannot change it.\n`,
         );
+        const ans = (
+          await ask(`Use the name "${d}" for ${choice.label}? [Y/n]: `)
+        ).toLowerCase();
+        if (ans === "" || ans === "y" || ans === "yes") {
+          clientName = d;
+        } else if (ans === "n" || ans === "no") {
+          clientName = await askNameFor();
+        } else if (/^[a-z0-9-]+$/i.test(ans)) {
+          // Typed a name directly instead of y/n — accept it.
+          clientName = ans;
+        } else {
+          clientName = await askNameFor();
+        }
+      } else {
+        process.stdout.write(
+          `Pick a governance name for this client. Notes with frontmatter\n` +
+            `"ai-<name>: <rule>" will apply to it (e.g. "ai-workai: no-access").\n`,
+        );
+        clientName = await askNameFor();
       }
       await wire(choice, clientName, email, paths);
       wired.push({ label: choice.label, name: clientName });
