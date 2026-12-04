@@ -124,6 +124,11 @@ npm run setup
 
 Interactive, client-agnostic wiring: pick one or more AI clients (Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or a custom name), choose each one's governance identity (`SN_CLIENT_NAME`, used by `ai-<name>` frontmatter rules), and the config is written or printed ready to paste.
 
+At the identity step you can press Enter/Y to accept the suggested name, answer `n`, or simply type a different name at the prompt. Two things worth knowing:
+
+- **The name never affects whether the client connects.** The server accepts every connection regardless; the name is only used to decide which `ai-<name>:` frontmatter rules match. Naming Claude `workclaude` breaks nothing — you'd just write `ai-workclaude:` rules for it instead of `ai-claude:`.
+- **A name mismatch fails open** (rules silently don't apply), so for sensitive notes use the default-deny pattern from the governance section below — then a mismatched name keeps the note hidden instead of exposing it.
+
 ### Other MCP clients
 
 ```json
