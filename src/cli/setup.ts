@@ -9,15 +9,19 @@ import {
   pickEmail,
   printCodeInstructions,
   resolvePaths,
+  storedSessionEmails,
   type ResolvedPaths,
 } from "./install.js";
+import { runLogin } from "./login.js";
 
 /**
- * Interactive, client-agnostic MCP setup. Unlike the old login-flow prompt
- * (Claude-only, removed in v1.1.0), this standalone command wires the
- * server into any number of AI clients in one run and pins each one's
- * governance identity (SN_CLIENT_NAME) in its config — the anchor that
- * per-AI frontmatter rules (ai-<name>: ...) match against.
+ * Interactive, client-agnostic MCP setup. Wires the server into any number
+ * of AI clients in one run and pins each one's governance identity
+ * (SN_CLIENT_NAME) in its config — the anchor that per-AI frontmatter rules
+ * (ai-<name>: ...) match against. When no usable keychain session exists it
+ * runs the login flow first, so a fresh machine only needs this one command;
+ * with a session already stored it goes straight to wiring, making it the
+ * tool for changing client configs later.
  */
 
 type Wiring = "claude-desktop" | "claude-code" | "cursor" | "manual";
@@ -95,6 +99,27 @@ async function main(): Promise<void> {
         "For a fully interactive run use: node dist/cli/setup.js\n\n",
     );
   }
+  // Resolve the account before opening the readline UI below: the login
+  // flow uses its own stdin handling, so it must run before this
+  // interface exists.
+  const stored = await storedSessionEmails();
+  const envEmail = process.env.SN_EMAIL;
+  let email: string;
+  if (
+    stored.length === 0 ||
+    (envEmail !== undefined && !stored.includes(envEmail))
+  ) {
+    process.stdout.write(
+      stored.length === 0
+        ? "No stored Standard Notes session — logging in first.\n\n"
+        : `No stored session for ${envEmail} — logging in first.\n\n`,
+    );
+    email = await runLogin();
+    process.stdout.write("\n");
+  } else {
+    email = await pickEmail();
+  }
+
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -131,8 +156,6 @@ async function main(): Promise<void> {
   };
 
   try {
-    const email = await pickEmail();
-
     process.stdout.write("\nWhich AI clients should use this MCP server?\n");
     process.stdout.write("(enter numbers separated by commas, e.g. 1,3)\n");
     CHOICES.forEach((c, i) =>

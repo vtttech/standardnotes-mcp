@@ -21,6 +21,10 @@ function promptVisible(question: string): Promise<string> {
 }
 
 function promptSilent(question: string): Promise<string> {
+  if (typeof process.stdin.setRawMode !== "function") {
+    // Piped/redirected stdin: no terminal, so nothing echoes the input.
+    return promptVisible(question);
+  }
   return new Promise((resolve, reject) => {
     const stdin = process.stdin;
     process.stdout.write(question);
@@ -68,7 +72,13 @@ function prompt(question: string, silent = false): Promise<string> {
   return silent ? promptSilent(question) : promptVisible(question);
 }
 
-async function main(): Promise<void> {
+/**
+ * Interactive login: prompts for credentials (email reused from SN_EMAIL
+ * when set), derives keys, and stores the session in the OS keychain.
+ * Returns the account email. Throws on failure after logging the cause
+ * chain; callers decide how to exit.
+ */
+export async function runLogin(): Promise<string> {
   const serverUrl =
     process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
   const envEmail = process.env.SN_EMAIL;
@@ -87,6 +97,7 @@ async function main(): Promise<void> {
     password = "";
     logger.info("Login OK, session stored in keychain", { email, serverUrl });
     process.stdout.write("Login successful. Session saved in OS keychain.\n");
+    return email;
   } catch (err) {
     password = "";
     const causes: string[] = [];
@@ -99,8 +110,28 @@ async function main(): Promise<void> {
       message: causes[0] ?? String(err),
       causes: causes.slice(1),
     });
-    process.exit(1);
+    throw new Error("Login failed");
   }
 }
 
-main();
+// Don't auto-run when imported (e.g. from setup.ts).
+const isMain = (() => {
+  try {
+    return (
+      import.meta.url === new URL(`file://${process.argv[1]}`).href ||
+      process.argv[1]?.endsWith("login.ts") === true ||
+      process.argv[1]?.endsWith("login.js") === true
+    );
+  } catch {
+    return true;
+  }
+})();
+if (isMain) {
+  runLogin().catch((err) => {
+    // "Login failed" was already logged with its cause chain above.
+    if (err instanceof Error && err.message !== "Login failed") {
+      process.stderr.write(`${err.message}\n`);
+    }
+    process.exit(1);
+  });
+}

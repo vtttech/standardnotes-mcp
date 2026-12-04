@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-04
+
+### Added
+- `npm run setup` now runs the login flow inline when no usable keychain session exists (none stored, or none matching `SN_EMAIL`), then continues into client wiring — a fresh machine needs only this one command. With a session already stored, setup goes straight to wiring, making it the tool for changing client configs later. `npm run login` remains for re-login or adding another account.
+
+### Fixed
+- The password prompt no longer crashes on piped/non-TTY stdin (`stdin.setRawMode is not a function`); it falls back to a normal line prompt, which is safe because a pipe has no terminal echo to suppress.
+
 ## [2.0.3] - 2026-12-04
 
 ### Fixed

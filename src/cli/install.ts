@@ -79,6 +79,12 @@ async function backupOnce(path: string): Promise<string | null> {
   return backup;
 }
 
+/** Emails that have a stored keychain session (empty when none). */
+export async function storedSessionEmails(): Promise<string[]> {
+  const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
+  return creds.map((c) => c.account);
+}
+
 export async function pickEmail(): Promise<string> {
   if (process.env.SN_EMAIL) return process.env.SN_EMAIL;
   const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
