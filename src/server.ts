@@ -433,6 +433,10 @@ export async function startServer(): Promise<void> {
     async (uri) => {
       const stats = await client.stats();
       const policy = {
+        clientIdentity:
+          config.clientName ??
+          server.server.getClientVersion()?.name ??
+          null,
         readOnly: config.readOnly,
         tagScope:
           config.scope.readTags !== null || config.scope.denyTags.length > 0

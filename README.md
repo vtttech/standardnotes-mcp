@@ -116,6 +116,14 @@ In Lumo's MCP server settings, add a server:
 - **Environment:** `SN_EMAIL=you@example.com`
 - **Secret environment:** leave empty
 
+### Guided setup (any client)
+
+```bash
+npm run setup
+```
+
+Interactive, client-agnostic wiring: pick one or more AI clients (Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or a custom name), choose each one's governance identity (`SN_CLIENT_NAME`, used by `ai-<name>` frontmatter rules), and the config is written or printed ready to paste.
+
 ### Other MCP clients
 
 ```json
