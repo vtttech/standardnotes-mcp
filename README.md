@@ -182,6 +182,7 @@ Mutating note tools return `previousSizeInBytes` / `currentSizeInBytes` so an ac
 | `SN_GOVERNANCE` | `on` | Frontmatter AI governance: notes with `ai: read-only` reject every AI write; notes with `ai: no-access` are hidden entirely (filtered from list/search/query, read as "not found"). `off` disables enforcement. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` — it writes DECRYPTED notes to disk, so it is opt-in. |
 | `SN_EXPORT_DIR` | unset | Confine `vault_export` destinations to this directory tree. |
+| `SN_CLIENT_NAME` | handshake name | Explicit AI client identity for per-client governance keys (`ai-<name>`). Set per client in each MCP config for the strongest guarantee. |
 
 ## AI governance
 
@@ -189,15 +190,20 @@ Any note can declare how the AI may treat it via a YAML frontmatter key:
 
 ```yaml
 ---
-ai: read-only   # readable, but no MCP tool may modify it
+ai: read-only        # every AI: readable, not editable
+ai-claude: no-access # Claude only: invisible
+ai-kimi: ok          # Kimi: full access (per-client keys override `ai`)
 ---
 ```
 
 - `ai: ok` (or absent) — full access.
 - `ai: read-only` — readable; every write path (including batch tools) refuses with a `governance_read_only` error.
 - `ai: no-access` — hidden: filtered from list/search/query results; reads and writes fail as "not found".
+- `ai-<name>: <policy>` — per-client rule. `<name>` matches the caller's identity case-insensitively by substring (`ai-claude` matches a client identifying as `claude-desktop`). A matching per-client key overrides the global `ai` key.
 
-Enforcement lives in the client, not in prompts — it holds no matter what the agent is instructed to do. Combined with `SN_READ_TAGS`/`SN_DENY_TAGS` (which control *where* the AI can go), this controls *what it may do* once there.
+The caller's identity comes from `SN_CLIENT_NAME` — set it per client in each MCP config, e.g. `"env": { "SN_EMAIL": "...", "SN_CLIENT_NAME": "claude" }` — and when unset, from the name the client reports in the MCP handshake. Set it explicitly for the strongest guarantee: the identity is then anchored in a config file you wrote, not self-reported.
+
+Enforcement lives in the client, not in prompts — the refused content never enters the model's context, so it holds no matter what the agent is instructed to do. (One honest limit: this defends against the AI model and against accidents. A deliberately malicious client *app* could ignore this server entirely and read the keychain itself; the boundary against that is a separate SN account, not any MCP rule.) Combined with `SN_READ_TAGS`/`SN_DENY_TAGS` (which control *where* the AI can go), this controls *what it may do* once there.
 
 ## Auth lifecycle
 

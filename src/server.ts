@@ -73,6 +73,11 @@ export async function startServer(): Promise<void> {
     email,
     scope: config.scope,
     governance: config.governance,
+    // Per-client governance identity: SN_CLIENT_NAME (operator-set, trusted)
+    // wins; otherwise fall back to the name the client reports at initialize.
+    // Read lazily — the handshake name only exists after connect.
+    clientName: () =>
+      config.clientName ?? server.server.getClientVersion()?.name ?? null,
   });
 
   const scoped =
@@ -90,7 +95,7 @@ export async function startServer(): Promise<void> {
       ? "Deletions require user confirmation via elicitation."
       : null,
     config.governance
-      ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified; notes with "ai: no-access" are hidden entirely.'
+      ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified, "ai: no-access" notes are hidden entirely, and per-client keys like "ai-claude: no-access" apply to matching clients only.'
       : null,
   ]
     .filter((s): s is string => s !== null)

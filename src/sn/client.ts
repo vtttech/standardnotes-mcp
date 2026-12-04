@@ -226,6 +226,12 @@ export interface SnClientConfig {
   scope?: TagScopeConfig;
   /** Frontmatter AI governance enforcement (SN_GOVERNANCE). Default true. */
   governance?: boolean;
+  /**
+   * Identity of the connected AI client, used for per-client governance
+   * keys (ai-<name>). Called lazily per check: SN_CLIENT_NAME when set,
+   * otherwise the name the client reports in the MCP handshake.
+   */
+  clientName?: () => string | null;
 }
 
 interface ClientState {
@@ -251,6 +257,7 @@ interface ClientState {
   decryptFailedTags: Set<string>;
   scope: TagScopeConfig;
   governance: boolean;
+  clientName: () => string | null;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -337,6 +344,7 @@ export async function createClientFromLogin(
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
+    clientName: config.clientName ?? (() => null),
   };
 
   await saveSession(config.email, {
@@ -398,6 +406,7 @@ export async function createClientFromSession(
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
+    clientName: config.clientName ?? (() => null),
   };
   await fullSync(state);
   return buildClient(state);
@@ -1010,7 +1019,7 @@ function buildClient(state: ClientState): SnClient {
   // Frontmatter AI governance (see src/sn/governance.ts). `ai: no-access`
   // notes are invisible; `ai: read-only` notes reject every write path.
   const aiPolicy = (n: DecryptedNote): AiPolicy =>
-    state.governance ? aiPolicyOf(n.text) : "ok";
+    state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
 
   const aiReadable = (n: DecryptedNote): boolean =>
     aiPolicy(n) !== "no-access";

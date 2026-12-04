@@ -113,4 +113,29 @@ describe("aiPolicyOf", () => {
     expect(aiPolicyOf("---\nai: no-access\n---\n")).toBe("no-access");
     expect(aiPolicyOf("---\nai: private\n---\n")).toBe("no-access");
   });
+
+  it("applies per-client keys only to matching clients", () => {
+    const doc = "---\nai-claude: no-access\n---\nbody";
+    expect(aiPolicyOf(doc, "claude-desktop")).toBe("no-access");
+    expect(aiPolicyOf(doc, "Claude Code")).toBe("no-access");
+    expect(aiPolicyOf(doc, "lumo")).toBe("ok");
+    expect(aiPolicyOf(doc)).toBe("ok"); // unknown caller → global default
+  });
+
+  it("per-client key overrides the global key", () => {
+    const doc = "---\nai: read-only\nai-kimi: ok\n---\nbody";
+    expect(aiPolicyOf(doc, "kimi-cli")).toBe("ok");
+    expect(aiPolicyOf(doc, "claude-desktop")).toBe("read-only");
+  });
+
+  it("per-client read-only is enforced for the matching client", () => {
+    const doc = "---\nai-kimi: read-only\n---\nbody";
+    expect(aiPolicyOf(doc, "Kimi Code")).toBe("read-only");
+    expect(aiPolicyOf(doc, "lumo")).toBe("ok");
+  });
+
+  it("ignores too-short suffixes to avoid accidental matches", () => {
+    const doc = "---\nai-x: no-access\n---\nbody";
+    expect(aiPolicyOf(doc, "x-client")).toBe("ok");
+  });
 });

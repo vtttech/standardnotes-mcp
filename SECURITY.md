@@ -29,7 +29,7 @@ What this server does to protect the vault, by design:
 - `SN_READ_TAGS` / `SN_DENY_TAGS` — tag-subtree read scope; out-of-scope notes are indistinguishable from nonexistent ones (no existence probing).
 - `SN_DELETE_ELICITATION=true` — deletions require interactive user confirmation.
 - `SN_ALLOW_EXPORT` — `vault_export` writes **decrypted plaintext to disk** and is therefore unregistered unless explicitly enabled; `SN_EXPORT_DIR` confines destinations.
-- Frontmatter AI governance (`ai: read-only` / `ai: no-access`) is enforced in the client, not in prompts — it holds regardless of what the agent is instructed to do.
+- Frontmatter AI governance (`ai: read-only` / `ai: no-access`, plus per-client keys like `ai-claude: no-access`) is enforced in the client, not in prompts — refused content never enters the model's context. Client identity comes from operator-set `SN_CLIENT_NAME` (trusted) or the MCP handshake name (self-reported); a malicious client app is out of scope — that boundary requires separate SN credentials.
 
 **Input hardening**
 - All tool inputs validated with zod.
