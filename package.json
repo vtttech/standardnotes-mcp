@@ -1,6 +1,6 @@
 {
   "name": "standardnotes-mcp",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Private stdio MCP server for Standard Notes: E2EE vault access with OS-keychain session login. Personal build based on lozit/mcp-standardnotes (MIT).",
   "license": "MIT",
   "author": "VTT",
