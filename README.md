@@ -12,7 +12,7 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 ## Requirements
 
 - Node.js >= 20
-- Windows / macOS / Linux with a working OS keychain (Linux: see [Platform notes](#platform-notes))
+- Windows / macOS / Linux with a working OS keychain (Linux: see [Platform notes](#platform-notes-linux))
 - A Standard Notes account on protocol 004 (any account created or upgraded since 2020)
 
 ## Quick start
