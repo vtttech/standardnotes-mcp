@@ -8,7 +8,6 @@ import {
   deriveRootKey,
   encryptNote,
   encryptTag,
-  generateItemsKeyRaw,
   normalizeSuperText,
   type DecryptedItemsKey,
   type DecryptedNote,
@@ -18,7 +17,7 @@ import {
   type RootKey,
   type TagReference,
 } from "./protocol004.js";
-import { loadSession, saveSession, type StoredSession } from "./session.js";
+import { loadSession, saveSession } from "./session.js";
 import { cacheTtlMs, ensureFresh } from "./cache.js";
 import {
   makeParentRef,
@@ -2112,8 +2111,3 @@ function buildClient(state: ClientState): SnClient {
     },
   };
 }
-
-// Keep unused imports from triggering errors while some helpers are reserved
-// for future session-resume or rotation work.
-void generateItemsKeyRaw;
-export type { StoredSession };

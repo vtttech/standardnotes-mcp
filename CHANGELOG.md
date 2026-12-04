@@ -22,6 +22,13 @@ Obsidian-parity round two: Smart Views, batch operations, frontmatter with AI go
 ### Fixed
 - `archived`/`pinned` flags were silently stripped when a note was edited via MCP (content is rebuilt on encrypt; the flags are now carried through).
 
+### Changed
+- SECURITY.md rewritten: supported versions updated, accidentally pasted `npm audit` dump removed, and the full security posture documented (blast-radius controls, governance enforcement, ReDoS guard, write-integrity invariants). README security section expanded to match.
+- `.env.example` documents all current env vars (cache TTL, timezone, safety rails, governance, export).
+
+### Removed
+- Dead "reserved for future" code in the client (unused `generateItemsKeyRaw` import kept alive with `void`, unused `StoredSession` re-export).
+
 ## [1.2.0] - 2026-12-03
 
 Robustness pass modeled on the leading Obsidian MCP servers: surgical edits, real search, safety rails, and MCP resources/prompts. All new behavior is opt-in; defaults are unchanged.

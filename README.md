@@ -212,8 +212,13 @@ Enforcement lives in the client, not in prompts — it holds no matter what the 
 - Session tokens and master key hex live in the OS keychain only.
 - stdio transport. No HTTP listener.
 - Logs go to stderr through a redactor that masks passwords, keys, JWTs, and token-like strings.
-- All tool inputs validated with zod.
+- All tool inputs validated with zod; user-supplied regexes are length-capped and ReDoS-guarded.
 - Crypto primitives from `libsodium-wrappers-sumo` (Argon2id + XChaCha20-Poly1305).
+- Blast-radius controls: `SN_READ_ONLY`, tag read scope (`SN_READ_TAGS`/`SN_DENY_TAGS`), delete confirmation (`SN_DELETE_ELICITATION`), and frontmatter AI governance (see above) — all enforced server-side, not by prompt.
+- `vault_export` writes decrypted plaintext to disk and is therefore opt-in (`SN_ALLOW_EXPORT`), with optional directory confinement (`SN_EXPORT_DIR`). Protected notes are never exported.
+- Every write force-syncs first, so the AI can never silently overwrite a newer edit made in another app.
+
+See [SECURITY.md](./SECURITY.md) for the full security posture and how to report vulnerabilities.
 
 ## Troubleshooting
 
