@@ -1036,6 +1036,35 @@ function buildClient(state: ClientState): SnClient {
     }
   };
 
+  // Under an allowlist scope (SN_READ_TAGS), creates and retags must keep
+  // the note inside the scope: at least one in-scope tag, never a denied
+  // (hidden) tag. Without this a scoped client could mint notes it cannot
+  // see or clean up, or untag existing notes out of its own scope.
+  const assertTagsWithinScope = (
+    sc: ResolvedScope | null,
+    tags: string[] | undefined,
+  ): void => {
+    if (sc === null) return;
+    const provided = tags ?? [];
+    for (const t of provided) {
+      if (sc.hiddenTags.has(t)) {
+        throw new ToolError(
+          "tag_not_found",
+          `Tag ${t} not found`,
+          "Run tags_list to see the available tags and their uuids.",
+        );
+      }
+    }
+    const allowTags = sc.allowTags;
+    if (allowTags !== null && !provided.some((t) => allowTags.has(t))) {
+      throw new ToolError(
+        "scope_create_denied",
+        "Your config scope (SN_READ_TAGS) requires notes you create or retag to stay filed under an in-scope tag; none of the provided tags qualify.",
+        "Run tags_list to get an in-scope tag uuid and include it in `tags`.",
+      );
+    }
+  };
+
   const tagsCountFor = (noteUuid: string): number => {    let count = 0;
     for (const tag of state.tagsCache.values()) {
       if (
@@ -1242,6 +1271,7 @@ function buildClient(state: ClientState): SnClient {
     },
 
     async createNote({ title, text, noteType, tags }) {
+      assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
       const resolvedType: NoteType = noteType ?? "markdown";
       const resolvedText =
@@ -1306,6 +1336,10 @@ function buildClient(state: ClientState): SnClient {
 
     async createNotesBatch(inputs) {
       if (inputs.length === 0) return [];
+      const scCreate = currentScope();
+      for (const input of inputs) {
+        assertTagsWithinScope(scCreate, input.tags);
+      }
       const nowIso = new Date().toISOString();
       type Prepared = {
         uuid: string;
@@ -1442,6 +1476,17 @@ function buildClient(state: ClientState): SnClient {
         if (!raw) {
           failed.push({ uuid: input.uuid, error: "no encrypted record" });
           continue;
+        }
+        if (input.tags !== undefined) {
+          try {
+            assertTagsWithinScope(sc, input.tags);
+          } catch (err) {
+            failed.push({
+              uuid: input.uuid,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            continue;
+          }
         }
         const nextType: NoteType = input.noteType ?? existing.noteType;
         const nextTextRaw = input.text ?? existing.text;
@@ -1668,6 +1713,7 @@ function buildClient(state: ClientState): SnClient {
         });
       }
       if (tags !== undefined) {
+        assertTagsWithinScope(currentScope(), tags);
         await syncTagsToNote(uuid, tags);
       }
       return {
