@@ -267,6 +267,11 @@ export interface DecryptedNote {
   // Edit-lock under appData["org.standardnotes.sn"].locked — read-only flag,
   // content stays readable, only writes are forbidden.
   locked: boolean;
+  // SN sidebar state flags. Preserved through updates (encryptNote rebuilds
+  // the content object, so anything not carried here would be silently
+  // stripped on every MCP edit).
+  archived: boolean;
+  pinned: boolean;
   noteType: NoteType;
   updated_at_timestamp: number;
   created_at_timestamp: number;
@@ -300,6 +305,8 @@ export async function decryptNote(
     text?: string;
     trashed?: boolean;
     protected?: boolean;
+    archived?: boolean;
+    pinned?: boolean;
     appData?: Record<string, Record<string, unknown> | undefined>;
     noteType?: string;
   }>(contentJson, "note", item.uuid);
@@ -318,6 +325,8 @@ export async function decryptNote(
     trashed: content.trashed === true,
     protected: content.protected === true,
     locked,
+    archived: content.archived === true,
+    pinned: content.pinned === true,
     noteType: (content.noteType as NoteType | undefined) ?? "plain-text",
     createdAt: item.created_at ?? "",
     updatedAt: item.updated_at ?? "",
@@ -338,6 +347,8 @@ export async function encryptNote(
     title: string;
     text: string;
     trashed?: boolean;
+    archived?: boolean;
+    pinned?: boolean;
     noteType?: NoteType;
   },
   itemsKey: { uuid: string; itemsKey: Uint8Array },
@@ -374,6 +385,8 @@ export async function encryptNote(
   if (editorIdentifier) contentObj.editorIdentifier = editorIdentifier;
   if (previewPlain !== undefined) contentObj.preview_plain = previewPlain;
   if (note.trashed) contentObj.trashed = true;
+  if (note.archived) contentObj.archived = true;
+  if (note.pinned) contentObj.pinned = true;
   const contentJson = JSON.stringify(contentObj);
 
   const content = await encryptString(contentJson, perItemKey, aad);
@@ -556,4 +569,58 @@ export function normalizeSuperText(text: string): string {
       version: 1,
     },
   });
+}
+
+export interface DecryptedSmartView {
+  uuid: string;
+  title: string;
+  /** Raw SN predicate JSON ({ keypath, operator, value } or compound and/or tree). */
+  predicate: unknown;
+  createdAt: string;
+  updatedAt: string;
+  created_at_timestamp: number;
+  updated_at_timestamp: number;
+}
+
+/**
+ * Smart Views are saved searches: syncable items with content_type
+ * "SN|SmartView" whose decrypted content is { title, predicate }. The
+ * predicate tree is evaluated locally by src/sn/predicates.ts.
+ */
+export async function decryptSmartView(
+  item: EncryptedItemInput,
+  itemsKeyByUuid: Map<string, Uint8Array>,
+): Promise<DecryptedSmartView> {
+  const keyId = item.items_key_id;
+  if (!keyId) {
+    throw new Error(`SmartView ${item.uuid} has no items_key_id`);
+  }
+  const itemsKey = itemsKeyByUuid.get(keyId);
+  if (!itemsKey) {
+    throw new Error(`Unknown items_key ${keyId} for smart view ${item.uuid}`);
+  }
+  const itemKeyHex = await decryptString(
+    item.enc_item_key,
+    itemsKey,
+    item.uuid,
+  );
+  const perItemKey = await fromHex(itemKeyHex);
+  const contentJson = await decryptString(
+    item.content,
+    perItemKey,
+    item.uuid,
+  );
+  const content = parseDecryptedContent<{
+    title?: string;
+    predicate?: unknown;
+  }>(contentJson, "smart view", item.uuid);
+  return {
+    uuid: item.uuid,
+    title: content.title ?? "",
+    predicate: content.predicate ?? null,
+    createdAt: item.created_at ?? "",
+    updatedAt: item.updated_at ?? "",
+    created_at_timestamp: item.created_at_timestamp ?? 0,
+    updated_at_timestamp: item.updated_at_timestamp ?? 0,
+  };
 }

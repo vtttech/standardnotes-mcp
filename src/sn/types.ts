@@ -25,6 +25,8 @@ export interface NoteSummary {
   // Standard Notes' edit-lock (`appData["org.standardnotes.sn"].locked`).
   // Content stays readable — the user just said "don't modify".
   locked: boolean;
+  archived: boolean;
+  pinned: boolean;
   noteType: NoteType;
 }
 
@@ -55,8 +57,25 @@ export interface Note {
   trashed: boolean;
   protected: boolean;
   locked: boolean;
+  archived: boolean;
+  pinned: boolean;
   tags: string[];
   noteType: NoteType;
+}
+
+export interface SmartViewSummary {
+  uuid: string;
+  title: string;
+  /** One-line human-readable rendering of the predicate tree. */
+  predicateSummary: string;
+  updatedAt: string;
+}
+
+export interface SmartViewResult {
+  /** null for ad-hoc predicate queries (notes_query). */
+  view: { uuid: string; title: string } | null;
+  notes: NoteSummary[];
+  totalCount: number;
 }
 
 export interface TagSummary {

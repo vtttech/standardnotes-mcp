@@ -27,8 +27,12 @@ export interface ResolvedPaths {
 /** Returns absolute paths for node + the server entrypoint. */
 export function resolvePaths(): ResolvedPaths {
   const here = dirname(fileURLToPath(import.meta.url));
-  // install.js lives in dist/cli/, server entry is dist/index.js
-  const server = resolve(here, "..", "index.js");
+  // The server entrypoint is always the BUILT artifact (dist/index.js) —
+  // even when this CLI runs from src/ via tsx (`npm run setup`).
+  const runningFromSrc = here.replace(/\\/g, "/").endsWith("src/cli");
+  const server = runningFromSrc
+    ? resolve(here, "..", "..", "dist", "index.js")
+    : resolve(here, "..", "index.js");
   return { node: process.execPath, server };
 }
 
@@ -75,7 +79,13 @@ async function backupOnce(path: string): Promise<string | null> {
   return backup;
 }
 
-async function pickEmail(): Promise<string> {
+/** Emails that have a stored keychain session (empty when none). */
+export async function storedSessionEmails(): Promise<string[]> {
+  const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
+  return creds.map((c) => c.account);
+}
+
+export async function pickEmail(): Promise<string> {
   if (process.env.SN_EMAIL) return process.env.SN_EMAIL;
   const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
   if (creds.length === 1 && creds[0]) return creds[0].account;
@@ -107,44 +117,71 @@ async function pickEmail(): Promise<string> {
 export function buildEntry(
   paths: ResolvedPaths,
   email: string,
+  clientName?: string,
 ): InstallEntry {
+  const env: Record<string, string> = { SN_EMAIL: email };
+  if (clientName !== undefined && clientName !== "") {
+    env.SN_CLIENT_NAME = clientName;
+  }
   return {
     command: paths.node,
     args: [paths.server],
-    env: { SN_EMAIL: email },
+    env,
   };
+}
+
+/** Config file location for Cursor (mcpServers-style JSON). */
+export function cursorConfigPath(): string {
+  return join(homedir(), ".cursor", "mcp.json");
+}
+
+/** Merge a server entry into any mcpServers-style JSON config file. */
+export async function installJsonConfig(opts: {
+  configPath: string;
+  entry: InstallEntry;
+  serverKey?: string;
+}): Promise<{ configPath: string; backup: string | null }> {
+  await mkdir(dirname(opts.configPath), { recursive: true });
+  const backup = await backupOnce(opts.configPath);
+  const config = await readJsonOrEmpty(opts.configPath);
+  const servers =
+    (config.mcpServers as Record<string, unknown> | undefined) ?? {};
+  servers[opts.serverKey ?? "mcp-standardnotes"] = opts.entry;
+  config.mcpServers = servers;
+  await writeFile(
+    opts.configPath,
+    JSON.stringify(config, null, 2) + "\n",
+    "utf8",
+  );
+  return { configPath: opts.configPath, backup };
 }
 
 export async function installDesktop(opts: {
   email: string;
   paths: ResolvedPaths;
+  clientName?: string;
   configPath?: string;
 }): Promise<{ configPath: string; backup: string | null }> {
-  const configPath = opts.configPath ?? desktopConfigPath();
-  await mkdir(dirname(configPath), { recursive: true });
-  const backup = await backupOnce(configPath);
-  const config = await readJsonOrEmpty(configPath);
-  const servers =
-    (config.mcpServers as Record<string, unknown> | undefined) ?? {};
-  servers["mcp-standardnotes"] = buildEntry(opts.paths, opts.email);
-  config.mcpServers = servers;
-  await writeFile(
-    configPath,
-    JSON.stringify(config, null, 2) + "\n",
-    "utf8",
-  );
-  return { configPath, backup };
+  return installJsonConfig({
+    configPath: opts.configPath ?? desktopConfigPath(),
+    entry: buildEntry(opts.paths, opts.email, opts.clientName),
+  });
 }
 
-async function printCodeInstructions(
+export async function printCodeInstructions(
   paths: ResolvedPaths,
   email: string,
+  clientName?: string,
 ): Promise<void> {
+  const nameEnv =
+    clientName !== undefined && clientName !== ""
+      ? ` --env SN_CLIENT_NAME=${clientName}`
+      : "";
   process.stdout.write(
     "For Claude Code, run this command (it shells out to the `claude` CLI):\n\n",
   );
   process.stdout.write(
-    `  claude mcp add mcp-standardnotes "${paths.node}" "${paths.server}" --env SN_EMAIL=${email}\n\n`,
+    `  claude mcp add mcp-standardnotes "${paths.node}" "${paths.server}" --env SN_EMAIL=${email}${nameEnv}\n\n`,
   );
   process.stdout.write(
     "If you don't have the `claude` CLI installed, add the same JSON entry manually to ~/.claude.json under `mcpServers`.\n",

@@ -61,64 +61,9 @@ Every client entry carries two env vars that matter:
 - `SN_CLIENT_NAME` — the client's **governance identity**. Per-client frontmatter rules (`ai-claude: ...`) match against it. Set it explicitly: it then comes from a config file *you* wrote rather than being self-reported by the client. The name never affects whether the client connects — only which rules apply to it.
 - `SN_READ_TAGS` — optional **folder scope** (see below). Omit for full-vault access.
 
+**Lumo specifics:** in Lumo's MCP settings add a server with transport "Local (command)", command `node`, args `[".../dist/index.js"]`, and environment `SN_EMAIL` + `SN_CLIENT_NAME=lumo`. Leave "secret environment" empty.
+
 Restart the client fully after changing its config.
-
-## Connecting Lumo (Custom MCP settings)
-
-Lumo adds local MCP servers through a form instead of a config file. Before you start, make sure you have run `npm run build` and `npm run login` (or `npm run setup`), so that `dist/index.js` exists and your session is in the OS keychain.
-
-Open Lumo's MCP settings, choose **Add MCP server**, and fill in the fields like this:
-
-| Lumo field | Value | Notes |
-|---|---|---|
-| **ID** | `standard-notes` | Any stable lowercase identifier. |
-| **Display name** | `Standard Notes` | Shown in Lumo's server list. |
-| **Description (optional)** | `Search, read and edit notes in my Standard Notes vault.` | Lumo is sent this text so it can suggest the server. Never put credentials or private details in it. |
-| **Transport** | `Local (command)` | This server speaks stdio only; there is no URL or port to enter. |
-| **Command** | `node` | If Lumo can't find `node`, use its full path (`where node` on Windows, `which node` on macOS/Linux), e.g. `C:\Program Files\nodejs\node.exe`. |
-| **Args (one per line)** | The absolute path to `dist/index.js` | One line only. Paths with spaces are fine because each line is a single argument; don't add quotes. |
-| **Environment** | See below | One `KEY=VALUE` per line. Lumo stores these in plain text, which is fine because nothing here is secret. |
-| **Secret environment** | *(leave empty)* | Your session is already in the OS keychain from `npm run login`. Never put your Standard Notes password here or anywhere else. |
-
-**Args** example:
-
-```text
-C:\path\to\standardnotes-mcp\dist\index.js
-```
-
-(macOS/Linux: `/Users/you/standardnotes-mcp/dist/index.js`)
-
-**Environment**, minimum:
-
-```text
-SN_EMAIL=you@example.com
-SN_CLIENT_NAME=lumo
-```
-
-**Environment**, with optional limits (add only the lines you want):
-
-```text
-SN_EMAIL=you@example.com
-SN_CLIENT_NAME=lumo
-SN_READ_TAGS=work
-SN_DENY_TAGS=journal,private
-SN_READ_ONLY=true
-```
-
-- `SN_EMAIL` must match the email you logged in with exactly.
-- `SN_CLIENT_NAME=lumo` makes `ai-lumo: ...` frontmatter rules apply to Lumo (see [Per-note governance](#per-note-governance-frontmatter)).
-- Any variable from [Configuration](#configuration) can go here.
-
-Click **Add server**. The status should change from "Not configured" to connected. To check it, ask Lumo to read the `sn://status` resource, or ask "how many notes are in my vault?" (`notes_stats`). The answer shows the active client name and scope.
-
-**If it doesn't connect:**
-
-- *Command not found*: put the full path to `node` in the **Command** field.
-- *Cannot find module*: the path in **Args** is wrong, or you haven't run `npm run build` yet.
-- *No session / auth error*: run `npm run login` again, and make sure `SN_EMAIL` matches.
-- More help: [docs/troubleshooting.md](./docs/troubleshooting.md).
-
-To change scopes later, edit the server's **Environment** in Lumo and reconnect. To revoke access for every client at once, run `npm run logout`.
 
 ## Limiting an AI to folders (scopes)
 

@@ -371,3 +371,51 @@ export async function refreshSession(
     }),
   });
 }
+
+export interface RevisionMeta {
+  uuid: string;
+  content_type: string;
+  created_at: string;
+  updated_at: string;
+  required_role: string;
+}
+
+export interface RevisionPayload {
+  uuid: string;
+  item_uuid: string;
+  content: string | null;
+  content_type: string;
+  items_key_id: string | null;
+  enc_item_key: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listRevisions(
+  cfg: HttpConfig & { authToken: string },
+  itemUuid: string,
+): Promise<RevisionMeta[]> {
+  const res = await snFetch<{ revisions?: RevisionMeta[] }>(
+    `${cfg.serverUrl}/v2/items/${itemUuid}/revisions`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.authToken}` },
+    },
+  );
+  return res.revisions ?? [];
+}
+
+export async function getRevision(
+  cfg: HttpConfig & { authToken: string },
+  itemUuid: string,
+  revisionUuid: string,
+): Promise<RevisionPayload> {
+  const res = await snFetch<{ revision: RevisionPayload }>(
+    `${cfg.serverUrl}/v2/items/${itemUuid}/revisions/${revisionUuid}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${cfg.authToken}` },
+    },
+  );
+  return res.revision;
+}

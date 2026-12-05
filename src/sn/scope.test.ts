@@ -90,3 +90,31 @@ describe("resolveScope", () => {
     expect(scopeAllows(sc, "note-a")).toBe(true);
   });
 });
+
+describe("allowTags (create/retag enforcement input)", () => {
+  it("is null when no read allowlist is configured", () => {
+    const sc = resolveScope(vault(), { readTags: null, denyTags: ["secret"] });
+    expect(sc?.allowTags).toBeNull();
+  });
+
+  it("contains the allowed tag subtree uuids", () => {
+    const sc = resolveScope(vault(), { readTags: ["work"], denyTags: [] });
+    expect(sc?.allowTags?.has("t-work")).toBe(true);
+    expect(sc?.allowTags?.has("t-projects")).toBe(true);
+    expect(sc?.allowTags?.has("t-alpha")).toBe(true);
+    expect(sc?.allowTags?.has("t-personal")).toBe(false);
+  });
+});
+
+describe("allowRoots (scope-root immutability input)", () => {
+  it("contains only the exact tags named in readTags", () => {
+    const sc = resolveScope(vault(), { readTags: ["work"], denyTags: [] });
+    expect(sc?.allowRoots?.has("t-work")).toBe(true);
+    expect(sc?.allowRoots?.has("t-projects")).toBe(false);
+  });
+
+  it("is null without an allowlist", () => {
+    const sc = resolveScope(vault(), { readTags: null, denyTags: [] });
+    expect(sc).toBeNull();
+  });
+});

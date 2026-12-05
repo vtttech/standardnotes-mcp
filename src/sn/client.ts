@@ -3,20 +3,21 @@ import * as http from "./http.js";
 import {
   decryptItemsKey,
   decryptNote,
+  decryptSmartView,
   decryptTag,
   deriveRootKey,
   encryptNote,
   encryptTag,
-  generateItemsKeyRaw,
   normalizeSuperText,
   type DecryptedItemsKey,
   type DecryptedNote,
+  type DecryptedSmartView,
   type DecryptedTag,
   type KeyParams004,
   type RootKey,
   type TagReference,
 } from "./protocol004.js";
-import { loadSession, saveSession, type StoredSession } from "./session.js";
+import { loadSession, saveSession } from "./session.js";
 import { cacheTtlMs, ensureFresh } from "./cache.js";
 import {
   makeParentRef,
@@ -34,6 +35,8 @@ import type {
   SearchOptions,
   SearchResult,
   SizeDelta,
+  SmartViewResult,
+  SmartViewSummary,
   Tag,
   TagSummary,
   VaultStats,
@@ -43,11 +46,24 @@ import { assertSafeRegex } from "../security/regex.js";
 import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
 import {
+  evaluatePredicate,
+  isPredicateJson,
+  notePredicateTarget,
+  summarizePredicate,
+} from "./predicates.js";
+import {
   resolveScope,
   scopeAllows,
   type ResolvedScope,
   type TagScopeConfig,
 } from "./scope.js";
+import { aiPolicyOf, type AiPolicy } from "./governance.js";
+import { extractTasks, setTaskState } from "./tasks.js";
+import {
+  deleteFrontmatterKey,
+  parseFrontmatter,
+  setFrontmatterKey,
+} from "./frontmatter.js";
 import { fromHex, toHex } from "./crypto.js";
 
 export interface SnClient {
@@ -78,6 +94,28 @@ export interface SnClient {
       tags?: string[];
     }>,
   ): Promise<Array<{ uuid: string; title: string }>>;
+  updateNotesBatch(
+    inputs: Array<{
+      uuid: string;
+      title?: string;
+      text?: string;
+      noteType?: NoteType;
+      tags?: string[];
+      trashed?: boolean;
+      archived?: boolean;
+      pinned?: boolean;
+    }>,
+  ): Promise<{
+    updated: string[];
+    failed: Array<{ uuid: string; error: string }>;
+  }>;
+  deleteNotesBatch(
+    uuids: string[],
+    permanent: boolean,
+  ): Promise<{
+    deleted: string[];
+    failed: Array<{ uuid: string; error: string }>;
+  }>;
   updateNote(input: {
     uuid: string;
     title?: string;
@@ -85,6 +123,8 @@ export interface SnClient {
     noteType?: NoteType;
     tags?: string[];
     trashed?: boolean;
+    archived?: boolean;
+    pinned?: boolean;
   }): Promise<SizeDelta>;
   appendNote(input: {
     uuid: string;
@@ -100,6 +140,12 @@ export interface SnClient {
   getOutline(
     noteUuid: string,
   ): Promise<Array<{ level: number; title: string; path: string[] }>>;
+  updateFrontmatter(input: {
+    uuid: string;
+    operation: "set" | "delete";
+    key: string;
+    value?: unknown;
+  }): Promise<SizeDelta & { frontmatter: Record<string, unknown> }>;
   deleteNote(uuid: string, permanent: boolean): Promise<void>;
   listTags(): Promise<TagSummary[]>;
   getTag(uuid: string): Promise<Tag | null>;
@@ -115,6 +161,61 @@ export interface SnClient {
   deleteTag(uuid: string): Promise<void>;
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
+  listSmartViews(): Promise<SmartViewSummary[]>;
+  listNoteRevisions(noteUuid: string): Promise<
+    Array<{
+      uuid: string;
+      createdAt: string;
+      updatedAt: string;
+      requiredRole: string;
+    }>
+  >;
+  getNoteRevision(
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<{
+    revisionUuid: string;
+    noteUuid: string;
+    title: string;
+    text: string;
+    noteType: NoteType;
+    revisionCreatedAt: string;
+  }>;
+  restoreNoteRevision(
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<SizeDelta>;
+  listNotesCreatedBetween(
+    startMs: number,
+    endMs: number,
+  ): Promise<NoteSummary[]>;
+  listTasks(opts: {
+    includeDone: boolean;
+    tag?: string;
+    noteUuid?: string;
+    limit: number;
+  }): Promise<
+    Array<{
+      noteUuid: string;
+      noteTitle: string;
+      line: number;
+      text: string;
+      done: boolean;
+    }>
+  >;
+  toggleTask(
+    noteUuid: string,
+    line: number,
+    done: boolean,
+  ): Promise<SizeDelta>;
+  runSmartView(
+    idOrTitle: string,
+    opts: { limit: number; offset: number },
+  ): Promise<SmartViewResult>;
+  runPredicateQuery(
+    predicate: unknown,
+    opts: { limit: number; offset: number },
+  ): Promise<SmartViewResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
 }
 
@@ -123,6 +224,14 @@ export interface SnClientConfig {
   email: string;
   /** Tag-based read scope (SN_READ_TAGS / SN_DENY_TAGS). Absent = unrestricted. */
   scope?: TagScopeConfig;
+  /** Frontmatter AI governance enforcement (SN_GOVERNANCE). Default true. */
+  governance?: boolean;
+  /**
+   * Identity of the connected AI client, used for per-client governance
+   * keys (ai-<name>). Called lazily per check: SN_CLIENT_NAME when set,
+   * otherwise the name the client reports in the MCP handshake.
+   */
+  clientName?: () => string | null;
 }
 
 interface ClientState {
@@ -135,6 +244,7 @@ interface ClientState {
   defaultItemsKeyUuid: string | null;
   notesCache: Map<string, DecryptedNote>;
   tagsCache: Map<string, DecryptedTag>;
+  smartViewsCache: Map<string, DecryptedSmartView>;
   encryptedItemsRaw: Map<string, http.RawItem>;
   syncToken: string | null;
   // Timestamp (ms) of the last successful fullSync — drives ensureFresh's
@@ -146,6 +256,8 @@ interface ClientState {
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
   scope: TagScopeConfig;
+  governance: boolean;
+  clientName: () => string | null;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -224,12 +336,15 @@ export async function createClientFromLogin(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
+    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     syncToken: null,
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
+    governance: config.governance ?? true,
+    clientName: config.clientName ?? (() => null),
   };
 
   await saveSession(config.email, {
@@ -278,6 +393,7 @@ export async function createClientFromSession(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
+    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     // Always start with a null syncToken on cold boot — incremental sync
     // skips items_keys (they rarely change), and we have nothing in
@@ -289,6 +405,8 @@ export async function createClientFromSession(
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
     scope: config.scope ?? { readTags: null, denyTags: [] },
+    governance: config.governance ?? true,
+    clientName: config.clientName ?? (() => null),
   };
   await fullSync(state);
   return buildClient(state);
@@ -309,6 +427,26 @@ async function persistSession(state: ClientState): Promise<void> {
   });
 }
 
+async function refreshTokens(state: ClientState): Promise<void> {
+  logger.info("Access token rejected (401); refreshing");
+  let fresh: http.SessionTokens;
+  try {
+    fresh = await http.refreshSession(
+      { serverUrl: state.serverUrl },
+      state.authToken,
+      state.refreshToken,
+    );
+  } catch (refreshErr) {
+    throw new Error(
+      "Session refresh failed; run `npm run login` to re-authenticate. " +
+        (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
+    );
+  }
+  state.authToken = fresh.access_token;
+  state.refreshToken = fresh.refresh_token;
+  await persistSession(state);
+}
+
 async function callSync(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
@@ -326,27 +464,35 @@ async function callSync(
     ) {
       throw err;
     }
-    logger.info("Access token rejected (401); refreshing");
-    let fresh: http.SessionTokens;
-    try {
-      fresh = await http.refreshSession(
-        { serverUrl: state.serverUrl },
-        state.authToken,
-        state.refreshToken,
-      );
-    } catch (refreshErr) {
-      throw new Error(
-        "Session refresh failed; run `npm run login` to re-authenticate. " +
-          (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
-      );
-    }
-    state.authToken = fresh.access_token;
-    state.refreshToken = fresh.refresh_token;
-    await persistSession(state);
+    await refreshTokens(state);
     return await http.sync(
       { serverUrl: state.serverUrl, authToken: state.authToken },
       params,
     );
+  }
+}
+
+/** Authenticated GET with the same 401-refresh-retry behavior as callSync. */
+async function authedCall<T>(
+  state: ClientState,
+  fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
+): Promise<T> {
+  const cfg = (): { serverUrl: string; authToken: string } => ({
+    serverUrl: state.serverUrl,
+    authToken: state.authToken,
+  });
+  try {
+    return await fn(cfg());
+  } catch (err) {
+    if (
+      !(err instanceof http.SnApiError) ||
+      err.status !== 401 ||
+      !state.refreshToken
+    ) {
+      throw err;
+    }
+    await refreshTokens(state);
+    return await fn(cfg());
   }
 }
 
@@ -365,6 +511,7 @@ async function fullSync(state: ClientState): Promise<void> {
         state.encryptedItemsRaw.delete(item.uuid);
         state.notesCache.delete(item.uuid);
         state.tagsCache.delete(item.uuid);
+        state.smartViewsCache.delete(item.uuid);
         state.itemsKeys.delete(item.uuid);
         continue;
       }
@@ -433,6 +580,20 @@ async function fullSync(state: ClientState): Promise<void> {
     }
   }
 
+  // Fourth pass: decrypt smart views (saved searches). Non-fatal on failure —
+  // a broken view shouldn't block vault access.
+  for (const item of state.encryptedItemsRaw.values()) {
+    if (item.content_type !== "SN|SmartView") continue;
+    try {
+      const view = await decryptSmartView(item, itemsKeyBytesByUuid);
+      state.smartViewsCache.set(view.uuid, view);
+    } catch (err) {
+      logger.warn(`Failed to decrypt smart view ${item.uuid}`, {
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   state.lastSyncAt = Date.now();
 
   logger.info("Sync complete", {
@@ -461,6 +622,8 @@ function toSummary(n: DecryptedNote): NoteSummary {
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
+    archived: n.archived,
+    pinned: n.pinned,
     noteType: n.noteType,
   };
 }
@@ -491,6 +654,8 @@ function toFullNote(
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
+    archived: n.archived,
+    pinned: n.pinned,
     tags: tagsForNote(n.uuid, tagsCache),
     noteType: n.noteType,
   };
@@ -548,6 +713,8 @@ function buildClient(state: ClientState): SnClient {
       title: string;
       text: string;
       trashed: boolean;
+      archived: boolean;
+      pinned: boolean;
       noteType: NoteType;
     },
     attempt: number,
@@ -745,6 +912,7 @@ function buildClient(state: ClientState): SnClient {
         "Run notes_search or notes_list to find the note's uuid.",
       );
     }
+    assertAiWritable(existing);
     if (existing.noteType === "super") {
       throw new ToolError(
         "unsupported_note_type",
@@ -760,6 +928,8 @@ function buildClient(state: ClientState): SnClient {
       title: existing.title,
       text: nextText,
       trashed: existing.trashed,
+      archived: existing.archived,
+      pinned: existing.pinned,
       noteType: existing.noteType,
     };
     const saved = await submitNoteUpdate(uuid, merged, 0);
@@ -791,7 +961,12 @@ function buildClient(state: ClientState): SnClient {
       [...state.tagsCache.values()].find(
         (t) => t.title.toLowerCase() === tag.toLowerCase(),
       );
-    if (!matched) {
+    const scf = currentScope();
+    if (
+      !matched ||
+      (scf !== null && scf.hiddenTags.has(matched.uuid)) ||
+      (scf !== null && scf.allowTags !== null && !scf.allowTags.has(matched.uuid))
+    ) {
       throw new ToolError(
         "tag_not_found",
         `Tag not found: ${tag}`,
@@ -846,6 +1021,170 @@ function buildClient(state: ClientState): SnClient {
       "Run notes_search or notes_list to find the note's uuid.",
     );
 
+  // Frontmatter AI governance (see src/sn/governance.ts). `ai: no-access`
+  // notes are invisible; `ai: read-only` notes reject every write path.
+  const aiPolicy = (n: DecryptedNote): AiPolicy =>
+    state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
+
+  const aiReadable = (n: DecryptedNote): boolean =>
+    aiPolicy(n) !== "no-access";
+
+  const assertAiWritable = (n: DecryptedNote): void => {
+    const p = aiPolicy(n);
+    if (p === "no-access") throw noteNotFound(n.uuid);
+    if (p === "read-only") {
+      throw new ToolError(
+        "governance_read_only",
+        `Note ${n.uuid} has frontmatter "ai: read-only" — the user has marked it as not editable by AI.`,
+        "Do not retry. If the user explicitly wants it edited, they can change or remove the `ai` frontmatter key.",
+      );
+    }
+  };
+
+  // Under an allowlist scope (SN_READ_TAGS), creates and retags must keep
+  // the note inside the scope: at least one in-scope tag, never a denied
+  // (hidden) tag. Without this a scoped client could mint notes it cannot
+  // see or clean up, or untag existing notes out of its own scope.
+  const assertTagsWithinScope = (
+    sc: ResolvedScope | null,
+    tags: string[] | undefined,
+  ): void => {
+    if (sc === null) return;
+    const provided = tags ?? [];
+    for (const t of provided) {
+      if (sc.hiddenTags.has(t)) {
+        throw new ToolError(
+          "tag_not_found",
+          `Tag ${t} not found`,
+          "Run tags_list to see the available tags and their uuids.",
+        );
+      }
+    }
+    const allowTags = sc.allowTags;
+    if (allowTags !== null && !provided.some((t) => allowTags.has(t))) {
+      throw new ToolError(
+        "scope_create_denied",
+        "Your config scope (SN_READ_TAGS) requires notes you create or retag to stay filed under an in-scope tag; none of the provided tags qualify.",
+        "Run tags_list to get an in-scope tag uuid and include it in `tags`.",
+      );
+    }
+  };
+
+  const tagNotFoundErr = (tagUuid: string): ToolError =>
+    new ToolError(
+      "tag_not_found",
+      `Tag ${tagUuid} not found`,
+      "Run tags_list to see the available tags and their uuids.",
+    );
+
+  // Tag visibility under scope: a scoped client only sees tags inside its
+  // allowlist (and never denied tags). Without this, tag titles outside the
+  // scope leak via tags_list — and tag writes become a read-escalation:
+  // moving an out-of-scope tag under an allowed one would expose every
+  // note in it.
+  const assertTagVisible = (sc: ResolvedScope | null, tagUuid: string): void => {
+    if (sc === null) return;
+    if (sc.hiddenTags.has(tagUuid)) throw tagNotFoundErr(tagUuid);
+    if (sc.allowTags !== null && !sc.allowTags.has(tagUuid)) {
+      throw tagNotFoundErr(tagUuid);
+    }
+  };
+
+  // Scope roots (the tags named in SN_READ_TAGS) are V's structure: a
+  // scoped client may work inside them but never rename/move/delete them.
+  const assertTagMutable = (sc: ResolvedScope | null, tagUuid: string): void => {
+    assertTagVisible(sc, tagUuid);
+    if (sc !== null && sc.allowRoots !== null && sc.allowRoots.has(tagUuid)) {
+      throw new ToolError(
+        "scope_tag_root",
+        `Tag ${tagUuid} is a scope root and cannot be renamed, moved, or deleted by this client.`,
+        "Ask V to restructure scope roots from the Standard Notes app.",
+      );
+    }
+  };
+
+  const tagsCountFor = (noteUuid: string): number => {    let count = 0;
+    for (const tag of state.tagsCache.values()) {
+      if (
+        tag.references.some(
+          (r) => r.uuid === noteUuid && r.content_type === "Note",
+        )
+      ) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  // Shared evaluation for smart views and ad-hoc predicate queries:
+  // scope-filtered, predicate-matched, sorted by recency, paginated.
+  const runPredicate = (
+    predicate: Parameters<typeof evaluatePredicate>[0],
+    { limit, offset }: { limit: number; offset: number },
+  ): { notes: NoteSummary[]; totalCount: number } => {
+    const sc = currentScope();
+    const matched = [...state.notesCache.values()]
+      .filter((n) => scopeAllows(sc, n.uuid))
+      .filter((n) => aiReadable(n))
+      .filter((n) =>
+        evaluatePredicate(predicate, notePredicateTarget(n, tagsCountFor(n.uuid))),
+      )
+      .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
+    return {
+      notes: matched.slice(offset, offset + limit).map(toSummary),
+      totalCount: matched.length,
+    };
+  };
+
+  // Fetch + decrypt one revision. AAD of the stored payload is the NOTE's
+  // uuid, not the revision's — decrypt with item_uuid as the item identity.
+  const fetchRevision = async (
+    noteUuid: string,
+    revisionUuid: string,
+  ): Promise<{
+    revisionUuid: string;
+    noteUuid: string;
+    title: string;
+    text: string;
+    noteType: NoteType;
+    revisionCreatedAt: string;
+  }> => {
+    const rev = await authedCall(state, (cfg) =>
+      http.getRevision(cfg, noteUuid, revisionUuid),
+    );
+    if (!rev.content || !rev.enc_item_key) {
+      throw new ToolError(
+        "revision_empty",
+        `Revision ${revisionUuid} has no content payload.`,
+        "Pick another revision from notes_history.",
+      );
+    }
+    const itemsKeyBytes = new Map<string, Uint8Array>();
+    for (const [u, k] of state.itemsKeys.entries()) {
+      itemsKeyBytes.set(u, k.itemsKey);
+    }
+    const decrypted = await decryptNote(
+      {
+        uuid: rev.item_uuid,
+        content_type: "Note",
+        content: rev.content,
+        enc_item_key: rev.enc_item_key,
+        items_key_id: rev.items_key_id,
+        created_at: rev.created_at,
+        updated_at: rev.updated_at,
+      },
+      itemsKeyBytes,
+    );
+    return {
+      revisionUuid: rev.uuid,
+      noteUuid,
+      title: decrypted.title,
+      text: decrypted.text,
+      noteType: decrypted.noteType,
+      revisionCreatedAt: rev.created_at,
+    };
+  };
+
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
@@ -861,6 +1200,7 @@ function buildClient(state: ClientState): SnClient {
       const all = [...state.notesCache.values()]
         .filter((n) => includeTrashed || !n.trashed)
         .filter((n) => scopeAllows(sc, n.uuid))
+        .filter((n) => aiReadable(n))
         .filter((n) => !allowedNoteUuids || allowedNoteUuids.has(n.uuid))
         .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
       return all.slice(offset, offset + limit).map(toSummary);
@@ -938,8 +1278,12 @@ function buildClient(state: ClientState): SnClient {
           noteType: opts.noteType,
           updatedAfter: opts.updatedAfter,
           updatedBefore: opts.updatedBefore,
-          isAllowed: (uuid) =>
-            scopeAllows(sc, uuid) && (tagFilter === null || tagFilter.has(uuid)),
+          isAllowed: (uuid) => {
+            if (!scopeAllows(sc, uuid)) return false;
+            if (tagFilter !== null && !tagFilter.has(uuid)) return false;
+            const n = state.notesCache.get(uuid);
+            return n !== undefined && aiReadable(n);
+          },
         },
       );
       const page = hits.slice(offset, offset + opts.limit);
@@ -960,10 +1304,12 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), uuid)) return null;
       const n = state.notesCache.get(uuid);
-      return n ? toFullNote(n, state.tagsCache) : null;
+      if (!n || !aiReadable(n)) return null;
+      return toFullNote(n, state.tagsCache);
     },
 
     async createNote({ title, text, noteType, tags }) {
+      assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
       const resolvedType: NoteType = noteType ?? "markdown";
       const resolvedText =
@@ -1010,6 +1356,8 @@ function buildClient(state: ClientState): SnClient {
         trashed: false,
         protected: false,
         locked: false,
+        archived: false,
+        pinned: false,
         noteType: resolvedType,
         createdAt: saved.created_at ?? nowIso,
         updatedAt: saved.updated_at ?? nowIso,
@@ -1026,6 +1374,10 @@ function buildClient(state: ClientState): SnClient {
 
     async createNotesBatch(inputs) {
       if (inputs.length === 0) return [];
+      const scCreate = currentScope();
+      for (const input of inputs) {
+        assertTagsWithinScope(scCreate, input.tags);
+      }
       const nowIso = new Date().toISOString();
       type Prepared = {
         uuid: string;
@@ -1093,6 +1445,8 @@ function buildClient(state: ClientState): SnClient {
           trashed: false,
           protected: false,
           locked: false,
+          archived: false,
+          pinned: false,
           noteType: p.noteType,
           createdAt: saved.created_at ?? nowIso,
           updatedAt: saved.updated_at ?? nowIso,
@@ -1113,7 +1467,236 @@ function buildClient(state: ClientState): SnClient {
       return prepared.map((p) => ({ uuid: p.uuid, title: p.title }));
     },
 
-    async updateNote({ uuid, title, text, noteType, tags, trashed }) {
+    async updateNotesBatch(inputs) {
+      // One sync + one push for the whole batch; per-note failures are
+      // collected instead of aborting the rest.
+      await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const failed: Array<{ uuid: string; error: string }> = [];
+      type Prepared = {
+        uuid: string;
+        merged: {
+          uuid: string;
+          title: string;
+          text: string;
+          trashed: boolean;
+          archived: boolean;
+          pinned: boolean;
+          noteType: NoteType;
+        };
+        existing: DecryptedNote;
+        tags?: string[];
+        item: Record<string, unknown>;
+      };
+      const prepared: Prepared[] = [];
+      for (const input of inputs) {
+        const existing = state.notesCache.get(input.uuid);
+        if (!existing || !scopeAllows(sc, input.uuid)) {
+          failed.push({ uuid: input.uuid, error: "not found" });
+          continue;
+        }
+        if (existing.protected || existing.locked) {
+          failed.push({
+            uuid: input.uuid,
+            error: existing.protected ? "protected" : "edit-locked",
+          });
+          continue;
+        }
+        if (!aiReadable(existing)) {
+          failed.push({ uuid: input.uuid, error: "not found" });
+          continue;
+        }
+        if (aiPolicy(existing) === "read-only") {
+          failed.push({ uuid: input.uuid, error: "governance: ai read-only" });
+          continue;
+        }
+        const raw = state.encryptedItemsRaw.get(input.uuid);
+        if (!raw) {
+          failed.push({ uuid: input.uuid, error: "no encrypted record" });
+          continue;
+        }
+        if (input.tags !== undefined) {
+          try {
+            assertTagsWithinScope(sc, input.tags);
+          } catch (err) {
+            failed.push({
+              uuid: input.uuid,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            continue;
+          }
+        }
+        const nextType: NoteType = input.noteType ?? existing.noteType;
+        const nextTextRaw = input.text ?? existing.text;
+        const nextText =
+          nextType === "super" && input.text !== undefined
+            ? normalizeSuperText(input.text)
+            : nextTextRaw;
+        const merged = {
+          uuid: input.uuid,
+          title: input.title ?? existing.title,
+          text: nextText,
+          trashed: input.trashed ?? existing.trashed,
+          archived: input.archived ?? existing.archived,
+          pinned: input.pinned ?? existing.pinned,
+          noteType: nextType,
+        };
+        const encrypted = await encryptNote(merged, {
+          uuid: defaultItemsKey().uuid,
+          itemsKey: defaultItemsKey().itemsKey,
+        });
+        prepared.push({
+          uuid: input.uuid,
+          merged,
+          existing,
+          tags: input.tags,
+          item: {
+            ...raw,
+            content: encrypted.content,
+            enc_item_key: encrypted.enc_item_key,
+            items_key_id: encrypted.items_key_id,
+            updated_at: new Date().toISOString(),
+            updated_at_timestamp: raw.updated_at_timestamp,
+          },
+        });
+      }
+      if (prepared.length > 0) {
+        const res = await pushItems(prepared.map((p) => p.item));
+        const savedByUuid = new Map(res.saved_items.map((i) => [i.uuid, i]));
+        for (const p of prepared) {
+          const saved = savedByUuid.get(p.uuid);
+          if (!saved) {
+            failed.push({ uuid: p.uuid, error: "server did not save" });
+            continue;
+          }
+          state.notesCache.set(p.uuid, {
+            ...p.existing,
+            ...p.merged,
+            createdAt: saved.created_at ?? p.existing.createdAt,
+            updatedAt: saved.updated_at ?? p.existing.updatedAt,
+            created_at_timestamp:
+              saved.created_at_timestamp ?? p.existing.created_at_timestamp,
+            updated_at_timestamp:
+              saved.updated_at_timestamp ?? p.existing.updated_at_timestamp,
+          });
+        }
+      }
+      // Tag changes ride on the tag items, not the note push — apply after.
+      for (const p of prepared) {
+        if (p.tags !== undefined && state.notesCache.has(p.uuid)) {
+          try {
+            await syncTagsToNote(p.uuid, p.tags);
+          } catch (err) {
+            failed.push({
+              uuid: p.uuid,
+              error: `note saved but tags failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+        }
+      }
+      const failedUuids = new Set(failed.map((f) => f.uuid));
+      return {
+        updated: prepared.map((p) => p.uuid).filter((u) => !failedUuids.has(u)),
+        failed,
+      };
+    },
+
+    async deleteNotesBatch(uuids, permanent) {
+      await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const failed: Array<{ uuid: string; error: string }> = [];
+      const items: Array<Record<string, unknown>> = [];
+      const trashing: Array<{ uuid: string; existing: DecryptedNote }> = [];
+      for (const uuid of uuids) {
+        const raw = state.encryptedItemsRaw.get(uuid);
+        const existing = state.notesCache.get(uuid);
+        if (!raw || !existing || !scopeAllows(sc, uuid)) {
+          failed.push({ uuid, error: "not found" });
+          continue;
+        }
+        if (existing.protected || existing.locked) {
+          failed.push({
+            uuid,
+            error: existing.protected ? "protected" : "edit-locked",
+          });
+          continue;
+        }
+        if (!aiReadable(existing)) {
+          failed.push({ uuid, error: "not found" });
+          continue;
+        }
+        if (aiPolicy(existing) === "read-only") {
+          failed.push({ uuid, error: "governance: ai read-only" });
+          continue;
+        }
+        if (permanent) {
+          items.push({
+            uuid,
+            content_type: "Note",
+            deleted: true,
+            content: "",
+            enc_item_key: "",
+            updated_at_timestamp: raw.updated_at_timestamp,
+          });
+        } else {
+          const encrypted = await encryptNote(
+            {
+              uuid,
+              title: existing.title,
+              text: existing.text,
+              trashed: true,
+              archived: existing.archived,
+              pinned: existing.pinned,
+              noteType: existing.noteType,
+            },
+            {
+              uuid: defaultItemsKey().uuid,
+              itemsKey: defaultItemsKey().itemsKey,
+            },
+          );
+          items.push({
+            ...raw,
+            content: encrypted.content,
+            enc_item_key: encrypted.enc_item_key,
+            items_key_id: encrypted.items_key_id,
+            updated_at: new Date().toISOString(),
+            updated_at_timestamp: raw.updated_at_timestamp,
+          });
+          trashing.push({ uuid, existing });
+        }
+      }
+      if (items.length > 0) {
+        const res = await pushItems(items);
+        const savedByUuid = new Map(res.saved_items.map((i) => [i.uuid, i]));
+        for (const uuid of uuids) {
+          if (failed.some((f) => f.uuid === uuid)) continue;
+          if (permanent) {
+            state.notesCache.delete(uuid);
+            state.encryptedItemsRaw.delete(uuid);
+          } else {
+            const t = trashing.find((x) => x.uuid === uuid);
+            const saved = savedByUuid.get(uuid);
+            if (t) {
+              state.notesCache.set(uuid, {
+                ...t.existing,
+                trashed: true,
+                updatedAt: saved?.updated_at ?? t.existing.updatedAt,
+                updated_at_timestamp:
+                  saved?.updated_at_timestamp ??
+                  t.existing.updated_at_timestamp,
+              });
+            }
+          }
+        }
+      }
+      const failedUuids = new Set(failed.map((f) => f.uuid));
+      return {
+        deleted: uuids.filter((u) => !failedUuids.has(u)),
+        failed,
+      };
+    },
+
+    async updateNote({ uuid, title, text, noteType, tags, trashed, archived, pinned }) {
       // Sync inconditionnel avant mutation : sinon on peut écraser une
       // révision plus récente produite par une autre instance du serveur
       // (cf. intakes/mcp-standardnotes-cache-staleness.md).
@@ -1129,8 +1712,13 @@ function buildClient(state: ClientState): SnClient {
       }
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
+      assertAiWritable(existing);
       const contentChanged =
-        title !== undefined || text !== undefined || noteType !== undefined;
+        title !== undefined ||
+        text !== undefined ||
+        noteType !== undefined ||
+        (archived !== undefined && archived !== existing.archived) ||
+        (pinned !== undefined && pinned !== existing.pinned);
       const trashChanged =
         trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
@@ -1146,6 +1734,8 @@ function buildClient(state: ClientState): SnClient {
           title: title ?? existing.title,
           text: nextText,
           trashed: trashed ?? existing.trashed,
+          archived: archived ?? existing.archived,
+          pinned: pinned ?? existing.pinned,
           noteType: nextType,
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
@@ -1161,6 +1751,7 @@ function buildClient(state: ClientState): SnClient {
         });
       }
       if (tags !== undefined) {
+        assertTagsWithinScope(currentScope(), tags);
         await syncTagsToNote(uuid, tags);
       }
       return {
@@ -1204,7 +1795,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) throw noteNotFound(noteUuid);
+      if (!n || !aiReadable(n)) throw noteNotFound(noteUuid);
       return getSectionBody(n.text, sectionPath);
     },
 
@@ -1212,7 +1803,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
-      if (!n) throw noteNotFound(noteUuid);
+      if (!n || !aiReadable(n)) throw noteNotFound(noteUuid);
       return outline(n.text).map((h) => ({
         level: h.level,
         title: h.title,
@@ -1223,6 +1814,8 @@ function buildClient(state: ClientState): SnClient {
     async deleteNote(uuid, permanent) {
       await ensureFresh(state, 0, () => fullSync(state));
       if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
+      const existingForPolicy = state.notesCache.get(uuid);
+      if (existingForPolicy) assertAiWritable(existingForPolicy);
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} not found`);
       if (permanent) {
@@ -1248,6 +1841,8 @@ function buildClient(state: ClientState): SnClient {
             title: merged.title,
             text: merged.text,
             trashed: true,
+            archived: merged.archived,
+            pinned: merged.pinned,
             noteType: merged.noteType,
           },
           {
@@ -1280,6 +1875,7 @@ function buildClient(state: ClientState): SnClient {
       const sc = currentScope();
       return [...state.tagsCache.values()]
         .filter((t) => sc === null || !sc.hiddenTags.has(t.uuid))
+        .filter((t) => sc === null || sc.allowTags === null || sc.allowTags.has(t.uuid))
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((t) => {
           const summary = toTagSummary(t);
@@ -1296,6 +1892,9 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       if (sc !== null && sc.hiddenTags.has(uuid)) return null;
+      if (sc !== null && sc.allowTags !== null && !sc.allowTags.has(uuid)) {
+        return null;
+      }
       const t = state.tagsCache.get(uuid);
       if (!t) return null;
       const full = toFullTag(t);
@@ -1309,8 +1908,19 @@ function buildClient(state: ClientState): SnClient {
       // Sync forcé : le duplicate-title-under-same-parent check ne vaut
       // rien sur un cache périmé.
       await ensureFresh(state, 0, () => fullSync(state));
-      if (parent !== undefined && !state.tagsCache.has(parent)) {
-        throw new Error(`Parent tag ${parent} not found`);
+      const scCreateTag = currentScope();
+      if (scCreateTag !== null && scCreateTag.allowTags !== null && parent === undefined) {
+        throw new ToolError(
+          "scope_create_denied",
+          "Your config scope (SN_READ_TAGS) requires new tags to be nested under an in-scope tag.",
+          "Pass `parent` with an in-scope tag uuid (run tags_list).",
+        );
+      }
+      if (parent !== undefined) {
+        assertTagVisible(scCreateTag, parent);
+        if (!state.tagsCache.has(parent)) {
+          throw new Error(`Parent tag ${parent} not found`);
+        }
       }
       // SN allows same-title tags under different parents (like folders), so
       // scope the duplicate check to actual siblings, not the whole vault.
@@ -1331,6 +1941,22 @@ function buildClient(state: ClientState): SnClient {
 
     async updateTag({ uuid, title, parent }) {
       await ensureFresh(state, 0, () => fullSync(state));
+      const scUpdateTag = currentScope();
+      assertTagMutable(scUpdateTag, uuid);
+      if (
+        parent === null &&
+        scUpdateTag !== null &&
+        scUpdateTag.allowTags !== null
+      ) {
+        throw new ToolError(
+          "scope_move_denied",
+          "Moving a tag to the top level would take it (and its notes) outside your config scope.",
+          "Re-parent within your scope, or ask V to move it from the Standard Notes app.",
+        );
+      }
+      if (parent !== undefined && parent !== null) {
+        assertTagVisible(scUpdateTag, parent);
+      }
       const existing = state.tagsCache.get(uuid);
       if (!existing) throw new Error(`Tag ${uuid} not found`);
       if (title === undefined && parent === undefined) {
@@ -1378,6 +2004,43 @@ function buildClient(state: ClientState): SnClient {
 
     async deleteTag(uuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      const scDelete = currentScope();
+      assertTagMutable(scDelete, uuid);
+      // Under an allowlist, deleting a tag can orphan more than notes:
+      // child tags lose their parent link and fall out of scope, taking
+      // their notes with them. Refuse while either is at stake.
+      if (scDelete !== null && scDelete.allowTags !== null) {
+        const allowTags = scDelete.allowTags;
+        const childTags = [...state.tagsCache.values()].filter(
+          (t) => parentUuidOf(t) === uuid && allowTags.has(t.uuid),
+        );
+        if (childTags.length > 0) {
+          throw new ToolError(
+            "scope_orphan",
+            `Tag ${uuid} has ${childTags.length} child tag(s); deleting it would drop them (and their notes) outside your config scope.`,
+            "Move the child tags to another in-scope parent first (tags_update), then delete.",
+          );
+        }
+        const tag = state.tagsCache.get(uuid);
+        const orphanedNotes = (tag?.references ?? []).filter((r) => {
+          if (r.content_type !== "Note") return false;
+          return ![...state.tagsCache.values()].some(
+            (t) =>
+              t.uuid !== uuid &&
+              allowTags.has(t.uuid) &&
+              t.references.some(
+                (x) => x.uuid === r.uuid && x.content_type === "Note",
+              ),
+          );
+        });
+        if (orphanedNotes.length > 0) {
+          throw new ToolError(
+            "scope_orphan",
+            `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag — they would immediately fall outside your config scope.`,
+            "Re-file those notes under another in-scope tag first (tags_attach), then delete.",
+          );
+        }
+      }
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Tag ${uuid} not found`);
       await pushItems([
@@ -1396,12 +2059,243 @@ function buildClient(state: ClientState): SnClient {
 
     async attachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      // Scope escape guard: without this, a tag-scoped client could attach
+      // an invisible note to an allowed tag and then read it.
+      const sc = currentScope();
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(n);
+      assertTagVisible(sc, tagUuid);
       await attachTagInternal(noteUuid, tagUuid);
     },
 
     async detachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(n);
+      assertTagVisible(sc, tagUuid);
+      // Under an allowlist, detaching the note's LAST in-scope tag would
+      // orphan it: visible now, unreachable the moment the detach lands.
+      if (sc !== null && sc.allowTags !== null) {
+        const allowTags = sc.allowTags;
+        const remaining = [...state.tagsCache.values()].filter(
+          (t) =>
+            t.uuid !== tagUuid &&
+            allowTags.has(t.uuid) &&
+            t.references.some(
+              (r) => r.uuid === noteUuid && r.content_type === "Note",
+            ),
+        );
+        if (remaining.length === 0) {
+          throw new ToolError(
+            "scope_orphan",
+            "Detaching this tag would leave the note with no in-scope tag — it would immediately fall outside your config scope.",
+            "Attach another in-scope tag first (tags_attach), then detach this one.",
+          );
+        }
+      }
       await detachTagInternal(noteUuid, tagUuid);
+    },
+
+    async updateFrontmatter({ uuid, operation, key, value }) {
+      let frontmatter: Record<string, unknown> = {};
+      const delta = await applyTextEdit(uuid, (text) => {
+        const next =
+          operation === "set"
+            ? setFrontmatterKey(text, key, value)
+            : deleteFrontmatterKey(text, key);
+        frontmatter = parseFrontmatter(next).data;
+        return next;
+      });
+      return { ...delta, frontmatter };
+    },
+
+    async listNotesCreatedBetween(startMs, endMs) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      const createdTs = (n: DecryptedNote): number =>
+        n.created_at_timestamp > 0
+          ? n.created_at_timestamp
+          : (Date.parse(n.createdAt) || 0);
+      return [...state.notesCache.values()]
+        .filter((n) => !n.trashed)
+        .filter((n) => scopeAllows(sc, n.uuid))
+        .filter((n) => aiReadable(n))
+        .filter((n) => {
+          const ts = createdTs(n);
+          return ts >= startMs && ts <= endMs;
+        })
+        .sort((a, b) => createdTs(a) - createdTs(b))
+        .map(toSummary);
+    },
+
+    async listTasks({ includeDone, tag, noteUuid, limit }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      let tagFilter: Set<string> | null = null;
+      if (tag !== undefined && tag !== "") {
+        tagFilter = resolveTagFilter(tag, true);
+      }
+      const tasks: Array<{
+        noteUuid: string;
+        noteTitle: string;
+        line: number;
+        text: string;
+        done: boolean;
+      }> = [];
+      for (const n of state.notesCache.values()) {
+        if (tasks.length >= limit) break;
+        if (n.trashed || n.noteType === "super") continue;
+        if (noteUuid !== undefined && n.uuid !== noteUuid) continue;
+        if (!scopeAllows(sc, n.uuid) || !aiReadable(n)) continue;
+        if (tagFilter !== null && !tagFilter.has(n.uuid)) continue;
+        for (const t of extractTasks(n.text)) {
+          if (!includeDone && t.done) continue;
+          tasks.push({
+            noteUuid: n.uuid,
+            noteTitle: n.title,
+            line: t.line,
+            text: t.text,
+            done: t.done,
+          });
+          if (tasks.length >= limit) break;
+        }
+      }
+      return tasks;
+    },
+
+    async toggleTask(noteUuid, line, done) {
+      return applyTextEdit(noteUuid, (text) => setTaskState(text, line, done));
+    },
+
+    async listNoteRevisions(noteUuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(currentScope(), noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      try {
+        const revisions = await authedCall(state, (cfg) =>
+          http.listRevisions(cfg, noteUuid),
+        );
+        return revisions.map((r) => ({
+          uuid: r.uuid,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+          requiredRole: r.required_role,
+        }));
+      } catch (err) {
+        if (err instanceof http.SnApiError && err.status === 403) {
+          throw new ToolError(
+            "revisions_unavailable",
+            "The server refused revision access (403). Note history requires a Standard Notes subscription role that this account does not have.",
+            "Check the account's subscription, or use the SN app's built-in note history.",
+          );
+        }
+        throw err;
+      }
+    },
+
+    async getNoteRevision(noteUuid, revisionUuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = state.notesCache.get(noteUuid);
+      if (!n || !scopeAllows(currentScope(), noteUuid) || !aiReadable(n)) {
+        throw noteNotFound(noteUuid);
+      }
+      return fetchRevision(noteUuid, revisionUuid);
+    },
+
+    async restoreNoteRevision(noteUuid, revisionUuid) {
+      await ensureFresh(state, 0, () => fullSync(state));
+      const existing = state.notesCache.get(noteUuid);
+      if (!existing || !scopeAllows(currentScope(), noteUuid)) {
+        throw noteNotFound(noteUuid);
+      }
+      assertAiWritable(existing);
+      const rev = await fetchRevision(noteUuid, revisionUuid);
+      const merged = {
+        uuid: noteUuid,
+        title: rev.title,
+        text: rev.text,
+        trashed: existing.trashed,
+        archived: existing.archived,
+        pinned: existing.pinned,
+        noteType: rev.noteType,
+      };
+      const saved = await submitNoteUpdate(noteUuid, merged, 0);
+      state.notesCache.set(noteUuid, {
+        ...existing,
+        ...merged,
+        createdAt: saved.created_at ?? existing.createdAt,
+        updatedAt: saved.updated_at ?? existing.updatedAt,
+        created_at_timestamp:
+          saved.created_at_timestamp ?? existing.created_at_timestamp,
+        updated_at_timestamp:
+          saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+      });
+      return {
+        previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
+        currentSizeInBytes: Buffer.byteLength(rev.text, "utf8"),
+      };
+    },
+
+    async listSmartViews() {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      return [...state.smartViewsCache.values()]
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((v) => ({
+          uuid: v.uuid,
+          title: v.title,
+          predicateSummary: summarizePredicate(v.predicate),
+          updatedAt: v.updatedAt,
+        }));
+    },
+
+    async runSmartView(idOrTitle, { limit, offset }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const view =
+        state.smartViewsCache.get(idOrTitle) ??
+        [...state.smartViewsCache.values()].find(
+          (v) => v.title.toLowerCase() === idOrTitle.toLowerCase(),
+        );
+      if (!view) {
+        const available = [...state.smartViewsCache.values()]
+          .map((v) => v.title)
+          .join(", ");
+        throw new ToolError(
+          "smartview_not_found",
+          `No smart view matches "${idOrTitle}".` +
+            (available ? ` Available: ${available}.` : " No smart views exist."),
+          "Run smartviews_list to see the saved views, or use notes_query for an ad-hoc predicate.",
+        );
+      }
+      if (!isPredicateJson(view.predicate)) {
+        throw new ToolError(
+          "predicate_invalid",
+          `Smart view "${view.title}" has no usable predicate.`,
+          "The view may have been created by an unsupported client. Use notes_query with an explicit predicate instead.",
+        );
+      }
+      const result = runPredicate(view.predicate, { limit, offset });
+      return { view: { uuid: view.uuid, title: view.title }, ...result };
+    },
+
+    async runPredicateQuery(predicate, { limit, offset }) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      if (!isPredicateJson(predicate)) {
+        throw new ToolError(
+          "predicate_invalid",
+          "The predicate must be an object with an `operator` field (leaf: {keypath, operator, value}; compound: {operator: \"and\"|\"or\", value: [...]}).",
+          'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
+        );
+      }
+      return { view: null, ...runPredicate(predicate, { limit, offset }) };
     },
 
     async sync() {
@@ -1414,8 +2308,3 @@ function buildClient(state: ClientState): SnClient {
     },
   };
 }
-
-// Keep unused imports from triggering errors while some helpers are reserved
-// for future session-resume or rotation work.
-void generateItemsKeyRaw;
-export type { StoredSession };

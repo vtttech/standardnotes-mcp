@@ -64,3 +64,47 @@ Wipe the current session from the keychain, then re-login:
 SN_EMAIL=old@example.com npm run logout
 SN_EMAIL=new@example.com npm run login
 ```
+
+### Migrating a keytar-era session (Linux)
+
+Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `npm run login` again, or migrate in place:
+
+```bash
+pip install secretstorage
+python3 - << 'EOF'
+import secretstorage
+conn = secretstorage.dbus_init()
+coll = secretstorage.get_default_collection(conn)
+for item in coll.get_all_items():
+    attrs = item.get_attributes()
+    if attrs.get('service') == 'mcp-standardnotes' and 'account' in attrs:
+        account = attrs['account']
+        secret = item.get_secret()
+        item.delete()
+        coll.create_item(f'keyring:{account}@mcp-standardnotes',
+            {'service': 'mcp-standardnotes', 'username': account,
+             'xdg:schema': 'org.freedesktop.Secret.Generic'}, secret)
+        print(f'MIGRATED: {account}')
+
+### Migrating a keytar-era session (Linux)
+
+Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `npm run login` again, or migrate in place:
+
+```bash
+pip install secretstorage
+python3 - << 'PYEOF'
+import secretstorage
+conn = secretstorage.dbus_init()
+coll = secretstorage.get_default_collection(conn)
+for item in coll.get_all_items():
+    attrs = item.get_attributes()
+    if attrs.get('service') == 'mcp-standardnotes' and 'account' in attrs:
+        account = attrs['account']
+        secret = item.get_secret()
+        item.delete()
+        coll.create_item(f'keyring:{account}@mcp-standardnotes',
+            {'service': 'mcp-standardnotes', 'username': account,
+             'xdg:schema': 'org.freedesktop.Secret.Generic'}, secret)
+        print(f'MIGRATED: {account}')
+PYEOF
+```
