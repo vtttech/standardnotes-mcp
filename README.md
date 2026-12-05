@@ -1,6 +1,21 @@
 # standardnotes-mcp
 
-A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client scopes and per-note governance enforced in the server, not by asking the AI nicely.
+A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client folder scopes and per-note rules enforced in the server, not by asking the AI nicely.
+
+**Built for free Standard Notes accounts.** Standard Notes includes end-to-end encryption on its free plan, so you get a private, AI-connected notes vault without paying for a subscription. Paid features work when your account has them; this server never uses the API to unlock a paid feature for a free account.
+
+## At a glance
+
+| | Free SN account | Paid SN account (Productivity / Professional) |
+|---|---|---|
+| E2EE, OS-keychain login, no secrets in AI configs | Yes | Yes |
+| Read, search, query, create and edit notes | Yes | Yes |
+| Folder scopes and per-note AI rules | Yes | Yes |
+| Tasks, journal notes, export | Yes | Yes |
+| Smart Views | Only views your account already has | Yes |
+| Note history | Recent revisions only (window set by SN) | Longer history, by plan |
+| Nested folders, Super notes | No — paid SN features (see [Free vs paid](#free-vs-paid-in-detail)) | Yes |
+| Attachments, note-to-note links | Not supported yet on any plan ([Roadmap](#roadmap)) | Not supported yet |
 
 ## Why
 
@@ -13,7 +28,7 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 
 - Node.js >= 20
 - Windows / macOS / Linux with a working OS keychain (Linux: see [Platform notes](#platform-notes-linux))
-- A Standard Notes account on protocol 004 (any account created or upgraded since 2020)
+- A Standard Notes account on protocol 004 (any account created or upgraded since 2020) — free or paid
 
 ## Quick start
 
@@ -25,9 +40,7 @@ npm run build
 npm run setup
 ```
 
-`npm run setup` is the whole onboarding: if no session exists it runs the login flow first (email, password, 2FA — the password is used once for key derivation and discarded), then walks you through connecting your AI clients. With a session already stored it goes straight to client wiring, so re-run it any time you want to add or reconfigure a client.
-
-Standalone commands, if you prefer:
+`npm run setup` is the whole onboarding: if no session exists it runs the login flow first (email, password, 2FA — the password is used once for key derivation and discarded), then walks you through connecting your AI clients. Re-run it any time to add or reconfigure a client.
 
 | Command | What it does |
 |---|---|
@@ -38,8 +51,6 @@ Standalone commands, if you prefer:
 ## Connecting AI clients
 
 `npm run setup` offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. For file-based clients (Claude Desktop, Cursor) it writes the config directly, with a timestamped backup; for the rest it prints a ready-to-paste snippet.
-
-Every client entry carries two env vars that matter:
 
 ```json
 {
@@ -58,32 +69,63 @@ Every client entry carries two env vars that matter:
 ```
 
 - `SN_EMAIL` — which account (must match login exactly).
-- `SN_CLIENT_NAME` — the client's **governance identity**. Per-client frontmatter rules (`ai-claude: ...`) match against it. Set it explicitly: it then comes from a config file *you* wrote rather than being self-reported by the client. The name never affects whether the client connects — only which rules apply to it.
-- `SN_READ_TAGS` — optional **folder scope** (see below). Omit for full-vault access.
-
-**Lumo specifics:** in Lumo's MCP settings add a server with transport "Local (command)", command `node`, args `[".../dist/index.js"]`, and environment `SN_EMAIL` + `SN_CLIENT_NAME=lumo`. Leave "secret environment" empty.
+- `SN_CLIENT_NAME` — the client's **governance identity**; per-note rules like `ai-claude: ...` match against it. Set it explicitly so it comes from a config *you* wrote.
+- `SN_READ_TAGS` — optional **folder scope** (see [scopes](#limiting-an-ai-to-folders-scopes)). Omit for full-vault access.
 
 Restart the client fully after changing its config.
 
+### Connecting Lumo (Custom MCP settings)
+
+Run `npm run build` and `npm run login` (or `npm run setup`) first. Then in Lumo's MCP settings choose **Add MCP server**:
+
+| Lumo field | Value |
+|---|---|
+| **ID** | `standard-notes` |
+| **Display name** | `Standard Notes` |
+| **Description (optional)** | `Search, read and edit notes in my Standard Notes vault.` — Lumo is sent this text; never put credentials in it. |
+| **Transport** | `Local (command)` |
+| **Command** | `node` (if Lumo can't find it, use the full path from `where node` / `which node`) |
+| **Args (one per line)** | The absolute path to `dist/index.js`, e.g. `C:\path\to\standardnotes-mcp\dist\index.js` — one line, no quotes |
+| **Environment** | `SN_EMAIL=you@example.com` and `SN_CLIENT_NAME=lumo`, one per line; optionally `SN_READ_TAGS=...`, `SN_DENY_TAGS=...`, `SN_READ_ONLY=true` |
+| **Secret environment** | Leave empty. Your session is in the OS keychain. Never put your Standard Notes password anywhere. |
+
+Click **Add server**, then ask Lumo "how many notes are in my vault?" — the answer comes from `notes_stats` and reflects your scope. If it fails: wrong `node` path → full path in **Command**; "Cannot find module" → check **Args** and run `npm run build`; auth error → `npm run login` and check `SN_EMAIL`.
+
+## Free vs paid in detail
+
+Standard Notes reserves some features for its paid plans. Most of those are enforced only inside the official apps, not by Standard Notes' sync server — so a third-party tool *could* write them for a free account. This server is designed not to. Where a feature is paid, it works if your account has it and otherwise should tell you it's a paid Standard Notes feature.
+
+| Standard Notes feature | Free | Paid | How this server handles it today |
+|---|---|---|---|
+| Plain-text notes | Yes | Yes | Full support, including frontmatter rules |
+| Super notes (rich text) | No | Yes | Reads existing Super notes. Free accounts: create plain-text notes instead. |
+| Markdown / other editors | No (plain text only) | Yes | Markdown *syntax* works in any note. On free accounts, choose the plain-text note type. |
+| Tags | Yes | Yes | Full support |
+| Nested folders (tags inside tags) | No | Yes | Reading works for everyone. Free accounts: keep folders top-level. |
+| Smart Views | No | Yes | Lists and runs views your account has. `notes_query` gives free accounts the same kind of filtering as a feature of this server. |
+| Note history | Recent revisions only | Longer, by plan | Shows what Standard Notes allows your account to see, and explains if access is refused |
+| Daily Notebook view | No | Yes | Journal tools create normal notes titled `Journal YYYY-MM-DD`; they work on free accounts. The app's Daily Notebook view needs a paid plan. |
+| Files / attachments | No (SN's server refuses them) | Yes | Not supported yet |
+| Note-to-note links | No | Yes | Not supported yet |
+
+> **Current limitation:** the server doesn't yet check your plan before writing, so on a free account it won't stop you from creating nested folders or Super / markdown notes. Plan detection and clear "paid feature" messages are the first item on the [Roadmap](#roadmap).
+
 ## Limiting an AI to folders (scopes)
 
-Standard Notes folders are tags, so scopes are tag-based. Set in the client's config, enforced in the server process:
+*Free and paid.* Standard Notes folders are tags, so scopes are tag-based. Set in the client's config, enforced in the server process:
 
 | Variable | Effect |
 |---|---|
-| `SN_READ_TAGS=wsd` | **Allowlist.** The client can only see notes under the `wsd` tag *and its child tags*. Everything else — list, search, stats, smart views, tag names — behaves as if it doesn't exist. Creates must file under an in-scope tag; retags must keep one; tag moves/renames/deletes only work inside the subtree; the scope root itself is immutable to the client. |
+| `SN_READ_TAGS=wsd` | **Allowlist.** The client sees only notes under the `wsd` tag *and its child tags*. Everything else behaves as if it doesn't exist. Creates must file under an in-scope tag; retags must keep one; tag changes only work inside the subtree; the scope root itself can't be changed by the client. |
 | `SN_DENY_TAGS=journal,private` | **Blocklist.** Everything is visible *except* these tag subtrees. Deny wins over allow. |
 | `SN_READ_ONLY=true` | Write tools are not registered at all — the AI only sees read tools. |
 
-Notes on behavior:
-
-- "Out of scope" is indistinguishable from "doesn't exist" — no existence probing, no title leaks, and no way to tag/attach/move content across the boundary (every path is checked).
-- Example: with `SN_READ_TAGS=WSD`, asking that client for `notes_stats` returns counts for the WSD subtree only, and your journal is unreachable no matter how the model is prompted.
+- "Out of scope" looks exactly like "doesn't exist" — no existence probing, no title leaks, no moving content across the boundary.
 - Combine freely: `SN_READ_TAGS` for the working set, `SN_DENY_TAGS` for carve-outs, `SN_READ_ONLY` for read-only clients.
 
-## Per-note governance (frontmatter)
+## Per-note rules (frontmatter)
 
-Any markdown/plain-text note can declare how AIs may treat it, via a YAML block at the top of the note body:
+*Free and paid; plain-text and markdown notes.* A note can declare how AIs may treat it with a YAML block at the top of its text:
 
 ```yaml
 ---
@@ -96,122 +138,135 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 | Key | Meaning |
 |---|---|
 | `ai: ok` (or absent) | Full access |
-| `ai: read-only` | Readable; every AI write path refuses (`governance_read_only`) |
+| `ai: read-only` | Readable; every AI write is refused (`governance_read_only`) |
 | `ai: no-access` | Hidden everywhere; reads and writes fail as "not found" |
 | `ai-<name>: <policy>` | Per-client override, matched case-insensitively against `SN_CLIENT_NAME` |
 
-Rules of the road:
-
-- **Write order matters**: to protect a note with `ai: no-access` + `ai-<name>: ok`, write the allow key FIRST, then the deny — reversed, you lock out the client doing the writing.
-- **Fail-safe pattern for sensitive notes**: `ai: no-access` + `ai-<name>: ok`. A name mismatch then keeps the note hidden instead of exposing it (mismatches otherwise fail open — the per-client rule just doesn't apply).
-- **`super` (rich-text) notes can't carry frontmatter** — govern those with config scopes.
-- Manage keys with the `notes_frontmatter` tool or by hand in the app. Enforcement is in the server, so governance keys can't be removed by an AI even with write access elsewhere (`ai: read-only` is evaluated before any edit lands).
-- Set `SN_GOVERNANCE=off` to disable enforcement entirely (not recommended).
+- **Write order matters**: to protect a note with `ai: no-access` + `ai-<name>: ok`, write the allow key FIRST, then the deny.
+- **Fail-safe pattern for sensitive notes**: `ai: no-access` + `ai-<name>: ok`. A name mismatch then keeps the note hidden instead of exposing it.
+- **Super notes can't carry frontmatter** — protect them with folder scopes.
+- Manage keys with the `notes_frontmatter` tool or by hand in the app. An AI can't remove governance keys from a note it isn't allowed to edit.
+- `SN_GOVERNANCE=off` disables enforcement entirely (not recommended).
 
 ## The security model — what each layer stops
 
-Be clear-eyed about what a rule can bind:
+1. **The AI model** — fully bound. Refused content never enters its context; no prompt, injection, or persuasion changes what the server serves.
+2. **The client app** — mostly bound. Scopes and identity come from config *you* wrote. Check the `sn://status` resource for the active identity and policy.
+3. **Code running as your OS user** — not bound, and can't be. Any process running as you can read your keychain. Keep AI sessions that touch the vault separate from ones that touch your filesystem or shell; use a separate OS user or SN account if you need a stronger boundary.
 
-1. **The AI model** — fully bound. Refused content never enters its context; no prompt, injection, or persuasion changes what the server serves. This covers the realistic threats: a curious model, an accident, a poisoned note trying to redirect the agent.
-2. **The client app** — mostly bound. Scopes and identity come from config *you* wrote. A client app that deliberately tampered with its own config could widen its scope — spot-check with the `sn://status` resource, which reports the active identity and policy.
-3. **Code running as your OS user** — not bound, and can't be. Any process running as you can read your keychain or launch the server with different env. Keep AI sessions that can touch the vault away from AI sessions that can touch your filesystem/shell, don't grant agents access to `AppData`/home dirs, and use a separate OS user or a separate SN account if you need a boundary that survives malicious software.
-
-One more honest limit, worth internalizing: enforcement bounds what a tool call can **do** — it can't stop an agent from following bad instructions hidden in text it **reads** (prompt injection). Note content is data, not commands; keep untrusted reading and sensitive sending out of the same session.
+Enforcement bounds what a tool call can **do** — it can't stop an agent from following bad instructions hidden in text it **reads** (prompt injection). Keep untrusted reading and sensitive sending out of the same session.
 
 ## Tools
 
-30+ tools, all validating input with zod. Mutating note tools return size deltas (`previousSizeInBytes`/`currentSizeInBytes`) so an accidental clobber is visible without a re-read.
+All tools validate input. Mutating note tools return size deltas so an accidental overwrite is visible without a re-read. **Plan** column: **Free** = works on free accounts; **Paid** = needs a paid SN plan; **Limited** = works on free with restrictions noted.
 
 **Reading & finding**
 
-| Tool | What it does |
-|---|---|
-| `notes_list` | Browse notes, newest-updated first; filter by tag/folder (`includeDescendants` for subtrees) |
-| `notes_search` | Full-text search — `text` mode (all words match) or `regex`; filters: tag, noteType, date range (timezone-aware), trashed; snippets + cursor pagination |
-| `notes_get` | Read one note. `format`: `content` (default), `full`, `outline` (heading map), `section` (one heading's body) |
-| `notes_query` | Structured queries with SN's Smart View predicate JSON (and/or/not trees over title, text, trashed, archived, pinned, noteType, tagsCount…) |
-| `smartviews_list` / `smartviews_notes` | List your SN Smart Views (saved searches) and run one — evaluated locally |
-| `notes_stats` | Vault stats: counts, sizes, note types, decrypt failures, cache age |
-| `notes_tasks` | Find markdown checkbox tasks across the vault (open by default; filter by tag/note) |
+| Tool | What it does | Plan |
+|---|---|---|
+| `notes_list` | Browse notes, newest-updated first; filter by folder (`includeDescendants` for subfolders) | Free |
+| `notes_search` | Full-text search — all words must match, or regex; filters for folder, note type, date range, trashed; snippets and paging | Free |
+| `notes_get` | Read one note: full content, an outline of its headings, or one heading's section | Free |
+| `notes_query` | Structured filters (and/or/not over title, text, trashed, archived, pinned, protected, note type, tag count), using Standard Notes' Smart View format | Free |
+| `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
+| `notes_stats` | Vault statistics: counts, sizes, note types, cache age | Free |
+| `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
 
 **Writing & editing**
 
-| Tool | What it does |
-|---|---|
-| `notes_create` / `notes_create_many` | Create one note, or up to 50 in one sync push |
-| `notes_update` / `notes_update_many` | Replace body/title/type/tags, archive/pin, trash/restore — single or batch with per-note failure reporting |
-| `notes_append` | Insert text without resending the body — whole note or one heading section (`"Parent::Child"`), append/prepend |
-| `notes_replace_in` | Find-and-replace inside one note: literal or regex (ReDoS-guarded), per-rule counts |
-| `notes_delete` / `notes_delete_many` | Trash (recoverable) or purge (`permanent: true`); single or batch |
-| `notes_frontmatter` | Get/set/delete YAML frontmatter keys (line surgery — the rest of the block is preserved byte-for-byte) |
-| `notes_task_toggle` | Check/uncheck a task found by `notes_tasks` |
-| `daily_append` | Append to today's journal note (creates `Journal YYYY-MM-DD`; appears in the SN app's Daily view) |
+| Tool | What it does | Plan |
+|---|---|---|
+| `notes_create` / `notes_create_many` | Create one note, or up to 50 at once | Limited — use the plain-text note type on free accounts |
+| `notes_update` / `notes_update_many` | Change text, title, type, folders; archive, pin, trash or restore | Limited — same note-type caveat |
+| `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
+| `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
+| `notes_delete` / `notes_delete_many` | Move to trash, or delete permanently | Free |
+| `notes_frontmatter` | Get, set or remove frontmatter keys, leaving the rest untouched | Free (plain-text and markdown notes) |
+| `notes_task_toggle` | Check or uncheck a task | Free |
+| `daily_append` | Append to today's journal note (`Journal YYYY-MM-DD`) | Free as a normal note; the app's Daily Notebook view is paid |
 
-**Organization & history**
+**Folders & history**
 
-| Tool | What it does |
-|---|---|
-| `tags_list` / `tags_get` | Folder structure with note counts (scoped clients see only their subtree) |
-| `tags_create` / `tags_update` / `tags_delete` | Create/rename/move/delete folders (scoped clients: inside their subtree only) |
-| `tags_attach` / `tags_detach` | File/unfile notes (guarded against orphaning notes out of scope) |
-| `daily_list` | Notes created on a date (matches the SN Daily view) |
-| `notes_history` / `notes_revision_get` / `notes_revision_restore` | List, read, or restore server-kept revisions (subscription-gated upstream) |
-| `vault_export` | Export decrypted notes as markdown + `index.json` — only registered when `SN_ALLOW_EXPORT=true` |
-| `sync` | Force a full re-sync (writes always sync first regardless) |
+| Tool | What it does | Plan |
+|---|---|---|
+| `tags_list` / `tags_get` | Folder structure with note counts | Free |
+| `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete folders | Limited — top-level folders on free; nesting is paid |
+| `tags_attach` / `tags_detach` | File or unfile a note | Free |
+| `daily_list` | Notes created on a given date | Free |
+| `notes_history` / `notes_revision_get` / `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
+| `vault_export` | Export decrypted notes as markdown files (only when `SN_ALLOW_EXPORT=true`) | Free |
+| `sync` | Force a full re-sync | Free |
 
-**Resources & prompts:** `sn://notes/{uuid}`, `sn://tags`, `sn://status` (sync state + active identity/policy); prompts `summarize-note`, `weekly-review`, `inbox-triage`.
+**Resources & prompts:** `sn://notes/{uuid}`, `sn://tags`, `sn://status` (sync state, active identity and policy); prompts `summarize-note`, `weekly-review`, `inbox-triage`.
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
 | `SN_EMAIL` | required | Account email; must match login exactly |
-| `SN_CLIENT_NAME` | handshake name | Governance identity for `ai-<name>` rules — set per client |
-| `SN_READ_TAGS` | unset | Allowlist: only these tag subtrees are visible (see [scopes](#limiting-an-ai-to-folders-scopes)) |
-| `SN_DENY_TAGS` | unset | Blocklist: hide these tag subtrees; deny wins |
+| `SN_CLIENT_NAME` | handshake name | Identity for `ai-<name>` rules — set per client |
+| `SN_READ_TAGS` | unset | Allowlist of visible folder subtrees |
+| `SN_DENY_TAGS` | unset | Hidden folder subtrees; deny wins |
 | `SN_READ_ONLY` | `false` | `true` = write tools not registered |
 | `SN_GOVERNANCE` | `on` | Frontmatter `ai:` enforcement; `off` disables |
 | `SN_DELETE_ELICITATION` | `false` | `true` = deletions require interactive confirmation |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
-| `SN_EXPORT_DIR` | unset | Confine exports to this directory tree |
+| `SN_EXPORT_DIR` | unset | Confine exports to this directory |
 | `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server (self-hosted: see [docs/self-hosted.md](./docs/self-hosted.md)) |
-| `SN_CERT_FINGERPRINT` | unset | SHA-256 TLS cert pin for self-hosted servers |
+| `SN_CERT_FINGERPRINT` | unset | SHA-256 TLS certificate pin for self-hosted servers |
 | `SN_CACHE_TTL_MS` | `30000` | Read-cache freshness window (`0` = sync before every read) |
-| `SN_TIMEZONE` | `America/Los_Angeles` | IANA timezone for date-only filters and journal tools |
+| `SN_TIMEZONE` | `America/Los_Angeles` | Timezone for date filters and journal tools |
 | `KEYCHAIN_SERVICE` | `mcp-standardnotes` | Keychain service name (multiple accounts) |
+
+## Roadmap
+
+Planned, in rough order. Everything marked **Free** will work on free accounts because it's a feature of this server, not a Standard Notes paid feature.
+
+| Feature | Plan |
+|---|---|
+| Preserve links and attachments added in the Standard Notes app when the AI edits a note | Free and paid |
+| Plan detection: clear "this is a paid Standard Notes feature" messages instead of creating paid-only items | Free and paid |
+| Query frontmatter fields (e.g. `status: active`) with `notes_query` | Free |
+| `[[Wikilinks]]` and backlinks, resolved by the server from note text | Free |
+| Native Standard Notes note links (read for everyone; create on paid) | Read: Free / Create: Paid |
+| Relevance-ranked search with fuzzy title matching | Free |
+| Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
+| Templates from a `Templates` folder | Free |
+| Weekly and monthly notes | Free |
+| Attachments: list names and types for everyone; open and read files on paid | List: Free / Open: Paid |
 
 ## Auth lifecycle
 
-- **Login** (via `npm run setup` or `npm run login`): email + password + 2FA, once per machine. Master key derived in RAM (Argon2id); session stored in the OS keychain.
-- **Every server start**: reads the keychain session — no password, no login round-trip; decrypts locally.
-- **Token expiry**: refreshed automatically from the stored refresh token.
+- **Login** (`npm run setup` or `npm run login`): email, password and 2FA, once per machine. Master key derived in RAM; session stored in the OS keychain.
+- **Every server start**: reads the keychain session — no password, no login round-trip.
+- **Token expiry**: refreshed automatically.
 - **`npm run logout`**: wipes the keychain session.
 
 ## Platform notes (Linux)
 
-The code is identical everywhere; `@napi-rs/keyring` swaps the backend. On Linux the session lands in the **Secret Service** (usually gnome-keyring):
+On Linux the session is stored in the **Secret Service** (usually gnome-keyring):
 
 ```bash
 sudo apt install gnome-keyring libsecret-1-0   # Debian/Ubuntu/Mint
 ```
 
-The keyring must be unlocked — a normal desktop login does this; headless/SSH sessions need `DBUS_SESSION_BUS_ADDRESS` and `gnome-keyring-daemon --unlock` (see [docs/troubleshooting.md](./docs/troubleshooting.md)). Migrated from an old `keytar`-based install? Either `npm run login` again or run the one-time attribute migration in [docs/troubleshooting.md](./docs/troubleshooting.md).
+The keyring must be unlocked — a normal desktop login does this; headless/SSH sessions need `DBUS_SESSION_BUS_ADDRESS` and `gnome-keyring-daemon --unlock` (see [docs/troubleshooting.md](./docs/troubleshooting.md)). Coming from an old `keytar`-based install? Run `npm run login` again or see the migration steps in [docs/troubleshooting.md](./docs/troubleshooting.md).
 
 ## Development
 
 ```bash
 npm run typecheck && npm run lint && npm test && npm run build   # full gate
-npm test          # vitest (208 tests)
+npm test          # vitest
 npm run dev       # tsx watch
 ```
 
 ## Troubleshooting & security
 
 - [docs/troubleshooting.md](./docs/troubleshooting.md) — common errors and fixes
-- [SECURITY.md](./SECURITY.md) — full security posture and how to report vulnerabilities
+- [SECURITY.md](./SECURITY.md) — security posture and how to report vulnerabilities
 - [docs/protocol-004.md](./docs/protocol-004.md) — encryption protocol notes
 - [docs/self-hosted.md](./docs/self-hosted.md) — self-hosted server setup
 
 ## Credits & license
 
-MIT. Based on [lozit/mcp-standardnotes](https://github.com/lozit/mcp-standardnotes) by Guillaume Ferrari. Cryptographic primitives by [libsodium](https://doc.libsodium.org). Developed in collaboration with [Lumo](https://lumo.proton.me), Proton's private AI assistant.
+MIT. Based on [lozit/mcp-standardnotes](https://github.com/lozit/mcp-standardnotes) by Guillaume Ferrari. Cryptographic primitives by [libsodium](https://doc.libsodium.org). Developed in collaboration with [Lumo](https://lumo.proton.me), Proton's private AI assistant. Not affiliated with Standard Notes or Proton.
