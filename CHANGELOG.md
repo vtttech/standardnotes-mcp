@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-05
+
+Fixes for installing from npm.
+
+### Added
+- `standardnotes-mcp-setup` command: the guided setup (login, then connect AI clients) is now available after `npm install -g`.
+- `server_status` reports the server version.
+
+### Fixed
+- `standardnotes-mcp-login`, `-setup` and `-install` did nothing when installed globally on macOS and Linux (npm starts them through a symlink, which the start check didn't follow).
+- Error messages pointed npm users at `npm run login` / `npm run build`, which only exist in a source checkout; they now name the installed commands.
+- The version reported to MCP clients is read from package.json instead of being hard-coded.
+- Minimum `@modelcontextprotocol/sdk` raised to the version the server actually needs.
+
+### Changed
+- README, self-hosted and troubleshooting docs lead with the npm install; building from source is a separate section.
+- The npm package no longer ships source maps (they pointed at source files that aren't included) or a missing banner image.
+
 ## [3.0.0] - 2026-12-05
 
 Built for free Standard Notes accounts: Obsidian-style links, search, templates and periodic notes that work on every plan, plus plan awareness so this server never creates a paid-only Standard Notes feature for a free account.

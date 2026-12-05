@@ -1,6 +1,6 @@
 # Troubleshooting
 
-### "No session found. Run `npm run login` to authenticate first."
+### "No session found. Run `standardnotes-mcp-login` to authenticate first."
 
 The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. (Sessions saved by versions before 3.0.0 under the old name `mcp-standardnotes` are moved over automatically on first start.) Make sure `SN_EMAIL` matches the email you used at login **exactly** (case-sensitive on some OSes).
 
@@ -23,16 +23,16 @@ The MCP client does not inherit your shell's `nvm` setup — it's resolving `nod
   "mcpServers": {
     "standardnotes-mcp": {
       "command": "/Users/you/.nvm/versions/node/v22.13.1/bin/node",
-      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
+      "args": ["/Users/you/.nvm/versions/node/v22.13.1/lib/node_modules/standardnotes-mcp/dist/index.js"],
       "env": { "SN_EMAIL": "you@example.com" }
     }
   }
 }
 ```
 
-Then quit the MCP client completely and relaunch.
+The `args` path is the server inside your global npm folder (`npm root -g` prints it); for a source checkout, use its `dist/index.js`. Then quit the MCP client completely and relaunch.
 
-Logs go to stderr - MCP clients capture and display them. Former location of the line: `the server log (MCP clients capture stderr)`.
+Logs go to stderr; MCP clients capture and display them.
 
 ### Rate limited (429) after repeated logins
 
@@ -44,30 +44,30 @@ On create/update, if the server returns conflicts, the MCP throws with the confl
 
 ### Linux: keychain library won't load
 
-As of v0.7.0 the keychain layer is `@napi-rs/keyring`, which ships prebuilt native binaries - there is no compile step and no libsecret headers needed. If loading fails, check your platform is supported (x64/arm64 glibc and musl Linux are covered) and that `node_modules/@napi-rs/keyring-*/keyring.*.node` exists after `npm install`; a corrupted cache is fixed by `rm -rf node_modules && npm install`.
+As of v0.7.0 the keychain layer is `@napi-rs/keyring`, which ships prebuilt native binaries - there is no compile step and no libsecret headers needed. If loading fails, check your platform is supported (x64/arm64 glibc and musl Linux are covered) and that `node_modules/@napi-rs/keyring-*/keyring.*.node` exists after installing; a corrupted install is fixed by reinstalling (`npm install -g standardnotes-mcp`, or `rm -rf node_modules && npm install` in a source checkout).
 
 ### Linux: secret store fails or hangs, or MCP cannot read the session
 
-keytar reaches the Secret Service over the D-Bus session bus, normally served by `gnome-keyring-daemon`. Check it is alive:
+The keychain library reaches the Secret Service over the D-Bus session bus, normally served by `gnome-keyring-daemon`. Check it is alive:
 
 ```bash
 pgrep -a gnome-keyring-daemon || sudo apt install gnome-keyring libpam-gnome-keyring
 ```
 
-Then log out of the desktop and back in so PAM unlocks the `login` keyring. Over SSH (no PAM unlock) either run `npm run login` from a desktop session instead, or export `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus` and unlock the keyring with `gnome-keyring-daemon --unlock`.
+Then log out of the desktop and back in so PAM unlocks the `login` keyring. Over SSH (no PAM unlock) either run `standardnotes-mcp-login` from a desktop session instead, or export `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus` and unlock the keyring with `gnome-keyring-daemon --unlock`.
 
 ### I want to switch accounts
 
 Wipe the current session from the keychain, then re-login:
 
 ```bash
-SN_EMAIL=old@example.com npm run logout
-SN_EMAIL=new@example.com npm run login
+standardnotes-mcp-logout old@example.com
+SN_EMAIL=new@example.com standardnotes-mcp-login
 ```
 
 ### Migrating a keytar-era session (Linux)
 
-Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `npm run login` again, or migrate in place:
+Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `standardnotes-mcp-login` again, or migrate in place:
 
 ```bash
 pip install secretstorage

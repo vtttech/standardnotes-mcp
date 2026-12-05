@@ -13,6 +13,7 @@ import {
   type ResolvedPaths,
 } from "./install.js";
 import { runLogin } from "./login.js";
+import { isMainModule } from "./isMain.js";
 
 /**
  * Interactive, client-agnostic MCP setup. Wires the server into any number
@@ -90,13 +91,14 @@ async function main(): Promise<void> {
   const paths = resolvePaths();
   if (!existsSync(paths.server)) {
     throw new Error(
-      `Server entrypoint not found at ${paths.server}. Run \`npm run build\` first.`,
+      `Server entrypoint not found at ${paths.server}. ` +
+        "In a source checkout run `npm run build` first; otherwise reinstall: `npm install -g standardnotes-mcp`.",
     );
   }
   if (process.stdin.isTTY !== true) {
     process.stdout.write(
       "Note: stdin is not a terminal, so line editing (backspace) may not work.\n" +
-        "For a fully interactive run use: node dist/cli/setup.js\n\n",
+        "For a fully interactive run, start `standardnotes-mcp-setup` directly in a terminal.\n\n",
     );
   }
   // Resolve the account before opening the readline UI below: the login
@@ -239,18 +241,7 @@ async function main(): Promise<void> {
   }
 }
 
-const isMain = (() => {
-  try {
-    return (
-      import.meta.url === new URL(`file://${process.argv[1]}`).href ||
-      process.argv[1]?.endsWith("setup.ts") === true ||
-      process.argv[1]?.endsWith("setup.js") === true
-    );
-  } catch {
-    return true;
-  }
-})();
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(
       `${err instanceof Error ? err.message : String(err)}\n`,

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { storedAccounts } from "../sn/session.js";
+import { isMainModule } from "./isMain.js";
 
 /** Config key for this server in MCP client configs (renamed in 3.0.0). */
 export const SERVER_KEY = "standardnotes-mcp";
@@ -243,14 +244,7 @@ async function main(): Promise<void> {
 }
 
 // Don't auto-run when imported (e.g. from login.ts or tests).
-const isMain = (() => {
-  try {
-    return fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? "");
-  } catch {
-    return false;
-  }
-})();
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(
       `${err instanceof Error ? err.message : String(err)}\n`,

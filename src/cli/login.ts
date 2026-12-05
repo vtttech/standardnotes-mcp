@@ -2,6 +2,7 @@
 import readline from "node:readline";
 import { logger } from "../security/logger.js";
 import { createClientFromLogin } from "../sn/client.js";
+import { isMainModule } from "./isMain.js";
 
 const CTRL_C = "\u0003";
 const DEL = "";
@@ -115,18 +116,7 @@ export async function runLogin(): Promise<string> {
 }
 
 // Don't auto-run when imported (e.g. from setup.ts).
-const isMain = (() => {
-  try {
-    return (
-      import.meta.url === new URL(`file://${process.argv[1]}`).href ||
-      process.argv[1]?.endsWith("login.ts") === true ||
-      process.argv[1]?.endsWith("login.js") === true
-    );
-  } catch {
-    return true;
-  }
-})();
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   runLogin().catch((err) => {
     // "Login failed" was already logged with its cause chain above.
     if (err instanceof Error && err.message !== "Login failed") {

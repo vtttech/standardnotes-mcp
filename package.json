@@ -1,6 +1,6 @@
 {
   "name": "standardnotes-mcp",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Local MCP server for Standard Notes: gives AI assistants scoped, rule-governed access to your end-to-end encrypted notes, with free-plan support and OS-keychain login. Based on lozit/mcp-standardnotes (MIT).",
   "license": "MIT",
   "author": "VTT",
@@ -26,13 +26,14 @@
     "standardnotes-mcp": "dist/index.js",
     "standardnotes-mcp-login": "dist/cli/login.js",
     "standardnotes-mcp-logout": "dist/cli/logout.js",
-    "standardnotes-mcp-install": "dist/cli/install.js"
+    "standardnotes-mcp-install": "dist/cli/install.js",
+    "standardnotes-mcp-setup": "dist/cli/setup.js"
   },
   "files": [
     "dist/",
     "!dist/cli/dump-note.*",
+    "!dist/**/*.map",
     "docs/",
-    "banner@2x.png",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -54,7 +55,7 @@
     "setup": "tsx src/cli/setup.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/keyring": "^2.1.2",
     "libsodium-wrappers-sumo": "^0.8.4",
     "undici": "^7.29.0",
