@@ -32,6 +32,7 @@ Built for free Standard Notes accounts: Obsidian-style links, search, templates 
 ### Security
 - `notes_stats` no longer reveals `ai: no-access` notes (their titles could surface as the largest/oldest/newest note, and they were counted), and scoped clients now see only their own tag count and no vault-wide decrypt diagnostics. The `sync` tool's counts are likewise limited to what the client can see.
 - Links, backlinks, frontmatter queries, ranked search and templates all apply the same scope and governance rules: a hidden note is indistinguishable from a missing one. New privacy tests cover each.
+- Documented known limitations in README and SECURITY.md: other programs running as your OS user can read the keychain, `SN_CLIENT_NAME` is trust-on-config, `SN_DELETE_ELICITATION` falls back to deleting without asking in clients without elicitation, decrypted notes can reach swap, and `http://` server URLs expose session tokens. The npm package no longer includes the `dump-note` debug script.
 
 ## [2.1.5] - 2026-12-04
 

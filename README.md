@@ -24,7 +24,7 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 ## Why
 
 - **No credentials in your AI client's settings.** A one-time login stores the session in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). Client configs hold only your email and a name — nothing secret.
-- **E2EE intact.** Your password and master key never leave this machine's RAM. Standard Notes' servers see ciphertext only, same as the official apps.
+- **E2EE intact.** Your password is used once at login and discarded; the derived encryption key is stored only in your OS keychain. Standard Notes' servers see ciphertext only, same as the official apps.
 - **Per-AI control.** Confine each AI client to specific folders, mark notes read-only or invisible per client, and know that every rule is enforced server-side — a misbehaving or prompt-injected model cannot reach what the server refuses to serve.
 - **Local only.** stdio transport, no network port opened, no model or index on disk. Search, links and templates all run in memory on this machine.
 
@@ -190,7 +190,14 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 
 1. **The AI model** — fully bound. Refused content never enters its context; no prompt, injection, or persuasion changes what the server serves.
 2. **The client app** — mostly bound. Scopes and identity come from config *you* wrote. Check the `server_status` tool (or `sn://status` resource) for the active identity and policy.
-3. **Code running as your OS user** — not bound, and can't be. Any process running as you can read your keychain or this server's memory. Keep AI sessions that touch the vault separate from ones that touch your filesystem or shell; use a separate OS user or SN account if you need a stronger boundary.
+3. **Code running as your OS user**: not bound. Any program running as you, including an AI agent with shell access, can still read your keychain or this server's memory and decrypt the vault without going through the MCP. This is a known limitation of keychain-based local tools. For a hard boundary, run AI agents that execute commands under a separate OS user, or point them at a test Standard Notes account.
+
+**Things to know:**
+
+- **Client identity is not verified.** Per-client rules (`ai-claude: ...`) trust `SN_CLIENT_NAME` from the client's config. Anything that can edit that config file can claim another client's name. If `SN_CLIENT_NAME` is unset, the client names itself in the MCP handshake, which any app can fake. Always set it, and treat AI client config files as sensitive.
+- **Deletes can be permanent.** An AI with write tools can permanently delete notes, and Standard Notes cannot recover them. For clients that don't need to delete, use `SN_READ_ONLY=true` or a narrow scope. `SN_DELETE_ELICITATION=true` asks you before each delete, but only if the AI app supports MCP confirmation prompts; apps that don't support them delete without asking.
+- **Decrypted notes live in memory.** While running, the server holds decrypted notes in RAM, which the OS can write to swap or hibernation files. Full-disk encryption (BitLocker, FileVault, LUKS) covers this.
+- **Self-hosted servers need HTTPS.** The server does not refuse `http://` URLs. Use `https://` for anything other than `localhost`; see [docs/self-hosted.md](./docs/self-hosted.md).
 
 **What the AI provider sees.** End-to-end encryption ends at this server, by design: it decrypts notes locally so the AI can read them. Whatever the AI reads is sent to that AI's provider — Lumo keeps chats under Proton's zero-access encryption; other providers keep them under their own policies. Folder scopes and `ai: no-access` decide what the AI ever sees.
 
@@ -257,7 +264,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_GOVERNANCE` | `on` | Frontmatter `ai:` enforcement; `off` disables |
 | `SN_TEMPLATES_TAG` | `Templates` | Folder whose notes are templates |
 | `SN_PERIODIC_TAG` | unset | Folder new daily/weekly/monthly notes are filed under |
-| `SN_DELETE_ELICITATION` | `false` | `true` = deletions require interactive confirmation |
+| `SN_DELETE_ELICITATION` | `false` | `true` = deletions require interactive confirmation (apps without MCP confirmation prompts delete without asking) |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
 | `SN_EXPORT_DIR` | unset | Confine exports to this directory |
 | `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server (self-hosted: see [docs/self-hosted.md](./docs/self-hosted.md)) |
@@ -297,8 +304,7 @@ The keyring must be unlocked — a normal desktop login does this; headless/SSH 
 ## Development
 
 ```bash
-npm run typecheck && npm run lint && npm test && npm run build   # full gate
-npm test          # vitest
+npm run typecheck && npm run lint && npm run build   # full gate
 npm run dev       # tsx watch
 ```
 

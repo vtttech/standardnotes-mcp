@@ -16,6 +16,8 @@ docker compose up -d
 
 By default the API is exposed on `http://localhost:3000`. For production you want it behind TLS — typically Caddy or nginx with Let's Encrypt sitting in front of the docker network.
 
+> **Security notice:** this MCP does not refuse `http://` server URLs. Over plain HTTP your note contents stay end-to-end encrypted, but the login exchange and session tokens travel unencrypted, so anyone on the network path could take over the session. Use `https://` for anything other than `localhost`, and consider pinning the certificate (step 3 below).
+
 See the [official self-hosting docs](https://standardnotes.com/help/47/can-i-self-host-standard-notes) for the full walkthrough, including the Files server (optional) and a web client.
 
 ## Point this MCP at it
