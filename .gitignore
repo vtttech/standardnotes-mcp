@@ -12,7 +12,3 @@ intakes/
 
 # Local agent rules (operator tooling, not for the repo)
 AGENTS.md
-
-# Tests are kept locally only, never committed
-*.test.ts
-src/sn/__fixtures__/
