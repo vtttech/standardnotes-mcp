@@ -102,6 +102,8 @@ export interface SearchHit extends NoteSummary {
   matches: Array<{ snippet: string; index: number }>;
   totalMatches: number;
   truncated: boolean;
+  /** Matched only through typo tolerance or title similarity. */
+  fuzzy: boolean;
 }
 
 export interface SearchResult {
@@ -123,6 +125,10 @@ export interface SearchOptions {
   updatedAfter?: number;
   updatedBefore?: number;
   includeTrashed: boolean;
+  /** Default: relevance for text mode, updated for regex mode. */
+  sort?: "relevance" | "updated";
+  /** Typo-tolerant text matching. Default true. */
+  fuzzy?: boolean;
 }
 
 export interface VaultStats {
@@ -148,4 +154,23 @@ export interface VaultStats {
   // provisioned to this client). Exposed rather than silently filtered so
   // a "119 total, only 116 in the list" discrepancy is diagnosable.
   decryptFailures: { notes: number; tags: number };
+}
+
+export interface LinkedNote {
+  uuid: string;
+  title: string;
+  protected: boolean;
+  /** How the link is expressed: a [[wikilink]] in text, a native SN link, or both. */
+  via: Array<"wikilink" | "native">;
+}
+
+export interface NoteLinks {
+  uuid: string;
+  title: string;
+  outgoing: LinkedNote[];
+  backlinks: LinkedNote[];
+  /** [[wikilink]] targets that match no note this client can see. */
+  unresolved: string[];
+  /** [[wikilink]] targets that match more than one visible note. */
+  ambiguous: Array<{ target: string; candidates: LinkedNote[] }>;
 }

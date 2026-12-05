@@ -1,4 +1,4 @@
-# Using mcp-standardnotes with a self-hosted Standard Notes server
+# Using standardnotes-mcp with a self-hosted Standard Notes server
 
 You can point this MCP server at any Standard Notes server you control — your own [`standardnotes/server`](https://github.com/standardnotes/server) instance, a homelab deployment, or a company-internal mirror.
 
@@ -24,7 +24,7 @@ See the [official self-hosting docs](https://standardnotes.com/help/47/can-i-sel
 
 Use the official Standard Notes app (web or desktop) and register against your server URL. Make sure you end up on protocol 004 — it's the default for new accounts since 2020.
 
-### 2. Configure mcp-standardnotes
+### 2. Configure standardnotes-mcp
 
 Pass `SN_SERVER_URL` when running the login and the server:
 
@@ -37,10 +37,10 @@ Then in your MCP client config:
 ```json
 {
   "mcpServers": {
-    "mcp-standardnotes": {
+    "standardnotes-mcp": {
       "type": "stdio",
       "command": "node",
-      "args": ["/absolute/path/to/mcp-standardnotes/dist/index.js"],
+      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
       "env": {
         "SN_EMAIL": "you@example.com",
         "SN_SERVER_URL": "https://sn.example.com"
@@ -72,14 +72,14 @@ And mirror it into your MCP client config's `env` block. Re-run the fingerprint 
 
 ## Account / users-per-server
 
-Each MCP instance is single-account. If you host multiple users on the same SN server, run one `mcp-standardnotes` per user (one MCP client config entry each, distinct `KEYCHAIN_SERVICE` values to avoid keychain collisions).
+Each MCP instance is single-account. If you host multiple users on the same SN server, run one `standardnotes-mcp` per user (one MCP client config entry each, distinct `KEYCHAIN_SERVICE` values to avoid keychain collisions).
 
 ```json
 {
   "mcpServers": {
     "alice-notes": {
       "command": "node",
-      "args": ["/path/to/mcp-standardnotes/dist/index.js"],
+      "args": ["/path/to/standardnotes-mcp/dist/index.js"],
       "env": {
         "SN_EMAIL": "alice@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
@@ -88,7 +88,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
     },
     "bob-notes": {
       "command": "node",
-      "args": ["/path/to/mcp-standardnotes/dist/index.js"],
+      "args": ["/path/to/standardnotes-mcp/dist/index.js"],
       "env": {
         "SN_EMAIL": "bob@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
@@ -98,6 +98,12 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
   }
 }
 ```
+
+## Paid features on a self-hosted server
+
+This MCP reads the account's plan from the roles your server reports (`meta.auth.roles`): `CORE_USER` alone means free, `PLUS_USER` or `PRO_USER` means paid. A fresh self-hosted account has no subscription, so it's treated as **free**: new notes are plain text, folders stay top-level, and [[wikilinks]] stand in for native note links (see the README's *Free vs paid* section).
+
+If you've given your account a subscription on your own server, following Standard Notes' self-hosting documentation, the server reports the paid role and paid features work here automatically. There's no setting in this MCP to override the plan, by design. Check what it detected with the `server_status` tool or the `sn://status` resource (`plan.standardNotes`).
 
 ## Operational notes
 

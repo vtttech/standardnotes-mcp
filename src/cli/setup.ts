@@ -79,7 +79,7 @@ async function wire(
   );
   process.stdout.write(
     JSON.stringify(
-      { mcpServers: { "mcp-standardnotes": buildEntry(paths, email, clientName) } },
+      { mcpServers: { "standardnotes-mcp": buildEntry(paths, email, clientName) } },
       null,
       2,
     ) + "\n\n",

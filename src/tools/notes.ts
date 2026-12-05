@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
-import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
+import { NOTE_TYPES, type Note, type NoteSummary, type NoteType } from "../sn/types.js";
+import { decideNoteType } from "../sn/entitlement.js";
 import { ToolError } from "../security/errors.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
 import { parseFrontmatter } from "../sn/frontmatter.js";
@@ -37,9 +38,17 @@ export const searchInput = z.object({
     .min(1)
     .max(500)
     .describe(
-      'mode "text": every space-separated token must match (title or body). mode "regex": a single regular expression.',
+      'mode "text": every space-separated word must match the title or body (small typos tolerated unless fuzzy=false); results ranked by relevance. mode "regex": a single regular expression.',
     ),
   mode: z.enum(["text", "regex"]).default("text"),
+  sort: z
+    .enum(["relevance", "updated"])
+    .optional()
+    .describe('Result order. Default: "relevance" in text mode (best matches first), "updated" in regex mode (newest first).'),
+  fuzzy: z
+    .boolean()
+    .default(true)
+    .describe("Text mode: also match near-miss spellings and similar titles. false = exact words only."),
   limit: z.number().int().min(1).max(100).default(20),
   cursor: z
     .string()
@@ -210,24 +219,32 @@ export const frontmatterInput = z
   });
 
 // `protected` (SN top-level content flag) = the user has marked the note as
-// requiring re-auth to view. We surface it as a masked summary in listings and
-// refuse to read/update/delete the content via MCP — pushing the body into an
-// LLM context would defeat the protection the user explicitly asked for.
+// requiring re-auth to view. Such notes are invisible to the AI: the client
+// already treats them as nonexistent, and these checks are a second line of
+// defence that answers exactly like a missing note — no title, no
+// "[Protected]" placeholder, no "this note is protected" error, nothing that
+// confirms the note exists.
 // `locked` (SN appData edit-lock) = read-only. Content stays visible, only
 // writes are refused.
-function maskProtected<T extends NoteSummary>(n: T): T {
-  return n.protected ? { ...n, title: "[Protected]", preview: "" } : n;
+export function notProtected<T extends { protected: boolean }>(n: T): boolean {
+  return !n.protected;
 }
 
-function refuseRead(note: Note | NoteSummary, op: string): never {
-  throw new Error(
-    `Note ${note.uuid} is protected — cannot ${op} via MCP. ` +
-      `Open it in the Standard Notes app to view its contents.`,
+export function noteNotFoundError(uuid: string): ToolError {
+  return new ToolError(
+    "note_not_found",
+    `Note ${uuid} not found`,
+    "Run notes_search or notes_list to find the note's uuid.",
   );
 }
 
-function refuseWrite(note: Note | NoteSummary, op: string): never {
-  const reason = note.protected ? "protected" : "edit-locked";
+function refuseRead(note: Note | NoteSummary): never {
+  throw noteNotFoundError(note.uuid);
+}
+
+export function refuseWrite(note: Note | NoteSummary, op: string): never {
+  if (note.protected) throw noteNotFoundError(note.uuid);
+  const reason = "edit-locked";
   throw new Error(
     `Note ${note.uuid} is ${reason} — cannot ${op} via MCP. ` +
       `Unlock it in the Standard Notes app first.`,
@@ -244,6 +261,28 @@ export interface NoteHandlerOptions {
   confirmBatchDelete?: (count: number, permanent: boolean) => Promise<boolean>;
 }
 
+
+/**
+ * Explains a paid-editor note type being saved as plain text on a free
+ * account (see decideNoteType). `super` never reaches here — the client
+ * refuses it before writing.
+ */
+function noteTypeNotice(
+  client: SnClient,
+  requested: NoteType | undefined,
+): string | undefined {
+  if (requested === undefined || requested === "super") return undefined;
+  return decideNoteType(requested, client.entitlement()).notice;
+}
+
+function withNotices<T extends object>(
+  result: T,
+  notices: Array<string | undefined>,
+): T & { notices?: string[] } {
+  const unique = [...new Set(notices.filter((n): n is string => !!n))];
+  return unique.length > 0 ? { ...result, notices: unique } : result;
+}
+
 export function registerNoteHandlers(
   client: SnClient,
   opts: NoteHandlerOptions = {},
@@ -252,7 +291,7 @@ export function registerNoteHandlers(
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
       const notes = await client.listNotes(args);
-      return notes.map(maskProtected);
+      return notes.filter(notProtected);
     },
     notes_search: async (raw: unknown) => {
       const args = searchInput.parse(raw);
@@ -260,6 +299,8 @@ export function registerNoteHandlers(
       const result = await client.searchNotes({
         query: args.query,
         mode: args.mode,
+        sort: args.sort,
+        fuzzy: args.fuzzy,
         limit: args.limit,
         cursor: args.cursor,
         contextLength: args.contextLength,
@@ -279,11 +320,8 @@ export function registerNoteHandlers(
       });
       return {
         ...result,
-        // Snippets carry note body text — blank them for protected notes
-        // just like title/preview.
-        hits: result.hits.map((h) =>
-          h.protected ? { ...maskProtected(h), matches: [] } : h,
-        ),
+        // Second line of defence: the client never returns protected notes.
+        hits: result.hits.filter(notProtected),
       };
     },
     notes_get: async (raw: unknown) => {
@@ -296,7 +334,7 @@ export function registerNoteHandlers(
           "Run notes_search or notes_list to find the note's uuid.",
         );
       }
-      if (note.protected) refuseRead(note, "read");
+      if (note.protected) refuseRead(note);
       if (format === "full") return note;
       if (format === "outline") {
         const headings = await client.getOutline(uuid);
@@ -324,13 +362,16 @@ export function registerNoteHandlers(
       const args = createInput.parse(raw);
       const uuid = await client.createNote(args);
       await client.sync();
-      return { uuid };
+      return withNotices({ uuid }, [noteTypeNotice(client, args.noteType)]);
     },
     notes_create_many: async (raw: unknown) => {
       const { notes } = createManyInput.parse(raw);
       const created = await client.createNotesBatch(notes);
       await client.sync();
-      return { created };
+      return withNotices(
+        { created },
+        notes.map((n) => noteTypeNotice(client, n.noteType)),
+      );
     },
     notes_update: async (raw: unknown) => {
       const args = updateInput.parse(raw);
@@ -340,7 +381,11 @@ export function registerNoteHandlers(
       }
       const delta = await client.updateNote(args);
       await client.sync();
-      return { ok: true, ...delta };
+      return withNotices({ ok: true, ...delta }, [
+        args.noteType !== undefined && args.noteType !== existing?.noteType
+          ? noteTypeNotice(client, args.noteType)
+          : undefined,
+      ]);
     },
     notes_append: async (raw: unknown) => {
       const args = appendInput.parse(raw);
@@ -366,7 +411,10 @@ export function registerNoteHandlers(
       const { updates } = updateManyInput.parse(raw);
       const result = await client.updateNotesBatch(updates);
       await client.sync();
-      return { ok: result.failed.length === 0, ...result };
+      return withNotices(
+        { ok: result.failed.length === 0, ...result },
+        updates.map((u) => noteTypeNotice(client, u.noteType)),
+      );
     },
     notes_delete_many: async (raw: unknown) => {
       const { uuids, permanent } = deleteManyInput.parse(raw);
@@ -410,7 +458,7 @@ export function registerNoteHandlers(
           "Run notes_search or notes_list to find the note's uuid.",
         );
       }
-      if (note.protected) refuseRead(note, "read frontmatter of");
+      if (note.protected) refuseRead(note);
       if (operation === "get") {
         const { data } = parseFrontmatter(note.text);
         if (key !== undefined) {

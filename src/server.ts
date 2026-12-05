@@ -5,6 +5,7 @@ import { logger } from "./security/logger.js";
 import { isToolError } from "./security/errors.js";
 import { loadConfig } from "./config.js";
 import { createClientFromSession } from "./sn/client.js";
+import { degradedFeatures } from "./sn/entitlement.js";
 import {
   appendInput,
   createInput,
@@ -41,6 +42,8 @@ import {
 import {
   dailyAppendInput,
   dailyListInput,
+  periodicAppendInput,
+  periodicListInput,
   registerDailyHandlers,
 } from "./tools/daily.js";
 import {
@@ -55,6 +58,12 @@ import {
   revisionGetInput,
   revisionRestoreInput,
 } from "./tools/history.js";
+import { linkInput, linksInput, registerLinkHandlers } from "./tools/links.js";
+import {
+  createFromTemplateInput,
+  registerTemplateHandlers,
+  templatesListInput,
+} from "./tools/templates.js";
 
 function requiredEnv(name: string): string {
   const v = process.env[name];
@@ -82,6 +91,7 @@ export async function startServer(): Promise<void> {
 
   const scoped =
     config.scope.readTags !== null || config.scope.denyTags.length > 0;
+  const plan = client.entitlement().plan;
   const instructions = [
     "Standard Notes MCP: end-to-end encrypted vault. All content is decrypted locally; the server only ever sees ciphertext.",
     "Prefer notes_search to find notes before reading or editing; prefer notes_append / notes_replace_in over notes_update for targeted edits.",
@@ -97,13 +107,16 @@ export async function startServer(): Promise<void> {
     config.governance
       ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified, "ai: no-access" notes are hidden entirely, and per-client keys like "ai-claude: no-access" apply to matching clients only.'
       : null,
+    plan === "paid"
+      ? null
+      : "This account is on the free Standard Notes plan (or its plan could not be confirmed). Paid Standard Notes features are not created on its behalf: new notes are plain text, folders stay top-level, and [[wikilinks]] stand in for native note links. A tool refusing with reason paid_feature means exactly that; tell the user it is a paid Standard Notes feature and offer the suggested alternative.",
   ]
     .filter((s): s is string => s !== null)
     .join(" ");
 
   const server = new McpServer(
     {
-      name: "mcp-standardnotes",
+      name: "StandardNotes-MCP",
       version: "0.1.0",
     },
     { instructions },
@@ -142,9 +155,11 @@ export async function startServer(): Promise<void> {
   const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
   const t = registerTagHandlers(client);
   const sv = registerSmartViewHandlers(client);
-  const d = registerDailyHandlers(client);
+  const d = registerDailyHandlers(client, config.periodicTag);
   const tk = registerTaskHandlers(client);
   const hist = registerHistoryHandlers(client);
+  const lk = registerLinkHandlers(client);
+  const tpl = registerTemplateHandlers(client, config.templatesTag);
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -159,8 +174,11 @@ export async function startServer(): Promise<void> {
     "notes_delete_many",
     "notes_frontmatter",
     "daily_append",
+    "periodic_append",
     "notes_task_toggle",
     "notes_revision_restore",
+    "notes_link",
+    "notes_create_from_template",
     "tags_create",
     "tags_update",
     "tags_delete",
@@ -226,7 +244,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_search",
-    "Use this whenever the user wants to FIND notes by content or keywords (\"find my notes about X\"). mode=text (default): every space-separated word must match title or body; mode=regex: a single pattern, e.g. \"\\\\d{3}-\\\\d{4}\". Filters: tag, noteType, updatedAfter/updatedBefore (\"YYYY-MM-DD\" is interpreted in the user's timezone), includeTrashed. Returns snippet windows around each match, totalCount, and nextCursor — pass nextCursor back as `cursor` to page. Do NOT use to browse a folder — use notes_list with `tag`.",
+    "Use this whenever the user wants to FIND notes by content or keywords (\"find my notes about X\"). mode=text (default): every space-separated word must match title or body, small typos and similar titles are tolerated (fuzzy=false for exact words), best matches first (sort=updated for newest first); hits marked fuzzy matched only approximately; mode=regex: a single pattern, e.g. \"\\\\d{3}-\\\\d{4}\". Filters: tag, noteType, updatedAfter/updatedBefore (\"YYYY-MM-DD\" is interpreted in the user's timezone), includeTrashed. Returns snippet windows around each match, totalCount, and nextCursor — pass nextCursor back as `cursor` to page. Do NOT use to browse a folder — use notes_list with `tag`.",
     searchInput.shape,
     wrap(h.notes_search),
   );
@@ -238,7 +256,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_create",
-    "Use this to create ONE new note (\"make a note about X\"). `title` and `text` required; `noteType` defaults to markdown; `tags` takes tag UUIDs from tags_list. Do NOT use for bulk import — use notes_create_many.",
+    "Use this to create ONE new note (\"make a note about X\"). `title` and `text` required; `noteType` defaults to markdown on paid Standard Notes plans and plain-text on free ones (free accounts: other editor types are saved as plain text, super is refused); `tags` takes tag UUIDs from tags_list. Do NOT use for bulk import — use notes_create_many.",
     createInput.shape,
     wrap(h.notes_create),
   );
@@ -298,13 +316,13 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "tags_create",
-    "Use this to create a folder/tag (\"make a folder for X\"). Pass `parent` (tag UUID) to nest it under another folder. Creating a tag does not file any notes — use tags_attach for that.",
+    "Use this to create a folder/tag (\"make a folder for X\"). Pass `parent` (tag UUID) to nest it under another folder — nesting is a paid Standard Notes feature, refused on free accounts. Creating a tag does not file any notes — use tags_attach for that.",
     tagsCreateInput.shape,
     wrap(t.tags_create),
   );
   registerTool(
     "tags_update",
-    "Use this to rename a tag or move it in the folder hierarchy. `parent`: tag UUID to re-parent under, null to move to the top level, omit to leave unchanged.",
+    "Use this to rename a tag or move it in the folder hierarchy. `parent`: tag UUID to re-parent under (paid Standard Notes feature), null to move to the top level, omit to leave unchanged.",
     tagsUpdateInput.shape,
     wrap(t.tags_update),
   );
@@ -340,7 +358,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "smartviews_list",
-    "Use this when the user asks about their Smart Views / saved searches (\"what views do I have\"). Returns uuid/title plus a readable summary of each view's filter.",
+    "Use this when the user asks about their Smart Views / saved searches (\"what views do I have\"). Returns uuid/title plus a readable summary of each view's filter. Smart Views are a paid Standard Notes feature; free accounts only have views from a past subscription — use notes_query for ad-hoc filters.",
     smartviewsListInput.shape,
     wrap(sv.smartviews_list),
   );
@@ -352,25 +370,37 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_query",
-    "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, protected, noteType, tagsCount. Do NOT use for keyword search — use notes_search.",
+    "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, noteType, tagsCount, plus frontmatter.<key> for YAML frontmatter properties (e.g. notes where frontmatter.status = \"active\", or frontmatter.tags includes \"client\"). Do NOT use for keyword search — use notes_search.",
     notesQueryInput.shape,
     wrap(sv.notes_query),
   );
   registerTool(
     "daily_list",
-    "Use this for \"what did I write/journal on <date>\". Returns the notes created on that date (defaults to today in the user's timezone), matching how the SN Daily view groups notes by creation date.",
+    "Use this for \"what did I write/journal on <date>\". Returns the notes created on that date (defaults to today in the user's timezone), grouped by creation date.",
     dailyListInput.shape,
     wrap(d.daily_list),
   );
   registerTool(
     "daily_append",
-    "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed — the note appears in the SN app's Daily view automatically. `date` targets a past day, but only if a journal note already exists for it.",
+    "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed. Works on every plan as a normal note (the SN app's Daily Notebook view itself is a paid Standard Notes feature). `date` targets a past day, but only if a journal note already exists for it.",
     dailyAppendInput.shape,
     wrap(d.daily_append),
   );
   registerTool(
+    "periodic_list",
+    "Use this for \"what did I write this week / this month\". Lists the notes created during the day, ISO week (Mon-Sun) or calendar month containing `date` (default today).",
+    periodicListInput.shape,
+    wrap(d.periodic_list),
+  );
+  registerTool(
+    "periodic_append",
+    "Use this for weekly or monthly notes (\"add this to my weekly note\", \"monthly goals\"). Appends to the period's note — \"Week 2026-W49\" or \"Month 2026-12\" (period=day gives the daily \"Journal YYYY-MM-DD\") — creating it for the current period if needed. A past period works only if its note already exists.",
+    periodicAppendInput.shape,
+    wrap(d.periodic_append),
+  );
+  registerTool(
     "notes_history",
-    "Use this when the user asks about a note's history or past versions (\"what did this note say last week\", \"undo my last edit\"). Lists the server-kept revisions of one note, newest first. Requires a subscription tier with note history.",
+    "Use this when the user asks about a note's history or past versions (\"what did this note say last week\", \"undo my last edit\"). Lists the server-kept revisions of one note that the account's Standard Notes plan may view, newest first (free plans see recent revisions only).",
     historyInput.shape,
     wrap(hist.notes_history),
   );
@@ -397,6 +427,67 @@ export async function startServer(): Promise<void> {
     "Use this to check off or uncheck a task found by notes_tasks. `uuid` and `line` come from the notes_tasks result. If it fails with task_not_found, re-run notes_tasks — the note changed since the listing.",
     taskToggleInput.shape,
     wrap(tk.notes_task_toggle),
+  );
+
+  registerTool(
+    "notes_links",
+    "Use this to see how a note connects to others (\"what links to this note\", \"related notes\", \"what does this note reference\"). Returns outgoing links, backlinks (notes linking here), unresolved [[wikilinks]] (no matching note) and ambiguous ones (several notes share the title). Covers [[Title]] wikilinks in plain-text/markdown notes (every plan) and native Standard Notes links made in the app.",
+    linksInput.shape,
+    wrap(lk.notes_links),
+  );
+  registerTool(
+    "notes_link",
+    "Use this to link one note to another (\"link this to my Project X note\"). Adds a [[Target Title]] wikilink to the source note (at the end, or under `section`), and on paid Standard Notes plans also a native note link that shows in the app's linked items. Both uuids required; skips links that already exist.",
+    linkInput.shape,
+    wrap(lk.notes_link),
+  );
+
+  registerTool(
+    "templates_list",
+    `Use this when the user mentions templates ("what templates do I have", "use my meeting template"). Lists the notes in the "${config.templatesTag}" folder, which act as templates.`,
+    templatesListInput.shape,
+    wrap(tpl.templates_list),
+  );
+  registerTool(
+    "notes_create_from_template",
+    `Use this to create a note from a template ("start today's standup from my template"). Fills {{date}}, {{time}}, {{datetime}}, {{title}}, {{week}}, {{month}}, {{year}} and any {{name}} given in \`vars\`; the note is filed in the template's folders (except "${config.templatesTag}") plus \`tags\`. Placeholders without a value are left as-is and listed in \`unfilled\`.`,
+    createFromTemplateInput.shape,
+    wrap(tpl.notes_create_from_template),
+  );
+
+  /** Shared by the server_status tool and the sn://status resource. */
+  const statusPayload = async () => {
+    const stats = await client.stats();
+    const policy = {
+      clientIdentity:
+        config.clientName ??
+        server.server.getClientVersion()?.name ??
+        null,
+      readOnly: config.readOnly,
+      tagScope:
+        config.scope.readTags !== null || config.scope.denyTags.length > 0
+          ? config.scope
+          : null,
+      deleteElicitation: config.deleteElicitation,
+    };
+    const ent = client.entitlement();
+    return {
+      ...stats,
+      policy,
+      plan: {
+        standardNotes: ent.plan,
+        degradedFeatures: degradedFeatures(ent),
+      },
+    };
+  };
+
+  // Many clients (Lumo, for one) expose tools but not resources, so the
+  // sn://status data is also available as a tool.
+  registerTool(
+    "server_status",
+    "Use this when the user asks which Standard Notes plan they are on (free or paid), which features are limited on their plan, whether the server is read-only or scoped to some folders, or about sync health. No arguments. Same data as the sn://status resource.",
+    {},
+    wrap(async () => statusPayload()),
   );
 
   // vault_export writes DECRYPTED notes to disk — only registered when the
@@ -430,30 +521,15 @@ export async function startServer(): Promise<void> {
     "status",
     "sn://status",
     { description: "Sync state, cache age, decrypt failures, and the active server policy" },
-    async (uri) => {
-      const stats = await client.stats();
-      const policy = {
-        clientIdentity:
-          config.clientName ??
-          server.server.getClientVersion()?.name ??
-          null,
-        readOnly: config.readOnly,
-        tagScope:
-          config.scope.readTags !== null || config.scope.denyTags.length > 0
-            ? config.scope
-            : null,
-        deleteElicitation: config.deleteElicitation,
-      };
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify({ ...stats, policy }, null, 2),
-          },
-        ],
-      };
-    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "application/json",
+          text: JSON.stringify(await statusPayload(), null, 2),
+        },
+      ],
+    }),
   );
 
   server.resource(

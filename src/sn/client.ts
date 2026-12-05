@@ -27,7 +27,9 @@ import {
   wouldCreateCycle,
 } from "./tagHierarchy.js";
 import type {
+  LinkedNote,
   Note,
+  NoteLinks,
   NoteSummary,
   NoteType,
   ReplaceInResult,
@@ -65,6 +67,16 @@ import {
   setFrontmatterKey,
 } from "./frontmatter.js";
 import { fromHex, toHex } from "./crypto.js";
+import { snTimestampToMs } from "./dates.js";
+import { hasWikilinkTo, nativeLinkUuids, parseWikilinks, titleKey } from "./links.js";
+import {
+  decideNoteType,
+  entitlementFromRoles,
+  canViewRevision,
+  isPaid,
+  paidFeatureError,
+  type Entitlement,
+} from "./entitlement.js";
 
 export interface SnClient {
   listNotes(opts: {
@@ -217,6 +229,21 @@ export interface SnClient {
     opts: { limit: number; offset: number },
   ): Promise<SmartViewResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
+  /** The account's SN plan, from the roles SN reports. Never overridable. */
+  entitlement(): Entitlement;
+  /** uuids of the visible tags a visible note is filed under. */
+  getNoteTagUuids(uuid: string): Promise<string[]>;
+  /** Outgoing links, backlinks and unresolved [[wikilinks]] of one note. */
+  getLinks(uuid: string): Promise<NoteLinks>;
+  /**
+   * Link `uuid` → `target`: a [[wikilink]] in the text (plain-text and
+   * markdown notes, every plan) plus a native SN link on paid plans.
+   */
+  linkNotes(input: {
+    uuid: string;
+    target: string;
+    section?: string;
+  }): Promise<SizeDelta & { wikilinkAdded: boolean; nativeLinkAdded: boolean }>;
 }
 
 export interface SnClientConfig {
@@ -258,6 +285,10 @@ interface ClientState {
   scope: TagScopeConfig;
   governance: boolean;
   clientName: () => string | null;
+  // Account role names from the latest authenticated response's
+  // meta.auth.roles (CORE_USER = free; PLUS_USER / PRO_USER = paid).
+  // null until the first response that carries them.
+  roles: string[] | null;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -345,6 +376,7 @@ export async function createClientFromLogin(
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
     clientName: config.clientName ?? (() => null),
+    roles: null,
   };
 
   await saveSession(config.email, {
@@ -407,6 +439,7 @@ export async function createClientFromSession(
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
     clientName: config.clientName ?? (() => null),
+    roles: null,
   };
   await fullSync(state);
   return buildClient(state);
@@ -451,10 +484,17 @@ async function callSync(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
+  const record = (res: http.SyncResponse): http.SyncResponse => {
+    const roles = res.meta?.auth?.roles;
+    if (roles) state.roles = roles.map((r) => r.name);
+    return res;
+  };
   try {
-    return await http.sync(
-      { serverUrl: state.serverUrl, authToken: state.authToken },
-      params,
+    return record(
+      await http.sync(
+        { serverUrl: state.serverUrl, authToken: state.authToken },
+        params,
+      ),
     );
   } catch (err) {
     if (
@@ -465,9 +505,11 @@ async function callSync(
       throw err;
     }
     await refreshTokens(state);
-    return await http.sync(
-      { serverUrl: state.serverUrl, authToken: state.authToken },
-      params,
+    return record(
+      await http.sync(
+        { serverUrl: state.serverUrl, authToken: state.authToken },
+        params,
+      ),
     );
   }
 }
@@ -496,6 +538,21 @@ async function authedCall<T>(
   }
 }
 
+/** Folds items the server sent back into the raw cache; deletions drop out of every cache. */
+function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
+  for (const item of items) {
+    if (item.deleted) {
+      state.encryptedItemsRaw.delete(item.uuid);
+      state.notesCache.delete(item.uuid);
+      state.tagsCache.delete(item.uuid);
+      state.smartViewsCache.delete(item.uuid);
+      state.itemsKeys.delete(item.uuid);
+      continue;
+    }
+    state.encryptedItemsRaw.set(item.uuid, item);
+  }
+}
+
 async function fullSync(state: ClientState): Promise<void> {
   // Reset the failure counters at the top so a fix upstream (e.g. an
   // items_key that arrives on a later page) doesn't leave stale entries.
@@ -506,17 +563,7 @@ async function fullSync(state: ClientState): Promise<void> {
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const res = await callSync(state, { syncToken, cursorToken, limit: 150 });
-    for (const item of res.retrieved_items) {
-      if (item.deleted) {
-        state.encryptedItemsRaw.delete(item.uuid);
-        state.notesCache.delete(item.uuid);
-        state.tagsCache.delete(item.uuid);
-        state.smartViewsCache.delete(item.uuid);
-        state.itemsKeys.delete(item.uuid);
-        continue;
-      }
-      state.encryptedItemsRaw.set(item.uuid, item);
-    }
+    applyRetrieved(state, res.retrieved_items);
     syncToken = res.sync_token;
     cursorToken = res.cursor_token;
     if (!cursorToken) break;
@@ -699,10 +746,23 @@ function buildClient(state: ClientState): SnClient {
       items,
       limit: 150,
     });
+    // A push response also carries changes made elsewhere since our last
+    // sync token (edits and deletions in the SN app). Dropping them while
+    // advancing the token loses them for good, so fold them in and mark
+    // the decrypted caches stale; the next read re-decrypts.
+    const retrieved = res.retrieved_items ?? [];
+    applyRetrieved(state, retrieved);
     for (const saved of res.saved_items) {
       state.encryptedItemsRaw.set(saved.uuid, saved);
     }
-    state.syncToken = res.sync_token ?? state.syncToken;
+    if (retrieved.length > 0) state.lastSyncAt = 0;
+    // More pages pending: keep the old token so the next fullSync
+    // re-fetches them instead of skipping past.
+    if (res.cursor_token) {
+      state.lastSyncAt = 0;
+    } else {
+      state.syncToken = res.sync_token ?? state.syncToken;
+    }
     return res;
   };
 
@@ -716,6 +776,8 @@ function buildClient(state: ClientState): SnClient {
       archived: boolean;
       pinned: boolean;
       noteType: NoteType;
+      references?: TagReference[];
+      extra?: Record<string, unknown>;
     },
     attempt: number,
   ): Promise<http.RawItem> => {
@@ -931,6 +993,8 @@ function buildClient(state: ClientState): SnClient {
       archived: existing.archived,
       pinned: existing.pinned,
       noteType: existing.noteType,
+      references: existing.references,
+      extra: existing.extra,
     };
     const saved = await submitNoteUpdate(uuid, merged, 0);
     state.notesCache.set(uuid, {
@@ -1011,6 +1075,46 @@ function buildClient(state: ClientState): SnClient {
   // tag membership changes with every sync. Out-of-scope notes are treated
   // as nonexistent — "not found" rather than "forbidden" so the scope's
   // contents can't be probed.
+  // ----- SN plan gating (see ./entitlement.ts) -----
+  const ent = (): Entitlement => entitlementFromRoles(state.roles);
+  // New notes default to markdown on paid accounts (the historical default)
+  // and plain-text on free ones; an explicit type goes through
+  // decideNoteType (paid editors → plain-text, super → refused).
+  const noteTypeForCreate = (requested: NoteType | undefined): NoteType =>
+    requested === undefined
+      ? isPaid(ent())
+        ? "markdown"
+        : "plain-text"
+      : decideNoteType(requested, ent()).noteType;
+  // Updates keep a note's existing type; only an explicit change is gated.
+  const noteTypeForUpdate = (
+    requested: NoteType | undefined,
+    existing: NoteType,
+  ): NoteType =>
+    requested === undefined || requested === existing
+      ? existing
+      : decideNoteType(requested, ent()).noteType;
+  // Free accounts can view Super notes in the SN app but not edit them;
+  // mirror that rather than editing their content on the account's behalf.
+  const assertCanEditContent = (n: DecryptedNote, textChanging: boolean): void => {
+    if (textChanging && n.noteType === "super" && !isPaid(ent())) {
+      throw paidFeatureError(
+        "Editing Super notes",
+        ent(),
+        "Super notes stay readable; create a plain-text note for new content.",
+      );
+    }
+  };
+  const assertCanNestTags = (): void => {
+    if (!isPaid(ent())) {
+      throw paidFeatureError(
+        "Nested folders",
+        ent(),
+        "Create the folder at the top level instead (omit `parent`).",
+      );
+    }
+  };
+
   const currentScope = (): ResolvedScope | null =>
     resolveScope(state.tagsCache, state.scope);
 
@@ -1026,10 +1130,22 @@ function buildClient(state: ClientState): SnClient {
   const aiPolicy = (n: DecryptedNote): AiPolicy =>
     state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
 
+  // A note the user protected in the SN app (re-auth required to open it)
+  // is invisible to the AI, exactly like `ai: no-access`: no title, body,
+  // dates, tags, counts, search ranking or "it's protected" error — it is
+  // indistinguishable from a note that doesn't exist. Applies even with
+  // governance off, since protection is the user's own SN setting.
   const aiReadable = (n: DecryptedNote): boolean =>
-    aiPolicy(n) !== "no-access";
+    !n.protected && aiPolicy(n) !== "no-access";
+
+  /** A note uuid that exists, is in scope and may be seen by the AI. */
+  const noteVisible = (sc: ReturnType<typeof currentScope>, uuid: string): boolean => {
+    const n = state.notesCache.get(uuid);
+    return n !== undefined && scopeAllows(sc, uuid) && aiReadable(n);
+  };
 
   const assertAiWritable = (n: DecryptedNote): void => {
+    if (n.protected) throw noteNotFound(n.uuid);
     const p = aiPolicy(n);
     if (p === "no-access") throw noteNotFound(n.uuid);
     if (p === "read-only") {
@@ -1138,6 +1254,15 @@ function buildClient(state: ClientState): SnClient {
 
   // Fetch + decrypt one revision. AAD of the stored payload is the NOTE's
   // uuid, not the revision's — decrypt with item_uuid as the item identity.
+  const revisionsRefused = (err: unknown): unknown =>
+    err instanceof http.SnApiError && err.status === 403
+      ? paidFeatureError(
+          "Note history",
+          ent(),
+          "Use the Standard Notes app's built-in note history.",
+        )
+      : err;
+
   const fetchRevision = async (
     noteUuid: string,
     revisionUuid: string,
@@ -1149,6 +1274,28 @@ function buildClient(state: ClientState): SnClient {
     noteType: NoteType;
     revisionCreatedAt: string;
   }> => {
+    // Respect the plan's history window before fetching any content: the
+    // revision's required_role comes from the listing (see canViewRevision).
+    const listing = await authedCall(state, (cfg) =>
+      http.listRevisions(cfg, noteUuid),
+    ).catch((err: unknown) => {
+      throw revisionsRefused(err);
+    });
+    const meta = listing.find((r) => r.uuid === revisionUuid);
+    if (!meta) {
+      throw new ToolError(
+        "revision_not_found",
+        `Revision ${revisionUuid} not found for this note.`,
+        "List the available revisions with notes_history.",
+      );
+    }
+    if (!canViewRevision(meta.required_role, ent())) {
+      throw paidFeatureError(
+        "Older note history",
+        ent(),
+        "Pick a more recent revision from notes_history.",
+      );
+    }
     const rev = await authedCall(state, (cfg) =>
       http.getRevision(cfg, noteUuid, revisionUuid),
     );
@@ -1209,9 +1356,17 @@ function buildClient(state: ClientState): SnClient {
     async stats() {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
-      const notes = [...state.notesCache.values()].filter((n) =>
-        scopeAllows(sc, n.uuid),
-      );
+      // Same visibility as every other read: scope AND governance. Without
+      // aiReadable an `ai: no-access` note could surface by title as the
+      // largest/oldest/newest note and inflate the counts.
+      const notes = [...state.notesCache.values()]
+        .filter((n) => scopeAllows(sc, n.uuid))
+        .filter((n) => aiReadable(n));
+      const visibleTagCount = [...state.tagsCache.values()]
+        .filter((t) => sc === null || !sc.hiddenTags.has(t.uuid))
+        .filter(
+          (t) => sc === null || sc.allowTags === null || sc.allowTags.has(t.uuid),
+        ).length;
       const active = notes.filter((n) => !n.trashed);
       const byNoteType: Record<string, number> = {};
       let totalTextBytes = 0;
@@ -1242,7 +1397,7 @@ function buildClient(state: ClientState): SnClient {
           active: active.length,
           trashed: notes.length - active.length,
         },
-        tags: state.tagsCache.size,
+        tags: visibleTagCount,
         byNoteType,
         totalTextBytes,
         averageTextBytes:
@@ -1252,10 +1407,15 @@ function buildClient(state: ClientState): SnClient {
         newest,
         syncedAt: new Date(state.lastSyncAt).toISOString(),
         cacheAgeMs: Date.now() - state.lastSyncAt,
-        decryptFailures: {
-          notes: state.decryptFailedNotes.size,
-          tags: state.decryptFailedTags.size,
-        },
+        // Vault-wide diagnostics; withheld from scoped clients, for whom
+        // they'd describe items outside their scope.
+        decryptFailures:
+          sc === null
+            ? {
+                notes: state.decryptFailedNotes.size,
+                tags: state.decryptFailedTags.size,
+              }
+            : { notes: 0, tags: 0 },
       };
     },
 
@@ -1278,6 +1438,8 @@ function buildClient(state: ClientState): SnClient {
           noteType: opts.noteType,
           updatedAfter: opts.updatedAfter,
           updatedBefore: opts.updatedBefore,
+          sort: opts.sort,
+          fuzzy: opts.fuzzy,
           isAllowed: (uuid) => {
             if (!scopeAllows(sc, uuid)) return false;
             if (tagFilter !== null && !tagFilter.has(uuid)) return false;
@@ -1294,6 +1456,7 @@ function buildClient(state: ClientState): SnClient {
           matches: h.matches,
           totalMatches: h.totalMatches,
           truncated: h.truncated,
+          fuzzy: h.fuzzy,
         })),
         totalCount,
         nextCursor: nextOffset < hits.length ? encodeCursor(nextOffset) : null,
@@ -1311,7 +1474,7 @@ function buildClient(state: ClientState): SnClient {
     async createNote({ title, text, noteType, tags }) {
       assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
-      const resolvedType: NoteType = noteType ?? "markdown";
+      const resolvedType: NoteType = noteTypeForCreate(noteType);
       const resolvedText =
         resolvedType === "super" ? normalizeSuperText(text) : text;
       const encrypted = await encryptNote(
@@ -1363,6 +1526,8 @@ function buildClient(state: ClientState): SnClient {
         updatedAt: saved.updated_at ?? nowIso,
         created_at_timestamp: saved.created_at_timestamp ?? 0,
         updated_at_timestamp: saved.updated_at_timestamp ?? 0,
+        references: [],
+        extra: {},
       });
       if (tags && tags.length > 0) {
         for (const tagUuid of tags) {
@@ -1377,6 +1542,7 @@ function buildClient(state: ClientState): SnClient {
       const scCreate = currentScope();
       for (const input of inputs) {
         assertTagsWithinScope(scCreate, input.tags);
+        noteTypeForCreate(input.noteType); // refuse paid-only types up front
       }
       const nowIso = new Date().toISOString();
       type Prepared = {
@@ -1387,7 +1553,7 @@ function buildClient(state: ClientState): SnClient {
         tags: string[];
       };
       const prepared: Prepared[] = inputs.map((input) => {
-        const resolvedType: NoteType = input.noteType ?? "markdown";
+        const resolvedType: NoteType = noteTypeForCreate(input.noteType);
         const resolvedText =
           resolvedType === "super"
             ? normalizeSuperText(input.text)
@@ -1452,6 +1618,8 @@ function buildClient(state: ClientState): SnClient {
           updatedAt: saved.updated_at ?? nowIso,
           created_at_timestamp: saved.created_at_timestamp ?? 0,
           updated_at_timestamp: saved.updated_at_timestamp ?? 0,
+          references: [],
+          extra: {},
         });
       }
       if (failed.length > 0) {
@@ -1491,19 +1659,14 @@ function buildClient(state: ClientState): SnClient {
       const prepared: Prepared[] = [];
       for (const input of inputs) {
         const existing = state.notesCache.get(input.uuid);
-        if (!existing || !scopeAllows(sc, input.uuid)) {
+        // Visibility first: a protected or no-access note reports "not
+        // found", never anything that confirms it exists.
+        if (!existing || !scopeAllows(sc, input.uuid) || !aiReadable(existing)) {
           failed.push({ uuid: input.uuid, error: "not found" });
           continue;
         }
-        if (existing.protected || existing.locked) {
-          failed.push({
-            uuid: input.uuid,
-            error: existing.protected ? "protected" : "edit-locked",
-          });
-          continue;
-        }
-        if (!aiReadable(existing)) {
-          failed.push({ uuid: input.uuid, error: "not found" });
+        if (existing.locked) {
+          failed.push({ uuid: input.uuid, error: "edit-locked" });
           continue;
         }
         if (aiPolicy(existing) === "read-only") {
@@ -1526,7 +1689,17 @@ function buildClient(state: ClientState): SnClient {
             continue;
           }
         }
-        const nextType: NoteType = input.noteType ?? existing.noteType;
+        let nextType: NoteType;
+        try {
+          assertCanEditContent(existing, input.text !== undefined);
+          nextType = noteTypeForUpdate(input.noteType, existing.noteType);
+        } catch (err) {
+          failed.push({
+            uuid: input.uuid,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          continue;
+        }
         const nextTextRaw = input.text ?? existing.text;
         const nextText =
           nextType === "super" && input.text !== undefined
@@ -1540,6 +1713,8 @@ function buildClient(state: ClientState): SnClient {
           archived: input.archived ?? existing.archived,
           pinned: input.pinned ?? existing.pinned,
           noteType: nextType,
+          references: existing.references,
+          extra: existing.extra,
         };
         const encrypted = await encryptNote(merged, {
           uuid: defaultItemsKey().uuid,
@@ -1610,19 +1785,12 @@ function buildClient(state: ClientState): SnClient {
       for (const uuid of uuids) {
         const raw = state.encryptedItemsRaw.get(uuid);
         const existing = state.notesCache.get(uuid);
-        if (!raw || !existing || !scopeAllows(sc, uuid)) {
+        if (!raw || !existing || !scopeAllows(sc, uuid) || !aiReadable(existing)) {
           failed.push({ uuid, error: "not found" });
           continue;
         }
-        if (existing.protected || existing.locked) {
-          failed.push({
-            uuid,
-            error: existing.protected ? "protected" : "edit-locked",
-          });
-          continue;
-        }
-        if (!aiReadable(existing)) {
-          failed.push({ uuid, error: "not found" });
+        if (existing.locked) {
+          failed.push({ uuid, error: "edit-locked" });
           continue;
         }
         if (aiPolicy(existing) === "read-only") {
@@ -1648,6 +1816,8 @@ function buildClient(state: ClientState): SnClient {
               archived: existing.archived,
               pinned: existing.pinned,
               noteType: existing.noteType,
+              references: existing.references,
+              extra: existing.extra,
             },
             {
               uuid: defaultItemsKey().uuid,
@@ -1713,6 +1883,7 @@ function buildClient(state: ClientState): SnClient {
       const raw = state.encryptedItemsRaw.get(uuid);
       if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
       assertAiWritable(existing);
+      assertCanEditContent(existing, text !== undefined);
       const contentChanged =
         title !== undefined ||
         text !== undefined ||
@@ -1723,7 +1894,7 @@ function buildClient(state: ClientState): SnClient {
         trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
       if (contentChanged || trashChanged) {
-        const nextType: NoteType = noteType ?? existing.noteType;
+        const nextType: NoteType = noteTypeForUpdate(noteType, existing.noteType);
         const nextTextRaw = text ?? existing.text;
         nextText =
           nextType === "super" && text !== undefined
@@ -1737,6 +1908,8 @@ function buildClient(state: ClientState): SnClient {
           archived: archived ?? existing.archived,
           pinned: pinned ?? existing.pinned,
           noteType: nextType,
+          references: existing.references,
+          extra: existing.extra,
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
         state.notesCache.set(uuid, {
@@ -1844,6 +2017,8 @@ function buildClient(state: ClientState): SnClient {
             archived: merged.archived,
             pinned: merged.pinned,
             noteType: merged.noteType,
+            references: existing.references,
+            extra: existing.extra,
           },
           {
             uuid: defaultItemsKey().uuid,
@@ -1879,11 +2054,11 @@ function buildClient(state: ClientState): SnClient {
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((t) => {
           const summary = toTagSummary(t);
-          if (sc !== null) {
-            summary.noteCount = t.references.filter(
-              (r) => r.content_type === "Note" && scopeAllows(sc, r.uuid),
-            ).length;
-          }
+          // Count only notes the AI may see (no protected / no-access /
+          // out-of-scope notes, which a raw count would reveal).
+          summary.noteCount = t.references.filter(
+            (r) => r.content_type === "Note" && noteVisible(sc, r.uuid),
+          ).length;
           return summary;
         });
     },
@@ -1898,9 +2073,7 @@ function buildClient(state: ClientState): SnClient {
       const t = state.tagsCache.get(uuid);
       if (!t) return null;
       const full = toFullTag(t);
-      if (sc !== null) {
-        full.noteUuids = full.noteUuids.filter((id) => scopeAllows(sc, id));
-      }
+      full.noteUuids = full.noteUuids.filter((id) => noteVisible(sc, id));
       return full;
     },
 
@@ -1917,6 +2090,7 @@ function buildClient(state: ClientState): SnClient {
         );
       }
       if (parent !== undefined) {
+        assertCanNestTags();
         assertTagVisible(scCreateTag, parent);
         if (!state.tagsCache.has(parent)) {
           throw new Error(`Parent tag ${parent} not found`);
@@ -1955,6 +2129,7 @@ function buildClient(state: ClientState): SnClient {
         );
       }
       if (parent !== undefined && parent !== null) {
+        assertCanNestTags();
         assertTagVisible(scUpdateTag, parent);
       }
       const existing = state.tagsCache.get(uuid);
@@ -2121,7 +2296,7 @@ function buildClient(state: ClientState): SnClient {
       const sc = currentScope();
       const createdTs = (n: DecryptedNote): number =>
         n.created_at_timestamp > 0
-          ? n.created_at_timestamp
+          ? snTimestampToMs(n.created_at_timestamp)
           : (Date.parse(n.createdAt) || 0);
       return [...state.notesCache.values()]
         .filter((n) => !n.trashed)
@@ -2184,21 +2359,16 @@ function buildClient(state: ClientState): SnClient {
         const revisions = await authedCall(state, (cfg) =>
           http.listRevisions(cfg, noteUuid),
         );
-        return revisions.map((r) => ({
+        return revisions
+          .filter((r) => canViewRevision(r.required_role, ent()))
+          .map((r) => ({
           uuid: r.uuid,
           createdAt: r.created_at,
           updatedAt: r.updated_at,
           requiredRole: r.required_role,
         }));
       } catch (err) {
-        if (err instanceof http.SnApiError && err.status === 403) {
-          throw new ToolError(
-            "revisions_unavailable",
-            "The server refused revision access (403). Note history requires a Standard Notes subscription role that this account does not have.",
-            "Check the account's subscription, or use the SN app's built-in note history.",
-          );
-        }
-        throw err;
+        throw revisionsRefused(err);
       }
     },
 
@@ -2227,6 +2397,8 @@ function buildClient(state: ClientState): SnClient {
         archived: existing.archived,
         pinned: existing.pinned,
         noteType: rev.noteType,
+        references: existing.references,
+        extra: existing.extra,
       };
       const saved = await submitNoteUpdate(noteUuid, merged, 0);
       state.notesCache.set(noteUuid, {
@@ -2300,10 +2472,197 @@ function buildClient(state: ClientState): SnClient {
 
     async sync() {
       await fullSync(state);
+      // Counts reflect what this client may see, not the whole vault.
+      const sc = currentScope();
+      const notes = [...state.notesCache.values()].filter(
+        (n) => scopeAllows(sc, n.uuid) && aiReadable(n),
+      ).length;
+      const tags = [...state.tagsCache.values()].filter(
+        (t) =>
+          sc === null ||
+          (!sc.hiddenTags.has(t.uuid) &&
+            (sc.allowTags === null || sc.allowTags.has(t.uuid))),
+      ).length;
+      return { notes, tags, syncedAt: new Date().toISOString() };
+    },
+
+    entitlement() {
+      return ent();
+    },
+
+    async getNoteTagUuids(uuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      const n = state.notesCache.get(uuid);
+      if (!n || !scopeAllows(sc, uuid) || !aiReadable(n)) throw noteNotFound(uuid);
+      return [...state.tagsCache.values()]
+        .filter(
+          (t) =>
+            t.references.some((r) => r.uuid === uuid && r.content_type === "Note") &&
+            (sc === null ||
+              (!sc.hiddenTags.has(t.uuid) &&
+                (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
+        )
+        .map((t) => t.uuid);
+    },
+
+    async getLinks(uuid) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const sc = currentScope();
+      // One visibility rule for source, targets and backlinkers: in scope,
+      // AI-readable, not trashed. A hidden note is indistinguishable from a
+      // missing one — never listed, never counted, never "resolved".
+      const visible = (n: DecryptedNote | undefined): n is DecryptedNote =>
+        n !== undefined && !n.trashed && scopeAllows(sc, n.uuid) && aiReadable(n);
+      const source = state.notesCache.get(uuid);
+      if (!visible(source)) throw noteNotFound(uuid);
+
+      const visibleNotes = [...state.notesCache.values()].filter(visible);
+      const byTitle = new Map<string, DecryptedNote[]>();
+      for (const n of visibleNotes) {
+        const k = titleKey(n.title);
+        if (k === "") continue;
+        const list = byTitle.get(k);
+        if (list) list.push(n);
+        else byTitle.set(k, [n]);
+      }
+      const ref = (n: DecryptedNote, via: LinkedNote["via"]): LinkedNote => ({
+        uuid: n.uuid,
+        title: n.title,
+        protected: n.protected,
+        via,
+      });
+      const addVia = (m: Map<string, LinkedNote>, n: DecryptedNote, v: "wikilink" | "native") => {
+        const cur = m.get(n.uuid);
+        if (!cur) m.set(n.uuid, ref(n, [v]));
+        else if (!cur.via.includes(v)) cur.via.push(v);
+      };
+
+      const outgoing = new Map<string, LinkedNote>();
+      const unresolved: string[] = [];
+      const ambiguous: NoteLinks["ambiguous"] = [];
+      if (source.noteType !== "super") {
+        for (const link of parseWikilinks(source.text)) {
+          const matches = (byTitle.get(titleKey(link.target)) ?? []).filter(
+            (n) => n.uuid !== source.uuid,
+          );
+          if (matches.length === 0) unresolved.push(link.target);
+          else if (matches.length === 1) addVia(outgoing, matches[0]!, "wikilink");
+          else ambiguous.push({ target: link.target, candidates: matches.map((n) => ref(n, ["wikilink"])) });
+        }
+      }
+      for (const target of nativeLinkUuids(source)) {
+        const n = state.notesCache.get(target);
+        if (visible(n) && n.uuid !== source.uuid) addVia(outgoing, n, "native");
+      }
+
+      const backlinks = new Map<string, LinkedNote>();
+      const sourceKey = titleKey(source.title);
+      for (const n of visibleNotes) {
+        if (n.uuid === source.uuid) continue;
+        if (
+          sourceKey !== "" &&
+          n.noteType !== "super" &&
+          parseWikilinks(n.text).some((l) => titleKey(l.target) === sourceKey)
+        ) {
+          addVia(backlinks, n, "wikilink");
+        }
+        if (nativeLinkUuids(n).includes(source.uuid)) addVia(backlinks, n, "native");
+      }
       return {
-        notes: state.notesCache.size,
-        tags: state.tagsCache.size,
-        syncedAt: new Date().toISOString(),
+        uuid: source.uuid,
+        title: source.title,
+        outgoing: [...outgoing.values()],
+        backlinks: [...backlinks.values()],
+        unresolved,
+        ambiguous,
+      };
+    },
+
+    async linkNotes({ uuid, target, section }) {
+      await ensureFresh(state, 0, () => fullSync(state));
+      const sc = currentScope();
+      const visible = (n: DecryptedNote | undefined): n is DecryptedNote =>
+        n !== undefined && !n.trashed && scopeAllows(sc, n.uuid) && aiReadable(n);
+      const source = state.notesCache.get(uuid);
+      if (!visible(source)) throw noteNotFound(uuid);
+      const dest = state.notesCache.get(target);
+      if (!visible(dest)) throw noteNotFound(target);
+      if (source.uuid === dest.uuid) {
+        throw new ToolError("link_self", "A note cannot link to itself.");
+      }
+      assertAiWritable(source);
+      const paid = isPaid(ent());
+      const canWikilink =
+        source.noteType !== "super" && !/[[\]|#\r\n]/.test(dest.title) && dest.title.trim() !== "";
+      if (!canWikilink && !paid) {
+        throw source.noteType === "super"
+          ? paidFeatureError("Linking from Super notes", ent(), "Link from a plain-text note instead.")
+          : new ToolError(
+              "link_title_unsupported",
+              `"${dest.title}" can't be written as a [[wikilink]] (empty, or contains [ ] | # or a line break).`,
+              "Rename the target note, then link again.",
+            );
+      }
+
+      let nextText = source.text;
+      let wikilinkAdded = false;
+      if (canWikilink && !hasWikilinkTo(source.text, dest.title)) {
+        const link = `[[${dest.title.trim()}]]`;
+        if (section !== undefined && section !== "") {
+          nextText = insertIntoSection(source.text, section, link, "append");
+        } else {
+          const eol = source.text.includes("\r\n") ? "\r\n" : "\n";
+          nextText =
+            source.text === ""
+              ? link
+              : source.text + (source.text.endsWith("\n") ? eol : eol + eol) + link;
+        }
+        wikilinkAdded = true;
+      }
+      let nextRefs = source.references;
+      let nativeLinkAdded = false;
+      // Native links are a paid SN feature: written only for paid accounts.
+      if (
+        paid &&
+        !source.references.some(
+          (r) => r.uuid === dest.uuid && r.reference_type === "NoteToNote",
+        )
+      ) {
+        nextRefs = [
+          ...source.references,
+          { uuid: dest.uuid, content_type: "Note", reference_type: "NoteToNote" },
+        ];
+        nativeLinkAdded = true;
+      }
+      const previousSizeInBytes = Buffer.byteLength(source.text, "utf8");
+      if (!wikilinkAdded && !nativeLinkAdded) {
+        return { previousSizeInBytes, currentSizeInBytes: previousSizeInBytes, wikilinkAdded, nativeLinkAdded };
+      }
+      const merged = {
+        uuid: source.uuid,
+        title: source.title,
+        text: nextText,
+        trashed: source.trashed,
+        archived: source.archived,
+        pinned: source.pinned,
+        noteType: source.noteType,
+        references: nextRefs,
+        extra: source.extra,
+      };
+      const saved = await submitNoteUpdate(source.uuid, merged, 0);
+      state.notesCache.set(source.uuid, {
+        ...source,
+        text: nextText,
+        references: nextRefs,
+        updatedAt: saved.updated_at ?? source.updatedAt,
+        updated_at_timestamp: saved.updated_at_timestamp ?? source.updated_at_timestamp,
+      });
+      return {
+        previousSizeInBytes,
+        currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
+        wikilinkAdded,
+        nativeLinkAdded,
       };
     },
   };

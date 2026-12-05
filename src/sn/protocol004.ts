@@ -275,6 +275,43 @@ export interface DecryptedNote {
   noteType: NoteType;
   updated_at_timestamp: number;
   created_at_timestamp: number;
+  // SN references on the note itself (NoteToNote links made in the app,
+  // and any future reference types). Re-emitted verbatim on every write so
+  // an MCP edit never strips links the user created in the SN app.
+  references: TagReference[];
+  // Every other key of the decrypted content object (appData, editor
+  // settings, spellcheck, protected, …) minus the fields this server
+  // manages explicitly. Merged back on write so nothing we don't model is
+  // silently dropped.
+  extra: Record<string, unknown>;
+}
+
+/**
+ * Content keys encryptNote manages itself. Everything else from the
+ * decrypted content is preserved through `DecryptedNote.extra`.
+ */
+const MANAGED_NOTE_KEYS = new Set([
+  "title",
+  "text",
+  "noteType",
+  "references",
+  "trashed",
+  "archived",
+  "pinned",
+  "editorIdentifier",
+  "preview_plain",
+  "preview_html",
+]);
+
+function parseReferences(raw: unknown): TagReference[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r): r is TagReference =>
+      typeof r === "object" &&
+      r !== null &&
+      typeof (r as TagReference).uuid === "string" &&
+      typeof (r as TagReference).content_type === "string",
+  );
 }
 
 export async function decryptNote(
@@ -309,7 +346,12 @@ export async function decryptNote(
     pinned?: boolean;
     appData?: Record<string, Record<string, unknown> | undefined>;
     noteType?: string;
+    references?: unknown;
   }>(contentJson, "note", item.uuid);
+  const extra: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(content as Record<string, unknown>)) {
+    if (!MANAGED_NOTE_KEYS.has(k)) extra[k] = v;
+  }
   // SN stores the edit-lock under the appData domain "org.standardnotes.sn".
   // Anything else (legacy keys, future extension points) we deliberately
   // ignore here — the field is exposed only as a boolean to the tool layer.
@@ -332,6 +374,8 @@ export async function decryptNote(
     updatedAt: item.updated_at ?? "",
     created_at_timestamp: item.created_at_timestamp ?? 0,
     updated_at_timestamp: item.updated_at_timestamp ?? 0,
+    references: parseReferences(content.references),
+    extra,
   };
 }
 
@@ -350,6 +394,10 @@ export async function encryptNote(
     archived?: boolean;
     pinned?: boolean;
     noteType?: NoteType;
+    /** Existing references to keep (edits). Omit/[] for new notes. */
+    references?: TagReference[];
+    /** Unmodelled content keys from the decrypted original (edits). */
+    extra?: Record<string, unknown>;
   },
   itemsKey: { uuid: string; itemsKey: Uint8Array },
 ): Promise<EncryptedNotePayload> {
@@ -371,13 +419,28 @@ export async function encryptNote(
     resolvedType === "plain-text" || resolvedType === "markdown"
       ? note.text.slice(0, 160)
       : undefined;
+  // Start from the unmodelled keys of the original so edits never strip
+  // app state we don't manage, then lay the managed fields on top.
+  const extra = note.extra ?? {};
+  const prevAppData =
+    typeof extra.appData === "object" && extra.appData !== null
+      ? (extra.appData as Record<string, unknown>)
+      : {};
+  const prevSnDomain =
+    typeof prevAppData[SN_APP_DOMAIN] === "object" &&
+    prevAppData[SN_APP_DOMAIN] !== null
+      ? (prevAppData[SN_APP_DOMAIN] as Record<string, unknown>)
+      : {};
   const contentObj: Record<string, unknown> = {
+    ...extra,
     text: note.text,
     title: note.title,
     noteType: resolvedType,
-    references: [],
+    references: note.references ?? [],
     appData: {
+      ...prevAppData,
       [SN_APP_DOMAIN]: {
+        ...prevSnDomain,
         client_updated_at: new Date().toISOString(),
       },
     },
