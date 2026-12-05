@@ -1,6 +1,6 @@
 {
   "name": "standardnotes-mcp",
-  "version": "2.1.5",
+  "version": "3.0.0",
   "description": "Private stdio MCP server for Standard Notes: E2EE vault access with OS-keychain session login. Personal build based on lozit/mcp-standardnotes (MIT).",
   "license": "MIT",
   "author": "VTT",
@@ -23,10 +23,10 @@
   ],
   "type": "module",
   "bin": {
-    "mcp-standardnotes": "dist/index.js",
-    "mcp-standardnotes-login": "dist/cli/login.js",
-    "mcp-standardnotes-logout": "dist/cli/logout.js",
-    "mcp-standardnotes-install": "dist/cli/install.js"
+    "standardnotes-mcp": "dist/index.js",
+    "standardnotes-mcp-login": "dist/cli/login.js",
+    "standardnotes-mcp-logout": "dist/cli/logout.js",
+    "standardnotes-mcp-install": "dist/cli/install.js"
   },
   "files": [
     "dist/",

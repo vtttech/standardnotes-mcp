@@ -111,7 +111,6 @@ export function registerExportHandlers(
         ok: true,
         path: resolved,
         exported: index.length,
-        skippedProtected,
         indexFile: "index.json",
       };
     },

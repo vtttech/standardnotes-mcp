@@ -5,9 +5,11 @@ import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
-import keytar from "@napi-rs/keyring/keytar.js";
+import { storedAccounts } from "../sn/session.js";
 
-const KEYCHAIN_SERVICE = process.env.KEYCHAIN_SERVICE ?? "mcp-standardnotes";
+/** Config key for this server in MCP client configs (renamed in 3.0.0). */
+export const SERVER_KEY = "standardnotes-mcp";
+const LEGACY_SERVER_KEY = "mcp-standardnotes";
 
 type Target = "desktop" | "code";
 
@@ -52,7 +54,7 @@ export function desktopConfigPath(): string {
     return join(appdata, "Claude", "claude_desktop_config.json");
   }
   throw new Error(
-    `Claude Desktop is not available on ${p}. Use \`mcp-standardnotes-install code\` for Claude Code instead.`,
+    `Claude Desktop is not available on ${p}. Use \`standardnotes-mcp-install code\` for Claude Code instead.`,
   );
 }
 
@@ -81,17 +83,16 @@ async function backupOnce(path: string): Promise<string | null> {
 
 /** Emails that have a stored keychain session (empty when none). */
 export async function storedSessionEmails(): Promise<string[]> {
-  const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
-  return creds.map((c) => c.account);
+  return storedAccounts();
 }
 
 export async function pickEmail(): Promise<string> {
   if (process.env.SN_EMAIL) return process.env.SN_EMAIL;
-  const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
-  if (creds.length === 1 && creds[0]) return creds[0].account;
-  if (creds.length === 0) {
+  const accounts = await storedAccounts();
+  if (accounts.length === 1 && accounts[0]) return accounts[0];
+  if (accounts.length === 0) {
     throw new Error(
-      "No stored Standard Notes session found. Run `mcp-standardnotes-login` first.",
+      "No stored Standard Notes session found. Run `standardnotes-mcp-login` first.",
     );
   }
   // Multiple accounts — prompt
@@ -101,7 +102,7 @@ export async function pickEmail(): Promise<string> {
     terminal: true,
   });
   process.stdout.write("Multiple sessions found. Pick which email to use:\n");
-  creds.forEach((c, i) => process.stdout.write(`  [${i + 1}] ${c.account}\n`));
+  accounts.forEach((a, i) => process.stdout.write(`  [${i + 1}] ${a}\n`));
   const answer = await new Promise<string>((res) =>
     rl.question("Number: ", (a) => {
       rl.close();
@@ -109,9 +110,9 @@ export async function pickEmail(): Promise<string> {
     }),
   );
   const idx = Number(answer) - 1;
-  const choice = creds[idx];
+  const choice = accounts[idx];
   if (!choice) throw new Error(`Invalid selection: ${answer}`);
-  return choice.account;
+  return choice;
 }
 
 export function buildEntry(
@@ -146,7 +147,9 @@ export async function installJsonConfig(opts: {
   const config = await readJsonOrEmpty(opts.configPath);
   const servers =
     (config.mcpServers as Record<string, unknown> | undefined) ?? {};
-  servers[opts.serverKey ?? "mcp-standardnotes"] = opts.entry;
+  // Replace the pre-3.0.0 key rather than leaving a duplicate server.
+  if (!opts.serverKey) delete servers[LEGACY_SERVER_KEY];
+  servers[opts.serverKey ?? SERVER_KEY] = opts.entry;
   config.mcpServers = servers;
   await writeFile(
     opts.configPath,
@@ -181,7 +184,7 @@ export async function printCodeInstructions(
     "For Claude Code, run this command (it shells out to the `claude` CLI):\n\n",
   );
   process.stdout.write(
-    `  claude mcp add mcp-standardnotes "${paths.node}" "${paths.server}" --env SN_EMAIL=${email}${nameEnv}\n\n`,
+    `  claude mcp add standardnotes-mcp "${paths.node}" "${paths.server}" --env SN_EMAIL=${email}${nameEnv}\n\n`,
   );
   process.stdout.write(
     "If you don't have the `claude` CLI installed, add the same JSON entry manually to ~/.claude.json under `mcpServers`.\n",
@@ -195,7 +198,7 @@ function parseTargets(argv: string[]): Target[] {
       if (!targets.includes(a)) targets.push(a);
     } else {
       throw new Error(
-        `Unknown argument: "${a}". Usage: mcp-standardnotes-install [desktop] [code]`,
+        `Unknown argument: "${a}". Usage: standardnotes-mcp-install [desktop] [code]`,
       );
     }
   }
@@ -209,7 +212,7 @@ async function main(): Promise<void> {
   if (!existsSync(paths.server)) {
     throw new Error(
       `Could not find the MCP server entrypoint at ${paths.server}. ` +
-        `Reinstall the package: \`npm install -g mcp-standardnotes\`.`,
+        `Reinstall the package: \`npm install -g standardnotes-mcp\`.`,
     );
   }
   const email = await pickEmail();

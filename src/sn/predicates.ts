@@ -1,6 +1,7 @@
 import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import type { DecryptedNote } from "./protocol004.js";
+import { parseFrontmatter } from "./frontmatter.js";
 
 /**
  * Evaluator for Standard Notes Smart View predicates. SN stores a saved
@@ -118,6 +119,13 @@ export function evaluatePredicate(
  * against. Key names mirror SN's note model so predicates created in the
  * app evaluate identically here. `tagsCount` is computed by the caller
  * from the tag cache, matching SN's ItemWithTags wrapper.
+ *
+ * `frontmatter` exposes the note's top-level YAML frontmatter keys (an
+ * extension of this server, not an SN keypath), so `frontmatter.status`
+ * or `frontmatter.tags` work as keypaths. Values keep their YAML types:
+ * numbers, booleans, strings, and string lists (use `includes` on lists).
+ * Super notes have no frontmatter. Callers only ever pass notes the client
+ * is allowed to read, so this can't be used to probe hidden notes.
  */
 export function notePredicateTarget(
   n: DecryptedNote,
@@ -137,6 +145,7 @@ export function notePredicateTarget(
     tagsCount,
     created_at_timestamp: n.created_at_timestamp,
     updated_at_timestamp: n.updated_at_timestamp,
+    frontmatter: n.noteType === "super" ? {} : parseFrontmatter(n.text).data,
   };
 }
 

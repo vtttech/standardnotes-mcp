@@ -24,7 +24,7 @@ const { version: PKG_VERSION } = require("../../package.json") as {
 // a header we're not sending, or a stricter version floor in X-SNJS-Version
 // / X-Application-Version) by comparing against upstream github.com/
 // jonhadfield/gosn-v2 (common/client_headers.go).
-const HONEST_UA = `mcp-standardnotes/${PKG_VERSION}`;
+const HONEST_UA = `standardnotes-mcp/${PKG_VERSION}`;
 const X_CLIENT = HONEST_UA;
 
 // Standard Notes' api-gateway (since ~2026-05) rejects any request missing
@@ -126,6 +126,41 @@ export interface SyncResponse {
   sync_token: string;
   cursor_token?: string;
   integrity_hash?: string;
+  /** Envelope metadata the api-gateway attaches (account roles etc.). */
+  meta?: ResponseMeta;
+}
+
+/**
+ * The `meta` block SN's api-gateway attaches to authenticated responses
+ * (standardnotes/server packages/api-gateway HttpServiceProxy). `roles`
+ * is how official clients learn the account's plan: CORE_USER for free,
+ * PLUS_USER / PRO_USER for paid. Read-only — we never send it back.
+ */
+export interface ResponseMeta {
+  auth?: { userUuid?: string; roles?: Array<{ uuid?: string; name: string }> };
+  server?: { filesServerUrl?: string };
+}
+
+export function parseResponseMeta(raw: unknown): ResponseMeta | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: ResponseMeta = {};
+  const auth = r.auth as Record<string, unknown> | undefined;
+  if (auth && typeof auth === "object" && Array.isArray(auth.roles)) {
+    out.auth = {
+      roles: auth.roles
+        .filter(
+          (x): x is { name: string } =>
+            typeof x === "object" && x !== null && typeof (x as { name?: unknown }).name === "string",
+        )
+        .map((x) => ({ name: x.name })),
+    };
+  }
+  const server = r.server as Record<string, unknown> | undefined;
+  if (server && typeof server === "object" && typeof server.filesServerUrl === "string") {
+    out.server = { filesServerUrl: server.filesServerUrl };
+  }
+  return out;
 }
 
 export interface MfaRequiredError extends Error {
@@ -160,6 +195,13 @@ interface SnEnvelope<T> {
 }
 
 async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
+  return (await snFetchWithMeta<T>(url, init)).data;
+}
+
+async function snFetchWithMeta<T>(
+  url: string,
+  init: RequestInit,
+): Promise<{ data: T; meta: ResponseMeta | undefined }> {
   const headers = new Headers(init.headers);
   // Honest UA (see HONEST_UA declaration above). Do NOT reintroduce
   // browser-UA spoofing here — Cloudflare now challenges impersonators
@@ -235,7 +277,7 @@ async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
     }
     throw new SnApiError(message, err?.tag, res.status, err?.payload);
   }
-  return (data ?? ({} as T)) as T;
+  return { data: (data ?? ({} as T)) as T, meta: parseResponseMeta(body.meta) };
 }
 
 // ----- PKCE helpers (Standard Notes custom flavor — NOT RFC 7636) -----
@@ -330,7 +372,7 @@ export async function sync(
   if (params.syncToken) payload["sync_token"] = params.syncToken;
   if (params.cursorToken) payload["cursor_token"] = params.cursorToken;
 
-  const res = await snFetch<SyncResponse>(`${cfg.serverUrl}/v1/items`, {
+  const { data: res, meta } = await snFetchWithMeta<SyncResponse>(`${cfg.serverUrl}/v1/items`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -350,6 +392,7 @@ export async function sync(
     sync_token: res.sync_token,
     cursor_token: res.cursor_token,
     integrity_hash: res.integrity_hash,
+    meta,
   };
 }
 

@@ -2,7 +2,7 @@
 
 ### "No session found. Run `npm run login` to authenticate first."
 
-The keychain lookup (`service: mcp-standardnotes`, `username: SN_EMAIL`) found nothing. Make sure `SN_EMAIL` matches the email you used at login **exactly** (case-sensitive on some OSes).
+The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. (Sessions saved by versions before 3.0.0 under the old name `mcp-standardnotes` are moved over automatically on first start.) Make sure `SN_EMAIL` matches the email you used at login **exactly** (case-sensitive on some OSes).
 
 ### "Account is not on protocol 004..."
 
@@ -21,9 +21,9 @@ The MCP client does not inherit your shell's `nvm` setup — it's resolving `nod
 ```json
 {
   "mcpServers": {
-    "mcp-standardnotes": {
+    "standardnotes-mcp": {
       "command": "/Users/you/.nvm/versions/node/v22.13.1/bin/node",
-      "args": ["/absolute/path/to/mcp-standardnotes/dist/index.js"],
+      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
       "env": { "SN_EMAIL": "you@example.com" }
     }
   }
@@ -71,27 +71,6 @@ Sessions written by old keytar builds use a different Secret Service attribute l
 
 ```bash
 pip install secretstorage
-python3 - << 'EOF'
-import secretstorage
-conn = secretstorage.dbus_init()
-coll = secretstorage.get_default_collection(conn)
-for item in coll.get_all_items():
-    attrs = item.get_attributes()
-    if attrs.get('service') == 'mcp-standardnotes' and 'account' in attrs:
-        account = attrs['account']
-        secret = item.get_secret()
-        item.delete()
-        coll.create_item(f'keyring:{account}@mcp-standardnotes',
-            {'service': 'mcp-standardnotes', 'username': account,
-             'xdg:schema': 'org.freedesktop.Secret.Generic'}, secret)
-        print(f'MIGRATED: {account}')
-
-### Migrating a keytar-era session (Linux)
-
-Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `npm run login` again, or migrate in place:
-
-```bash
-pip install secretstorage
 python3 - << 'PYEOF'
 import secretstorage
 conn = secretstorage.dbus_init()
@@ -102,8 +81,8 @@ for item in coll.get_all_items():
         account = attrs['account']
         secret = item.get_secret()
         item.delete()
-        coll.create_item(f'keyring:{account}@mcp-standardnotes',
-            {'service': 'mcp-standardnotes', 'username': account,
+        coll.create_item(f'keyring:{account}@standardnotes-mcp',
+            {'service': 'standardnotes-mcp', 'username': account,
              'xdg:schema': 'org.freedesktop.Secret.Generic'}, secret)
         print(f'MIGRATED: {account}')
 PYEOF

@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - Unreleased
+
+Built for free Standard Notes accounts: Obsidian-style links, search, templates and periodic notes that work on every plan, plus plan awareness so this server never creates a paid-only Standard Notes feature for a free account.
+
+### Added
+- **Plan awareness.** The account's plan is read from the roles Standard Notes reports on every response (`CORE_USER` = free, `PLUS_USER`/`PRO_USER` = paid); there is deliberately no override. On free accounts: new notes default to plain text, other paid editor types are saved as plain text with a notice, Super notes and nested folders are refused with reason `paid_feature`, Super note content is read-only, and note history only shows revisions the plan may view (matching the official app). `sn://status` reports the plan and which features are degraded.
+- **Links and backlinks:** `notes_links` (outgoing, backlinks, unresolved and ambiguous `[[wikilinks]]`, plus native Standard Notes links and Super bubbles) and `notes_link` (adds a `[[wikilink]]` on every plan, and a native link on paid plans).
+- **Relevance-ranked, typo-tolerant search.** `notes_search` text mode now ranks by relevance (BM25 over title and body with a fuzzy title boost) and tolerates small typos; new `sort` (`relevance`/`updated`) and `fuzzy` options, and hits flag `fuzzy` when they matched only approximately. Ranking statistics come only from notes the client may see.
+- **Frontmatter queries:** `notes_query` accepts `frontmatter.<key>` keypaths (e.g. `frontmatter.status = "active"`, `frontmatter.tags includes "client"`).
+- **Templates:** `templates_list` and `notes_create_from_template`, using notes in a `Templates` folder (`SN_TEMPLATES_TAG`) with `{{date}}`, `{{time}}`, `{{datetime}}`, `{{title}}`, `{{week}}`, `{{month}}`, `{{year}}` and custom `{{vars}}`. Plain substitution only, never code.
+- **`server_status` tool:** the same data as the `sn://status` resource (detected plan, limited features, active policy, sync health), for clients like Lumo that can call tools but not read resources.
+- **Weekly and monthly notes:** `periodic_list` and `periodic_append` (`Week 2026-W49`, `Month 2026-12`, and the daily `Journal YYYY-MM-DD`); optional `SN_PERIODIC_TAG` folder for new periodic notes.
+
+### Changed
+- **Timezone defaults to your computer's.** When `SN_TIMEZONE` isn't set, dates (search filters, journals, periodic notes, template `{{date}}`/`{{time}}`) now use the timezone of the machine running the server instead of a hard-coded `America/Los_Angeles`, falling back to UTC if the system reports none. `notes_create_from_template` now returns the `timezone` it used.
+- **Renamed to `standardnotes-mcp` everywhere.** The MCP server name is now `StandardNotes-MCP`; CLI commands are `standardnotes-mcp`, `standardnotes-mcp-login`, `standardnotes-mcp-logout`, `standardnotes-mcp-install`; the config key written by setup is `standardnotes-mcp` (the old `mcp-standardnotes` entry is replaced, not duplicated); the keychain service is `standardnotes-mcp`, and sessions stored under the old name are moved over automatically on first start, so no re-login is needed; the User-Agent is `standardnotes-mcp/<version>`.
+- `smartviews_list` now returns `{ smartViews, notice? }` instead of a bare array.
+- `daily_append` creates the journal note with the plan's default type instead of always markdown, and its description no longer promises the SN Daily view (a paid feature).
+
+### Fixed
+- **Protected notes are now fully invisible.** A note protected in the Standard Notes app used to show up as a `[Protected]` placeholder, and its title still leaked through `notes_stats` (largest/oldest/newest). Its body was also still searchable and queryable, tasks were listed, and tag counts included it. It is now treated exactly like a note that doesn't exist, on every read and write path: no title, body, dates, tags, counts, search ranking, links, or "this note is protected" error. Tag note counts and note lists likewise count only notes the AI may see (also excluding `ai: no-access` and out-of-scope notes). `vault_export` no longer reports a skipped-protected count.
+- **Edits no longer strip links.** Every MCP edit used to drop the note's references (links to other notes and attached files made in the SN app) and any app data this server doesn't model (editor settings, extension data). They're now preserved byte-for-byte.
+- **Changes from other clients carried by a write's response are no longer dropped.** A write's sync response can include edits and deletions made in the SN app since the last sync; they were discarded while the sync position moved past them, so those notes and folders stayed visible until the server restarted. They're now applied.
+- **Creation-date matching.** Standard Notes timestamps are microseconds; `daily_list` compared them with milliseconds and never matched, and `updatedBefore` in search excluded everything. Both now convert correctly.
+
+### Security
+- `notes_stats` no longer reveals `ai: no-access` notes (their titles could surface as the largest/oldest/newest note, and they were counted), and scoped clients now see only their own tag count and no vault-wide decrypt diagnostics. The `sync` tool's counts are likewise limited to what the client can see.
+- Links, backlinks, frontmatter queries, ranked search and templates all apply the same scope and governance rules: a hidden note is indistinguishable from a missing one. New privacy tests cover each.
+
 ## [2.1.5] - 2026-12-04
 
 ### Changed

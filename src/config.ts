@@ -14,6 +14,8 @@ import type { TagScopeConfig } from "./sn/scope.js";
  *   SN_DELETE_ELICITATION=true  notes_delete asks the user to confirm first
  *                            (needs a client with elicitation support; without
  *                            it, delete stays immediate)
+ *   SN_TEMPLATES_TAG=Templates  folder holding template notes (default "Templates")
+ *   SN_PERIODIC_TAG=Journal  optional folder new daily/weekly/monthly notes are filed under
  */
 export interface ServerConfig {
   readOnly: boolean;
@@ -33,6 +35,14 @@ export interface ServerConfig {
    * handshake name is used instead.
    */
   clientName: string | null;
+  /** Folder (tag title or uuid) whose notes are templates. */
+  templatesTag: string;
+  /** Optional folder new periodic (daily/weekly/monthly) notes are filed under. */
+  periodicTag: string | null;
+}
+
+function trimmedOrNull(raw: string | undefined): string | null {
+  return raw !== undefined && raw.trim() !== "" ? raw.trim() : null;
 }
 
 function parseBool(raw: string | undefined): boolean {
@@ -70,6 +80,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       env.SN_CLIENT_NAME !== undefined && env.SN_CLIENT_NAME.trim() !== ""
         ? env.SN_CLIENT_NAME.trim()
         : null,
+    templatesTag: trimmedOrNull(env.SN_TEMPLATES_TAG) ?? "Templates",
+    periodicTag: trimmedOrNull(env.SN_PERIODIC_TAG),
   };
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   logger.info("Server policy", {
@@ -85,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     allowExport: config.allowExport,
     exportDir: config.exportDir,
     clientName: config.clientName,
+    templatesTag: config.templatesTag,
+    periodicTag: config.periodicTag,
   });
   return config;
 }
