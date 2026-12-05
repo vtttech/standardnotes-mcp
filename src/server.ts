@@ -4,6 +4,7 @@ import { z } from "zod";
 import { logger } from "./security/logger.js";
 import { isToolError } from "./security/errors.js";
 import { loadConfig } from "./config.js";
+import { VERSION } from "./version.js";
 import { createClientFromSession } from "./sn/client.js";
 import { degradedFeatures } from "./sn/entitlement.js";
 import {
@@ -117,7 +118,7 @@ export async function startServer(): Promise<void> {
   const server = new McpServer(
     {
       name: "StandardNotes-MCP",
-      version: "3.0.0",
+      version: VERSION,
     },
     { instructions },
   );
@@ -472,6 +473,7 @@ export async function startServer(): Promise<void> {
     };
     const ent = client.entitlement();
     return {
+      serverVersion: VERSION,
       ...stats,
       policy,
       plan: {

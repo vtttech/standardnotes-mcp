@@ -5,7 +5,7 @@ async function main(): Promise<void> {
   const email = process.env.SN_EMAIL ?? process.argv[2];
   if (!email) {
     console.error(
-      "Usage: SN_EMAIL=<email> npm run logout   (or: npm run logout -- <email>)",
+      "Usage: standardnotes-mcp-logout <email>   (or set SN_EMAIL; from a source checkout: npm run logout -- <email>)",
     );
     process.exit(2);
   }

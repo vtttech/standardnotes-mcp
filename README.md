@@ -37,6 +37,27 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 ## Quick start
 
 ```bash
+npm install -g standardnotes-mcp
+standardnotes-mcp-setup
+```
+
+`standardnotes-mcp-setup` is the whole onboarding: if no session exists it runs the login flow first (email, password, 2FA — the password is used once for key derivation and discarded), then walks you through connecting your AI clients. Re-run it any time to add or reconfigure a client.
+
+| Command | What it does |
+|---|---|
+| `standardnotes-mcp-setup` | Connect AI clients (runs login first if needed) |
+| `standardnotes-mcp-login` | Authenticate and store the session in the OS keychain (re-login, or add another account) |
+| `standardnotes-mcp-logout <email>` | Wipe the keychain session — revokes MCP access without touching your SN password |
+| `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
+| `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
+
+**Updating:** `npm install -g standardnotes-mcp@latest`, then fully restart your AI clients.
+
+**Upgrading from 2.x:** install as above and fully restart your AI clients. Your login carries over automatically (sessions saved under the old keychain name `mcp-standardnotes` are moved on first start). Re-running `standardnotes-mcp-setup` replaces the old `mcp-standardnotes` config entry with `standardnotes-mcp`.
+
+### From source
+
+```bash
 git clone https://github.com/vtttech/standardnotes-mcp.git
 cd standardnotes-mcp
 npm install
@@ -44,28 +65,19 @@ npm run build
 npm run setup
 ```
 
-`npm run setup` is the whole onboarding: if no session exists it runs the login flow first (email, password, 2FA — the password is used once for key derivation and discarded), then walks you through connecting your AI clients. Re-run it any time to add or reconfigure a client.
-
-| Command | What it does |
-|---|---|
-| `npm run login` | Authenticate and store the session in the OS keychain (re-login, or add another account) |
-| `npm run setup` | Connect AI clients (runs login first if needed) |
-| `npm run logout` | Wipe the keychain session — revokes MCP access without touching your SN password |
-
-Installed globally, the same commands are `standardnotes-mcp-login`, `standardnotes-mcp-install` and `standardnotes-mcp-logout`, and the server itself is `standardnotes-mcp`.
-
-**Upgrading from 2.x:** run `npm run build` and fully restart your AI clients. Your login carries over automatically (sessions saved under the old keychain name `mcp-standardnotes` are moved on first start). Re-running `npm run setup` renames the old `mcp-standardnotes` config entry to `standardnotes-mcp`.
+In a source checkout the commands are `npm run setup`, `npm run login` and `npm run logout -- <email>`, and the server is `dist/index.js`. After pulling changes, run `npm run build` and restart your AI clients.
 
 ## Connecting AI clients
 
-`npm run setup` offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. For file-based clients (Claude Desktop, Cursor) it writes the config directly, with a timestamped backup; for the rest it prints a ready-to-paste snippet.
+`standardnotes-mcp-setup` offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. For file-based clients (Claude Desktop, Cursor) it writes the config directly, with a timestamped backup; for the rest it prints a ready-to-paste snippet with the exact paths for your machine.
+
+To configure a client by hand, with the package installed globally:
 
 ```json
 {
   "mcpServers": {
     "standardnotes-mcp": {
-      "command": "node",
-      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
+      "command": "standardnotes-mcp",
       "env": {
         "SN_EMAIL": "you@example.com",
         "SN_CLIENT_NAME": "claude",
@@ -80,11 +92,13 @@ Installed globally, the same commands are `standardnotes-mcp-login`, `standardno
 - `SN_CLIENT_NAME` — the client's **governance identity**; per-note rules like `ai-claude: ...` match against it. Set it explicitly so it comes from a config *you* wrote.
 - `SN_READ_TAGS` — optional **folder scope** (see [scopes](#limiting-an-ai-to-folders-scopes)). Omit for full-vault access.
 
+**Windows:** many clients can't start npm's `.cmd` command wrappers. If `"command": "standardnotes-mcp"` doesn't start, use `"command": "node"` with `"args": ["<path>\\standardnotes-mcp\\dist\\index.js"]`, where `<path>` is the output of `npm root -g` (for a source checkout, the path to its `dist\index.js`). `standardnotes-mcp-setup` writes this form for you.
+
 Restart the client fully after changing its config.
 
 ### Connecting Lumo (Custom MCP settings)
 
-Run `npm run build` and `npm run login` (or `npm run setup`) first. Then in Lumo's MCP settings choose **Add MCP server**:
+Install the package and run `standardnotes-mcp-login` (or `standardnotes-mcp-setup`) first. Then in Lumo's MCP settings choose **Add MCP server**:
 
 | Lumo field | Value |
 |---|---|
@@ -93,11 +107,11 @@ Run `npm run build` and `npm run login` (or `npm run setup`) first. Then in Lumo
 | **Description (optional)** | `Search, read and edit notes in my Standard Notes vault.` — Lumo is sent this text; never put credentials in it. |
 | **Transport** | `Local (command)` |
 | **Command** | `node` (if Lumo can't find it, use the full path from `where node` / `which node`) |
-| **Args (one per line)** | The absolute path to `dist/index.js`, e.g. `C:\path\to\standardnotes-mcp\dist\index.js` — one line, no quotes |
+| **Args (one per line)** | The absolute path to the server: the output of `npm root -g` followed by `\standardnotes-mcp\dist\index.js` (e.g. `C:\Users\you\AppData\Roaming\npm\node_modules\standardnotes-mcp\dist\index.js`), or `dist\index.js` in a source checkout — one line, no quotes |
 | **Environment** | `SN_EMAIL=you@example.com` and `SN_CLIENT_NAME=lumo`, one per line; optionally `SN_READ_TAGS=...`, `SN_DENY_TAGS=...`, `SN_READ_ONLY=true` |
 | **Secret environment** | Leave empty. Your session is in the OS keychain. Never put your Standard Notes password anywhere. |
 
-Click **Add server**, then ask Lumo "how many notes are in my vault?" — the answer comes from `notes_stats` and reflects your scope. If it fails: wrong `node` path → full path in **Command**; "Cannot find module" → check **Args** and run `npm run build`; auth error → `npm run login` and check `SN_EMAIL`.
+Click **Add server**, then ask Lumo "how many notes are in my vault?" — the answer comes from `notes_stats` and reflects your scope. If it fails: wrong `node` path → full path in **Command**; "Cannot find module" → check **Args** (re-run `npm root -g`; in a source checkout, run `npm run build`); auth error → `standardnotes-mcp-login` and check `SN_EMAIL`.
 
 ## Free vs paid in detail
 
@@ -286,10 +300,10 @@ Planned for the next release:
 
 ## Auth lifecycle
 
-- **Login** (`npm run setup` or `npm run login`): email, password and 2FA, once per machine. Master key derived in RAM; session stored in the OS keychain.
+- **Login** (`standardnotes-mcp-setup` or `standardnotes-mcp-login`): email, password and 2FA, once per machine. Master key derived in RAM; session stored in the OS keychain.
 - **Every server start**: reads the keychain session — no password, no login round-trip.
 - **Token expiry**: refreshed automatically.
-- **`npm run logout`**: wipes the keychain session.
+- **`standardnotes-mcp-logout <email>`**: wipes the keychain session.
 
 ## Platform notes (Linux)
 
@@ -299,9 +313,11 @@ On Linux the session is stored in the **Secret Service** (usually gnome-keyring)
 sudo apt install gnome-keyring libsecret-1-0   # Debian/Ubuntu/Mint
 ```
 
-The keyring must be unlocked — a normal desktop login does this; headless/SSH sessions need `DBUS_SESSION_BUS_ADDRESS` and `gnome-keyring-daemon --unlock` (see [docs/troubleshooting.md](./docs/troubleshooting.md)). Coming from an old `keytar`-based install? Run `npm run login` again or see the migration steps in [docs/troubleshooting.md](./docs/troubleshooting.md).
+The keyring must be unlocked — a normal desktop login does this; headless/SSH sessions need `DBUS_SESSION_BUS_ADDRESS` and `gnome-keyring-daemon --unlock` (see [docs/troubleshooting.md](./docs/troubleshooting.md)). Coming from an old `keytar`-based install? Run `standardnotes-mcp-login` again or see the migration steps in [docs/troubleshooting.md](./docs/troubleshooting.md).
 
 ## Development
+
+From a [source checkout](#from-source):
 
 ```bash
 npm run typecheck && npm run lint && npm run build   # full gate

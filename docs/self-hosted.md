@@ -31,7 +31,7 @@ Use the official Standard Notes app (web or desktop) and register against your s
 Pass `SN_SERVER_URL` when running the login and the server:
 
 ```bash
-SN_SERVER_URL=https://sn.example.com SN_EMAIL=you@example.com npm run login
+SN_SERVER_URL=https://sn.example.com SN_EMAIL=you@example.com standardnotes-mcp-login
 ```
 
 Then in your MCP client config:
@@ -41,8 +41,7 @@ Then in your MCP client config:
   "mcpServers": {
     "standardnotes-mcp": {
       "type": "stdio",
-      "command": "node",
-      "args": ["/absolute/path/to/standardnotes-mcp/dist/index.js"],
+      "command": "standardnotes-mcp",
       "env": {
         "SN_EMAIL": "you@example.com",
         "SN_SERVER_URL": "https://sn.example.com"
@@ -67,7 +66,7 @@ echo | openssl s_client -connect sn.example.com:443 -servername sn.example.com 2
 Output looks like `7a3c9b...` (64 hex chars). Set it in your env:
 
 ```bash
-SN_CERT_FINGERPRINT=7a3c9b... SN_SERVER_URL=https://sn.example.com npm run login
+SN_CERT_FINGERPRINT=7a3c9b... SN_SERVER_URL=https://sn.example.com standardnotes-mcp-login
 ```
 
 And mirror it into your MCP client config's `env` block. Re-run the fingerprint extraction after every cert renewal.
@@ -80,8 +79,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
 {
   "mcpServers": {
     "alice-notes": {
-      "command": "node",
-      "args": ["/path/to/standardnotes-mcp/dist/index.js"],
+      "command": "standardnotes-mcp",
       "env": {
         "SN_EMAIL": "alice@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
@@ -89,8 +87,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
       }
     },
     "bob-notes": {
-      "command": "node",
-      "args": ["/path/to/standardnotes-mcp/dist/index.js"],
+      "command": "standardnotes-mcp",
       "env": {
         "SN_EMAIL": "bob@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
@@ -116,7 +113,7 @@ If you've given your account a subscription on your own server, following Standa
 
 ## Troubleshooting
 
-If you can log in via the official SN app but `npm run login` fails, the most common causes are:
+If you can log in via the official SN app but `standardnotes-mcp-login` fails, the most common causes are:
 
 - `SN_SERVER_URL` includes a trailing slash or wrong scheme — drop the slash, use `https://`.
 - TLS cert is invalid (expired, wrong hostname, untrusted CA): fix it at the server, or pin with `SN_CERT_FINGERPRINT` if it's intentional self-signed.
