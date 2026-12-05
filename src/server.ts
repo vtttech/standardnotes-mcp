@@ -117,7 +117,7 @@ export async function startServer(): Promise<void> {
   const server = new McpServer(
     {
       name: "StandardNotes-MCP",
-      version: "0.1.0",
+      version: "3.0.0",
     },
     { instructions },
   );

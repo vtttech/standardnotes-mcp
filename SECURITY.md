@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.3.x | :white_check_mark: |
-| < 1.3 | :x: — please upgrade; 1.1.0 resolved all known dependency advisories |
+| 3.0.x | Yes |
+| < 3.0 | No, please upgrade |
 
 ## Reporting a vulnerability
 
@@ -18,7 +18,7 @@ Session tokens are stored in the OS keychain; never include them (or any note co
 What this server does to protect the vault, by design:
 
 **Encryption & credentials**
-- Zero-knowledge intact: the password exists in RAM only during login key derivation (Argon2id); the server only ever sees ciphertext.
+- Zero-knowledge intact: the password exists in RAM only during login key derivation (Argon2id); the Standard Notes server only ever sees ciphertext.
 - Session tokens and the master key live in the OS keychain only — never in env vars, config files, or logs.
 - stdio transport only. No HTTP listener, ever.
 - Logs go to stderr through a redactor that masks passwords, keys, JWTs, and token-like strings.
@@ -27,19 +27,30 @@ What this server does to protect the vault, by design:
 **Blast-radius controls (all opt-in via env)**
 - `SN_READ_ONLY=true` — write tools are not registered at all; the MCP client never sees them.
 - `SN_READ_TAGS` / `SN_DENY_TAGS` — tag-subtree read scope; out-of-scope notes are indistinguishable from nonexistent ones (no existence probing).
-- `SN_DELETE_ELICITATION=true` — deletions require interactive user confirmation.
+- `SN_DELETE_ELICITATION=true` — deletions require interactive user confirmation. MCP clients that don't support elicitation fall back to deleting without asking; use `SN_READ_ONLY` where deletion must be impossible.
 - `SN_ALLOW_EXPORT` — `vault_export` writes **decrypted plaintext to disk** and is therefore unregistered unless explicitly enabled; `SN_EXPORT_DIR` confines destinations.
 - Frontmatter AI governance (`ai: read-only` / `ai: no-access`, plus per-client keys like `ai-claude: no-access`) is enforced in the client, not in prompts — refused content never enters the model's context. Client identity comes from operator-set `SN_CLIENT_NAME` (trusted) or the MCP handshake name (self-reported); a malicious client app is out of scope — that boundary requires separate SN credentials.
 
 **Input hardening**
 - All tool inputs validated with zod.
 - User-supplied regexes (search, find-and-replace, Smart View predicates) are length-capped and rejected on nested quantifiers (ReDoS guard).
-- SN "protected" notes are never decrypted into tool output: listings mask them, reads/writes refuse, exports skip them.
+- SN "protected" notes are fully invisible to the AI: no titles, bodies, counts, tags, links or search results, and direct reads or writes answer "not found", exactly as for a note that doesn't exist.
 
 **Write integrity**
 - Every mutation force-syncs the vault first, so an edit can never silently overwrite a newer revision made in another app; sync conflicts are retried once against the server's copy.
 - Mutating tools return size deltas so an accidental clobber is visible without a re-read.
 
+## Known limitations
+
+These are outside what the server can enforce:
+
+- **Code running as your OS user.** Any program running as you, including an AI agent with shell or file access, can still read the keychain entry or this server's memory and decrypt the vault without going through the MCP. This is a known limitation of keychain-based local tools. For a hard boundary, run such agents under a separate OS user, or point them at a test Standard Notes account.
+- **Client identity is trust-on-config.** `SN_CLIENT_NAME` is trusted because it comes from a config file you wrote; anything that can edit that file can claim another client's identity. Without it, the self-reported handshake name is used, which any app can fake.
+- **What the AI provider sees.** End-to-end encryption ends at this server by design. Anything the AI reads is sent to that AI's provider and kept under the provider's policy. Scopes and `ai: no-access` control what the AI can read.
+- **Prompt injection.** Enforcement limits what a tool call can do, not what an agent does with text it reads. Notes written by others (shared or imported content) can carry instructions aimed at the AI.
+- **Plaintext on disk.** Decrypted notes held in RAM can reach swap or hibernation files; use full-disk encryption. `vault_export`, when enabled, writes plaintext files by design.
+- **Plain HTTP.** `SN_SERVER_URL` is not forced to `https://`. Over `http://` the note contents stay encrypted, but login exchanges and session tokens do not. Use HTTPS for anything other than `localhost`.
+
 ## Dependency policy
 
-`npm audit` is part of release gating; advisories are fixed promptly (see the Security sections in CHANGELOG.md — e.g. v1.1.0 resolved all 24 open advisories including the zod 4 migration). Run `npm run audit` (audit level: high) before submitting changes.
+`npm audit` is part of release gating; advisories are fixed promptly (see the Security sections in CHANGELOG.md). Run `npm run audit` (audit level: high) before submitting changes.
