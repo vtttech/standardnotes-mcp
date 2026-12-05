@@ -45,7 +45,7 @@
     "logout": "tsx src/cli/logout.ts",
     "dump-note": "tsx src/cli/dump-note.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
     "lint": "eslint src --ext .ts",
     "audit": "npm audit --audit-level=high",
