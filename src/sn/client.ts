@@ -642,7 +642,6 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
 async function fullSync(state: ClientState): Promise<void> {
   let cursorToken: string | undefined;
   let syncToken: string | undefined = state.syncToken ?? undefined;
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     const res = await callSync(state, { syncToken, cursorToken, limit: 150 });
     applyRetrieved(state, res.retrieved_items);
