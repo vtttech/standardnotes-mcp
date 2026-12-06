@@ -235,13 +235,13 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_get",
-    "Read one note (\"open my meeting notes\"). Needs the uuid: get it from notes_search or notes_list first. format: content (default: title, text, type, and `editor` when the note names one), full (adds tags, timestamps, flags), outline (headings only; use first on long notes before a section edit), section (one heading's body; needs `section`, e.g. \"Projects::Alpha\").",
+    "Read one note (\"open my meeting notes\"). Needs the uuid: get it from notes_search or notes_list first. format: content (default: title, text, type, and `editor` when the note names one; spreadsheets return `sheets` as rows of cells instead of text), full (adds tags, timestamps, flags), outline (headings only; use first on long notes before a section edit), section (one heading's body; needs `section`, e.g. \"Projects::Alpha\").",
     getInput.shape,
     wrap(h.notes_get),
   );
   registerTool(
     "notes_create",
-    "Create one new note (\"make a note about X\"). title and text required. noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. For several notes at once, use notes_create_many.",
+    "Create one new note (\"make a note about X\"). title and text required (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. For several notes at once, use notes_create_many.",
     createInput.shape,
     wrap(h.notes_create),
   );
@@ -253,7 +253,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_update",
-    "Replace a whole note: body (`text`), `title`, type, or its tags; `editor` moves it to a plugin editor by identifier, text unchanged (notes_get shows a note's `editor`); also archive, pin, trash, or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. trashed=true asks the user first, like notes_delete. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
+    "Replace a whole note: body (`text`), `title`, type, or its tags; `editor` moves it to a plugin editor by identifier, text unchanged (notes_get shows a note's `editor`); spreadsheets: `rows` replaces all the cells (text is read as CSV); also archive, pin, trash, or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. trashed=true asks the user first, like notes_delete. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
     updateInput.shape,
     wrap(h.notes_update),
   );

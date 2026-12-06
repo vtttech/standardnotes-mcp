@@ -1113,6 +1113,15 @@ function buildClient(state: ClientState): SnClient {
         "Use notes_update to replace the whole body instead.",
       );
     }
+    // A spreadsheet note's text is the editor's JSON document; editing it as
+    // text would break the sheet.
+    if (existing.noteType === "spreadsheet") {
+      throw new ToolError(
+        "unsupported_note_type",
+        `Note ${uuid} is a spreadsheet; its cells can't be edited as text.`,
+        "Read it with notes_get, then send all the cells with notes_update `rows`.",
+      );
+    }
     const raw = state.encryptedItemsRaw.get(uuid);
     if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
     const nextText = transform(existing.text);

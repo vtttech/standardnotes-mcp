@@ -663,3 +663,100 @@ describe("free-plan notices", () => {
     expect(second.notices).toBeUndefined();
   });
 });
+
+describe("spreadsheet notes (#26)", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const free = { plan: "free" as const, roles: ["CORE_USER"] };
+
+  function sheetText(rows: unknown[][]): string {
+    return JSON.stringify({
+      activeSheet: "Sheet1",
+      sheets: [{ name: "Sheet1", frozenRows: 1, rows: rows.map((cells, r) => ({ index: r, cells: cells.map((value, c) => ({ index: c, value })) })) }],
+      rows: 75,
+      columns: 26,
+    });
+  }
+
+  function cellsOf(text: string): unknown[][] {
+    const doc = JSON.parse(text);
+    return doc.sheets[0].rows.map((r: { cells: Array<{ value: unknown }> }) => r.cells.map((c) => c.value));
+  }
+
+  it("notes_create builds the spreadsheet document from rows", async () => {
+    const c = fakeClient();
+    await registerNoteHandlers(c).notes_create({ title: "s", noteType: "spreadsheet", rows: [["Name", "Qty"], ["Bolt", 4]] });
+    const input = (c.createNote as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(input.noteType).toBe("spreadsheet");
+    expect(cellsOf(input.text)).toEqual([["Name", "Qty"], ["Bolt", 4]]);
+  });
+
+  it("notes_create reads CSV in text, and rows alone imply a spreadsheet", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_create({ title: "s", noteType: "spreadsheet", text: "a,b\n1,2" });
+    await h.notes_create({ title: "s2", rows: [["x"]] });
+    const calls = (c.createNote as ReturnType<typeof vi.fn>).mock.calls;
+    expect(cellsOf(calls[0][0].text)).toEqual([["a", "b"], [1, 2]]);
+    expect(calls[1][0].noteType).toBe("spreadsheet");
+  });
+
+  it("free accounts get a markdown table in a plain-text note, explained once", async () => {
+    const c = fakeClient();
+    (c.entitlement as ReturnType<typeof vi.fn>).mockReturnValue(free);
+    const h = registerNoteHandlers(c);
+    const first = await h.notes_create({ title: "s", noteType: "spreadsheet", rows: [["A"], ["1"]] });
+    const second = await h.notes_create({ title: "s", noteType: "spreadsheet", rows: [["B"]] });
+    const input = (c.createNote as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(input.noteType).toBe("plain-text");
+    expect(input.text).toBe("| A |\n| --- |\n| 1 |\n");
+    expect(first).toHaveProperty("notices");
+    expect(second).not.toHaveProperty("notices");
+  });
+
+  it("rejects rows on other note types, and rows with text", async () => {
+    const h = registerNoteHandlers(fakeClient());
+    await expect(h.notes_create({ title: "s", noteType: "markdown", rows: [["x"]] })).rejects.toThrow(/only for spreadsheet/);
+    await expect(h.notes_create({ title: "s", text: "a", rows: [["x"]] })).rejects.toThrow(/not both/);
+  });
+
+  it("notes_get returns the cells instead of the raw document", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote({ noteType: "spreadsheet", text: sheetText([["a", 1]]) }));
+    const res = await registerNoteHandlers(c).notes_get({ uuid: id });
+    expect(res).toEqual({ uuid: id, title: "t", noteType: "spreadsheet", activeSheet: "Sheet1", sheets: [{ name: "Sheet1", rows: [["a", 1]] }] });
+  });
+
+  it("notes_update rows replaces the cells and keeps the sheet's settings", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote({ noteType: "spreadsheet", text: sheetText([["old"]]) }));
+    await registerNoteHandlers(c).notes_update({ uuid: id, rows: [["new", 2]] });
+    const patch = (c.updateNote as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(cellsOf(patch.text)).toEqual([["new", 2]]);
+    expect(JSON.parse(patch.text).sheets[0].frozenRows).toBe(1);
+    expect(patch).not.toHaveProperty("rows");
+  });
+
+  it("notes_update text on a spreadsheet is read as CSV", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote({ noteType: "spreadsheet", text: sheetText([["old"]]) }));
+    await registerNoteHandlers(c).notes_update({ uuid: id, text: "x,y" });
+    expect(cellsOf((c.updateNote as ReturnType<typeof vi.fn>).mock.calls[0][0].text)).toEqual([["x", "y"]]);
+  });
+
+  it("a spreadsheet changed to another type keeps its cells as a markdown table", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote({ noteType: "spreadsheet", text: sheetText([["H"], ["v"]]) }));
+    await registerNoteHandlers(c).notes_update({ uuid: id, noteType: "markdown" });
+    expect((c.updateNote as ReturnType<typeof vi.fn>).mock.calls[0][0].text).toBe("| H |\n| --- |\n| v |\n");
+  });
+
+  it("rows on a note that isn't a spreadsheet is refused; in a batch only that note fails", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote({ noteType: "markdown" }));
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_update({ uuid: id, rows: [["x"]] })).rejects.toThrow(/not a spreadsheet/);
+    const res = await h.notes_update_many({ updates: [{ uuid: id, rows: [["x"]] }] });
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { failed: Array<{ uuid: string }> }).failed.map((f) => f.uuid)).toContain(id);
+  });
+});

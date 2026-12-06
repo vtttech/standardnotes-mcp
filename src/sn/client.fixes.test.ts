@@ -375,3 +375,17 @@ describe("SN_NEW_NOTE_EDITOR", () => {
     expect(n.extra.editorIdentifier).toBeUndefined();
   });
 });
+
+describe("spreadsheet notes can't be edited as text", () => {
+  const SHEET = uuid(90);
+  const notes = [{ uuid: SHEET, title: "s", text: "{\"sheets\":[]}", noteType: "spreadsheet" as const }];
+
+  it("append and replace are refused, nothing is pushed", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await expect(client.appendNote({ uuid: SHEET, content: "x", position: "append" })).rejects.toThrow(/spreadsheet/);
+    await expect(
+      client.replaceInNote({ uuid: SHEET, replacements: [{ find: "sheets", replace: "x", useRegex: false, caseSensitive: true, replaceAll: true }] }),
+    ).rejects.toThrow(/spreadsheet/);
+    expect(vault.pushed.filter((i) => i.uuid === SHEET)).toEqual([]);
+  });
+});

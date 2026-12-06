@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - `notes_update` / `notes_update_many` take `editor`: move a note to a plugin editor by its identifier (such as `com.vtttech.frontmatter-editor`) without touching its text, so existing notes can be switched in bulk. Paid accounts only, since free accounts can't install custom plugins. Super notes are refused (their text isn't markdown). To go back to a built-in editor, set `noteType`.
 - `notes_get` shows the note's `editor` when it names one, so plugin notes (which read back as type `unknown`) can be told apart.
+- Spreadsheet notes (#26). `notes_create` / `notes_create_many` with `noteType: "spreadsheet"` take the cells as `rows` (one array per row) or as CSV, TSV or a markdown table in `text`, and write the spreadsheet editor's own format, so the sheet shows its data instead of an empty grid. Text cells are kept as text (dates and values like `007` aren't turned into numbers); plain numbers stay numbers; the grid grows past 75 x 26 when needed. `notes_get` returns a spreadsheet as `sheets` of rows of cells instead of the raw document. `notes_update` `rows` (or CSV in `text`) replaces the cells of the active sheet and keeps its other sheets and settings. Free accounts, which don't have the spreadsheet editor, get the cells as a markdown table in a plain-text note. Formulas are read back as `=...` but written as text.
+
+### Fixed
+- Asking for a spreadsheet note no longer creates an empty grid: the editor ignored the plain text it was given (#26).
+- `notes_append`, `notes_replace_in` and other text edits refuse spreadsheet notes instead of breaking the sheet; the error points to `notes_update` `rows`.
+- Changing a spreadsheet note to another type keeps its cells as a markdown table instead of leaving the editor's raw data in the note.
 
 ## [3.1.0] - 2026-12-06
 

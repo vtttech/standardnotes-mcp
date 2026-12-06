@@ -1,7 +1,14 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary, type NoteType } from "../sn/types.js";
-import { decideNoteType, noticeOnce } from "../sn/entitlement.js";
+import { decideNoteType, isPaid, noticeOnce } from "../sn/entitlement.js";
+import {
+  buildSpreadsheet,
+  gridFromText,
+  isSpreadsheetDocument,
+  readSpreadsheet,
+  toMarkdownTable,
+} from "../sn/spreadsheet.js";
 import { ToolError } from "../security/errors.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
 import { parseFrontmatter } from "../sn/frontmatter.js";
@@ -99,17 +106,38 @@ export const getInput = z.object({
 
 const tagsArraySchema = z.array(uuidSchema).max(64);
 
-export const createInput = z.object({
-  title: z.string().max(500),
-  text: z
-    .string()
-    .max(MAX_TEXT_BYTES)
-    .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
-      message: "text exceeds 10MB",
-    }),
-  noteType: noteTypeSchema.optional(),
-  tags: tagsArraySchema.optional(),
-});
+const cellSchema = z.union([z.string().max(32_000), z.number(), z.boolean(), z.null()]);
+const rowsSchema = z
+  .array(z.array(cellSchema).max(256))
+  .max(10_000)
+  .describe("Spreadsheet cells, one array per row (first row usually headers). Instead of rows you can give CSV in text");
+
+/** `rows` belongs to spreadsheets, and replaces `text`. */
+function checkRows(v: { rows?: unknown; noteType?: NoteType; text?: string }, ctx: z.RefinementCtx, textGiven: boolean): void {
+  if (v.rows === undefined) return;
+  if (v.noteType !== undefined && v.noteType !== "spreadsheet") {
+    ctx.addIssue({ code: "custom", path: ["rows"], message: "rows is only for spreadsheet notes (noteType=spreadsheet)" });
+  }
+  if (textGiven) {
+    ctx.addIssue({ code: "custom", path: ["rows"], message: "give the cells as rows or as CSV in text, not both" });
+  }
+}
+
+export const createInput = z
+  .object({
+    title: z.string().max(500),
+    text: z
+      .string()
+      .max(MAX_TEXT_BYTES)
+      .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
+        message: "text exceeds 10MB",
+      })
+      .default(""),
+    noteType: noteTypeSchema.optional(),
+    rows: rowsSchema.optional(),
+    tags: tagsArraySchema.optional(),
+  })
+  .superRefine((v, ctx) => checkRows(v, ctx, v.text !== ""));
 
 export const createManyInput = z.object({
   notes: z.array(createInput).min(1).max(50),
@@ -131,6 +159,7 @@ const updateFields = z.object({
   title: z.string().max(500).optional(),
   text: z.string().max(MAX_TEXT_BYTES).optional(),
   noteType: noteTypeSchema.optional(),
+  rows: rowsSchema.optional().describe("Spreadsheet notes: replaces all the cells of the active sheet (one array per row)"),
   editor: editorIdSchema
     .optional()
     .describe("Open the note in this plugin editor (its identifier, e.g. com.vtttech.frontmatter-editor); the text is unchanged. Not with noteType"),
@@ -155,6 +184,7 @@ function onlyTagChanges(v: UpdateFields): boolean {
     v.title === undefined &&
     v.text === undefined &&
     v.noteType === undefined &&
+    v.rows === undefined &&
     v.editor === undefined &&
     v.tags === undefined &&
     v.trashed === undefined &&
@@ -169,9 +199,10 @@ function checkUpdate(v: UpdateFields, ctx: z.RefinementCtx): void {
     ctx.addIssue({
       code: "custom",
       message:
-        "provide at least one of title, text, noteType, editor, addTags, removeTags, tags, trashed, archived, or pinned",
+        "provide at least one of title, text, rows, noteType, editor, addTags, removeTags, tags, trashed, archived, or pinned",
     });
   }
+  checkRows(v, ctx, v.text !== undefined);
   if (v.editor !== undefined && v.noteType !== undefined) {
     ctx.addIssue({
       code: "custom",
@@ -365,6 +396,86 @@ function noteTypeNotice(
   return noticeOnce(client, decideNoteType(requested, client.entitlement()).notice);
 }
 
+const SHEET_FREE_NOTICE =
+  "Saved as a plain-text note with the cells as a markdown table (this account uses the plain-text editor).";
+
+type CreateArgs = z.infer<typeof createInput>;
+
+/**
+ * The note to create. Spreadsheets get the editor's JSON document built from
+ * `rows` or from CSV / a markdown table in `text`; on accounts without the
+ * spreadsheet editor the cells become a markdown table in a plain-text note.
+ */
+function prepareCreate(
+  client: SnClient,
+  a: CreateArgs,
+): { input: Parameters<SnClient["createNote"]>[0]; sheetNotice?: string; sheet: boolean } {
+  const { rows, ...rest } = a;
+  if (a.noteType !== "spreadsheet" && rows === undefined) return { input: rest, sheet: false };
+  if (isPaid(client.entitlement())) {
+    const text =
+      rows === undefined && isSpreadsheetDocument(a.text) ? a.text : buildSpreadsheet(rows ?? gridFromText(a.text));
+    return { input: { ...rest, noteType: "spreadsheet", text }, sheet: true };
+  }
+  return {
+    input: { ...rest, noteType: "plain-text", text: toMarkdownTable(rows ?? gridFromText(a.text)) },
+    sheetNotice: noticeOnce(client, SHEET_FREE_NOTICE),
+    sheet: true,
+  };
+}
+
+/**
+ * The patch to apply, with spreadsheet cells turned into the editor's
+ * document. A spreadsheet's `text` is read as CSV or a markdown table; its
+ * other sheets and settings are kept. A spreadsheet changed to another type
+ * keeps its cells as a markdown table.
+ */
+async function prepareUpdate(
+  client: SnClient,
+  patch: UpdateFields,
+): Promise<{ patch: UpdateFields; notice?: string }> {
+  if (patch.rows === undefined && patch.noteType === undefined && patch.text === undefined) {
+    return { patch };
+  }
+  const { rows, ...rest } = patch;
+  const existing = await client.getNote(patch.uuid);
+  // Not found: the client reports it.
+  if (!existing) return { patch: rest };
+  const wasSheet = existing.noteType === "spreadsheet";
+  const staysSheet = wasSheet && (patch.noteType === undefined || patch.noteType === "spreadsheet");
+  const becomesSheet = !wasSheet && patch.noteType === "spreadsheet" && isPaid(client.entitlement());
+  if (staysSheet || becomesSheet) {
+    if (rows === undefined && patch.text === undefined) {
+      return becomesSheet
+        ? { patch: { ...rest, text: buildSpreadsheet(gridFromText(existing.text)) } }
+        : { patch: rest };
+    }
+    const text =
+      rows === undefined && isSpreadsheetDocument(patch.text ?? "")
+        ? patch.text
+        : buildSpreadsheet(rows ?? gridFromText(patch.text ?? ""), wasSheet ? existing.text : undefined);
+    return { patch: { ...rest, text } };
+  }
+  if (patch.noteType === "spreadsheet") {
+    const grid = rows ?? gridFromText(patch.text ?? existing.text);
+    return {
+      patch: { ...rest, noteType: "plain-text", text: toMarkdownTable(grid) },
+      notice: noticeOnce(client, SHEET_FREE_NOTICE),
+    };
+  }
+  if (rows !== undefined) {
+    throw new ToolError(
+      "not_a_spreadsheet",
+      `Note ${patch.uuid} is not a spreadsheet; rows only applies to spreadsheet notes.`,
+      "Pass noteType=spreadsheet to turn it into one, or send text instead.",
+    );
+  }
+  if (wasSheet && patch.text === undefined) {
+    return { patch: { ...rest, text: toMarkdownTable(gridFromText(existing.text)) } };
+  }
+  return { patch: rest };
+}
+
 function withNotices<T extends object>(
   result: T,
   notices: Array<string | undefined>,
@@ -441,6 +552,10 @@ export function registerNoteHandlers(
         const body = await client.getSection(uuid, section);
         return { uuid: note.uuid, title: note.title, section, body };
       }
+      if (note.noteType === "spreadsheet") {
+        const sheet = readSpreadsheet(note.text);
+        if (sheet) return { uuid: note.uuid, title: note.title, noteType: note.noteType, ...sheet };
+      }
       return {
         uuid: note.uuid,
         title: note.title,
@@ -451,17 +566,19 @@ export function registerNoteHandlers(
     },
     notes_create: async (raw: unknown) => {
       const args = createInput.parse(raw);
-      const uuid = await client.createNote(args);
+      const p = prepareCreate(client, args);
+      const uuid = await client.createNote(p.input);
       await client.sync();
-      return withNotices({ uuid }, [noteTypeNotice(client, args.noteType)]);
+      return withNotices({ uuid }, [p.sheet ? p.sheetNotice : noteTypeNotice(client, args.noteType)]);
     },
     notes_create_many: async (raw: unknown) => {
       const { notes } = createManyInput.parse(raw);
-      const created = await client.createNotesBatch(notes);
+      const prepared = notes.map((n) => prepareCreate(client, n));
+      const created = await client.createNotesBatch(prepared.map((p) => p.input));
       await client.sync();
       return withNotices(
         { created },
-        notes.map((n) => noteTypeNotice(client, n.noteType)),
+        prepared.map((p, i) => (p.sheet ? p.sheetNotice : noteTypeNotice(client, notes[i]?.noteType))),
       );
     },
     notes_update: async (raw: unknown) => {
@@ -477,12 +594,14 @@ export function registerNoteHandlers(
         );
         if (!decision.proceed) return decision.result;
       }
-      const delta = onlyTagChanges(args) ? {} : await client.updateNote(clientPatch(args));
+      const { patch, notice } = await prepareUpdate(client, args);
+      const delta = onlyTagChanges(patch) ? {} : await client.updateNote(clientPatch(patch));
       const tagged = await applyTagChanges(client, args.uuid, args.addTags, args.removeTags);
       await client.sync();
       return withNotices({ ok: true, ...delta, ...tagged }, [
-        args.noteType !== undefined && args.noteType !== existing?.noteType
-          ? noteTypeNotice(client, args.noteType)
+        notice,
+        patch.noteType !== undefined && patch.noteType !== existing?.noteType
+          ? noteTypeNotice(client, patch.noteType)
           : undefined,
       ]);
     },
@@ -520,12 +639,25 @@ export function registerNoteHandlers(
         );
         if (!decision.proceed) return decision.result;
       }
-      const patches = updates.filter((u) => !onlyTagChanges(u)).map(clientPatch);
+      const ready: UpdateFields[] = [];
+      const refused: Array<{ uuid: string; error: string }> = [];
+      const sheetNotices: Array<string | undefined> = [];
+      for (const u of updates) {
+        try {
+          const r = await prepareUpdate(client, u);
+          ready.push(r.patch);
+          sheetNotices.push(r.notice);
+        } catch (err) {
+          refused.push({ uuid: u.uuid, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      const patches = ready.filter((u) => !onlyTagChanges(u)).map(clientPatch);
       const result =
         patches.length > 0
           ? await client.updateNotesBatch(patches)
           : { updated: [] as string[], failed: [] as Array<{ uuid: string; error: string }> };
-      for (const u of updates) {
+      result.failed.push(...refused);
+      for (const u of ready) {
         if ((u.addTags?.length ?? 0) === 0 && (u.removeTags?.length ?? 0) === 0) continue;
         if (result.failed.some((f) => f.uuid === u.uuid)) continue;
         try {
@@ -538,7 +670,7 @@ export function registerNoteHandlers(
       await client.sync();
       return withNotices(
         { ok: result.failed.length === 0, ...result },
-        updates.map((u) => noteTypeNotice(client, u.noteType)),
+        [...sheetNotices, ...ready.map((u) => noteTypeNotice(client, u.noteType))],
       );
     },
     notes_delete_many: async (raw: unknown) => {
