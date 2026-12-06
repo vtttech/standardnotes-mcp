@@ -13,8 +13,11 @@ import type { TagScopeConfig } from "./sn/scope.js";
  *                            withheld from reads; deny wins over read
  *   SN_DELETE_ELICITATION=true  notes_delete asks the user to confirm first
  *                            (needs a client with elicitation support; without
- *                            it, delete stays immediate)
+ *                            it, deletes are refused)
  *   SN_TEMPLATES_TAG=Templates  folder holding template notes (default "Templates")
+ *   SN_SHARED_TEMPLATES=true  this client may use every template in that
+ *                            folder, even outside SN_READ_TAGS: read-only,
+ *                            through the template tools only
  *   SN_PERIODIC_TAG=Journal  optional folder new daily/weekly/monthly notes are filed under
  */
 export interface ServerConfig {
@@ -37,6 +40,13 @@ export interface ServerConfig {
   clientName: string | null;
   /** Folder (tag title or uuid) whose notes are templates. */
   templatesTag: string;
+  /**
+   * SN_SHARED_TEMPLATES: templates in templatesTag are usable even when they
+   * sit outside SN_READ_TAGS. They stay reachable only through templates_list
+   * and notes_create_from_template, are never writable, and denied folders
+   * and `ai: no-access` still hide them. Off by default.
+   */
+  sharedTemplates: boolean;
   /** Optional folder new periodic (daily/weekly/monthly) notes are filed under. */
   periodicTag: string | null;
 }
@@ -81,6 +91,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
         ? env.SN_CLIENT_NAME.trim()
         : null,
     templatesTag: trimmedOrNull(env.SN_TEMPLATES_TAG) ?? "Templates",
+    sharedTemplates: parseBool(env.SN_SHARED_TEMPLATES),
     periodicTag: trimmedOrNull(env.SN_PERIODIC_TAG),
   };
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
@@ -98,6 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     exportDir: config.exportDir,
     clientName: config.clientName,
     templatesTag: config.templatesTag,
+    sharedTemplates: config.sharedTemplates,
     periodicTag: config.periodicTag,
   });
   return config;

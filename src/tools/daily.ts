@@ -26,22 +26,21 @@ const DATE = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD")
   .optional()
-  .describe("Any day inside the period; defaults to today in SN_TIMEZONE (or the computer's timezone)");
+  .describe("YYYY-MM-DD, any day in the period; default today");
 
 const PERIOD = z
   .enum(["day", "week", "month"])
   .default("day")
   .describe("day = daily journal, week = ISO week (Mon–Sun), month = calendar month");
 
-export const dailyListInput = z.object({ date: DATE });
-export const dailyAppendInput = z.object({
-  content: z.string().min(1).max(1024 * 1024),
-  date: DATE,
-});
 export const periodicListInput = z.object({ period: PERIOD, date: DATE });
 export const periodicAppendInput = z.object({
   period: PERIOD,
-  content: z.string().min(1).max(1024 * 1024),
+  content: z
+    .string()
+    .min(1)
+    .max(1024 * 1024)
+    .describe("The text to add (this field is `content`, not `text`)"),
   date: DATE,
 });
 
@@ -129,23 +128,12 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
       uuid,
       created: true,
       ...(periodicTag !== null && tagUuid === null
-        ? { notices: [`Folder "${periodicTag}" (SN_PERIODIC_TAG) isn't visible, so the note was not filed under it.`] }
+        ? { notices: [`Tag "${periodicTag}" (SN_PERIODIC_TAG) isn't visible, so the note wasn't given it.`] }
         : {}),
     };
   };
 
   return {
-    // Back-compat aliases with the original response shape keys.
-    daily_list: async (raw: unknown) => {
-      const { date } = dailyListInput.parse(raw ?? {});
-      const r = await list("day", date);
-      return { date: r.label, timezone: r.timezone, count: r.count, notes: r.notes };
-    },
-    daily_append: async (raw: unknown) => {
-      const { content, date } = dailyAppendInput.parse(raw);
-      const r = await append("day", content, date);
-      return { ...r, date: r.label };
-    },
     periodic_list: async (raw: unknown) => {
       const { period, date } = periodicListInput.parse(raw ?? {});
       return list(period, date);

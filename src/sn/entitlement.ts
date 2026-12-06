@@ -118,7 +118,7 @@ export function degradedFeatures(e: Entitlement): string[] {
   if (isPaid(e)) return [];
   return [
     "Super and other non-plain editors: new notes are saved as plain text",
-    "Nested folders: folders can only be created at the top level",
+    "Nested tags: tags can only be created at the top level",
     "Smart Views: existing views can be read; use notes_query for new filters",
     "Native note links: [[wikilinks]] in note text are used instead",
     "Note history: only recent revisions are available",

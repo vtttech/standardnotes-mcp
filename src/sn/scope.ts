@@ -112,6 +112,65 @@ export function resolveScope(
   };
 }
 
+export interface ScopeEntryStatus {
+  /** The entry exactly as configured. */
+  entry: string;
+  /** Whether it matched a tag (by uuid or case-insensitive title). */
+  matched: boolean;
+}
+
+export interface ScopeReport {
+  readTags: ScopeEntryStatus[] | null;
+  denyTags: ScopeEntryStatus[];
+  /**
+   * Plain-language problems an operator should fix — e.g. a read entry that
+   * matches no tag. Empty when every entry resolved.
+   */
+  warnings: string[];
+}
+
+/**
+ * Per-entry resolution of the configured scope, for server_status and the
+ * startup instructions. Unmatched entries are skipped by resolveScope (a
+ * renamed tag shouldn't brick the server), which fails closed for reads but
+ * is invisible from the AI side: a client whose only read entry is
+ * misspelled just sees an empty vault. This makes that diagnosable.
+ * Entries come from the operator's config, so echoing them leaks nothing
+ * from the vault. null when no scope is configured.
+ */
+export function scopeReport(
+  tags: Map<string, DecryptedTag>,
+  scope: TagScopeConfig,
+): ScopeReport | null {
+  if (scope.readTags === null && scope.denyTags.length === 0) return null;
+  const status = (entry: string): ScopeEntryStatus => ({
+    entry,
+    matched: resolveTag(tags, entry) !== null,
+  });
+  const readTags = scope.readTags !== null ? scope.readTags.map(status) : null;
+  const denyTags = scope.denyTags.map(status);
+  const warnings: string[] = [];
+  if (readTags !== null) {
+    const missing = readTags.filter((s) => !s.matched).map((s) => s.entry);
+    if (missing.length > 0 && missing.length === readTags.length) {
+      warnings.push(
+        `No SN_READ_TAGS entry matches a tag in this vault (${missing.join(", ")}), so no notes are visible. Check the spelling against the tag names in Standard Notes.`,
+      );
+    } else if (missing.length > 0) {
+      warnings.push(
+        `SN_READ_TAGS entries that match no tag are ignored: ${missing.join(", ")}.`,
+      );
+    }
+  }
+  const missingDeny = denyTags.filter((s) => !s.matched).map((s) => s.entry);
+  if (missingDeny.length > 0) {
+    warnings.push(
+      `SN_DENY_TAGS entries that match no tag hide nothing: ${missingDeny.join(", ")}.`,
+    );
+  }
+  return { readTags, denyTags, warnings };
+}
+
 export function scopeAllows(scope: ResolvedScope | null, noteUuid: string): boolean {
   if (scope === null) return true;
   if (scope.deny.has(noteUuid)) return false;

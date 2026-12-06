@@ -45,7 +45,7 @@ import type {
 } from "./types.js";
 import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
-import { getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
+import { continuesBlock, getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
 import {
   evaluatePredicate,
@@ -56,7 +56,9 @@ import {
 import {
   resolveScope,
   scopeAllows,
+  scopeReport,
   type ResolvedScope,
+  type ScopeReport,
   type TagScopeConfig,
 } from "./scope.js";
 import { aiPolicyOf, type AiPolicy } from "./governance.js";
@@ -77,6 +79,16 @@ import {
   paidFeatureError,
   type Entitlement,
 } from "./entitlement.js";
+
+/** A template as notes_create_from_template sees it (see getTemplate). */
+export interface TemplateNote {
+  uuid: string;
+  title: string;
+  text: string;
+  noteType: NoteType;
+  /** The template's folders this client can see; empty when none. */
+  visibleTagUuids: string[];
+}
 
 export interface SnClient {
   listNotes(opts: {
@@ -233,6 +245,37 @@ export interface SnClient {
   entitlement(): Entitlement;
   /** uuids of the visible tags a visible note is filed under. */
   getNoteTagUuids(uuid: string): Promise<string[]>;
+  /**
+   * Notes filed under the templates folder: every tag whose uuid or title
+   * matches `tag`, at any depth, plus its subfolders. Unlike a normal tag
+   * filter, the folder itself may sit outside SN_READ_TAGS (on a free plan
+   * "Templates" cannot be nested under the scope root). By default only
+   * notes this client can already see are returned. With `shared`
+   * (SN_SHARED_TEMPLATES) templates outside SN_READ_TAGS are included too.
+   * Either way, denied folders and `ai: no-access` notes never appear, and
+   * trashed notes are skipped. null when no folder matches.
+   */
+  listTemplateNotes(tag: string, opts?: { shared?: boolean }): Promise<NoteSummary[] | null>;
+  /**
+   * One template from that same set, for notes_create_from_template: just
+   * what rendering needs, plus the template's folders this client can see
+   * (empty for a shared template outside its scope). Never exposes the
+   * template to any other tool, and nothing here can write to it. null when
+   * the note is not in the set.
+   */
+  getTemplate(
+    tag: string,
+    uuid: string,
+    opts?: { shared?: boolean },
+  ): Promise<TemplateNote | null>;
+  /**
+   * uuids of the SN_READ_TAGS roots that resolved, or null when no
+   * allowlist is configured. Lets a tool file a new note inside the scope
+   * when it has no other in-scope folder to use.
+   */
+  scopeRootUuids(): string[] | null;
+  /** How each SN_READ_TAGS / SN_DENY_TAGS entry resolved against the vault. */
+  scopeReport(): ScopeReport | null;
   /** Outgoing links, backlinks and unresolved [[wikilinks]] of one note. */
   getLinks(uuid: string): Promise<NoteLinks>;
   /**
@@ -538,10 +581,41 @@ async function authedCall<T>(
   }
 }
 
+/**
+ * What the next sync still has to decrypt. A sync only decrypts the items
+ * the server sent since the last one (plus earlier failures), not the whole
+ * vault, so large vaults stay fast. `full` forces every item to be
+ * decrypted: on the first sync of a state, and when an items key changes
+ * (items encrypted with it may now decrypt differently).
+ */
+interface PendingDecrypt {
+  full: boolean;
+  uuids: Set<string>;
+}
+const pendingDecrypts = new WeakMap<ClientState, PendingDecrypt>();
+
+function pendingFor(state: ClientState): PendingDecrypt {
+  let p = pendingDecrypts.get(state);
+  if (!p) {
+    p = { full: true, uuids: new Set() };
+    pendingDecrypts.set(state, p);
+  }
+  return p;
+}
+
+/** Stores a raw item from the server and queues it for decryption. */
+function storeRaw(state: ClientState, item: http.RawItem): void {
+  state.encryptedItemsRaw.set(item.uuid, item);
+  const p = pendingFor(state);
+  p.uuids.add(item.uuid);
+  if (item.content_type === "SN|ItemsKey") p.full = true;
+}
+
 /** Folds items the server sent back into the raw cache; deletions drop out of every cache. */
 function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
   for (const item of items) {
     if (item.deleted) {
+      if (state.itemsKeys.has(item.uuid)) pendingFor(state).full = true;
       state.encryptedItemsRaw.delete(item.uuid);
       state.notesCache.delete(item.uuid);
       state.tagsCache.delete(item.uuid);
@@ -549,15 +623,11 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
       state.itemsKeys.delete(item.uuid);
       continue;
     }
-    state.encryptedItemsRaw.set(item.uuid, item);
+    storeRaw(state, item);
   }
 }
 
 async function fullSync(state: ClientState): Promise<void> {
-  // Reset the failure counters at the top so a fix upstream (e.g. an
-  // items_key that arrives on a later page) doesn't leave stale entries.
-  state.decryptFailedNotes.clear();
-  state.decryptFailedTags.clear();
   let cursorToken: string | undefined;
   let syncToken: string | undefined = state.syncToken ?? undefined;
   // eslint-disable-next-line no-constant-condition
@@ -570,28 +640,37 @@ async function fullSync(state: ClientState): Promise<void> {
   }
   state.syncToken = syncToken ?? null;
 
-  // First pass: decrypt items_keys
-  let mostRecentTs = -Infinity;
-  for (const item of state.encryptedItemsRaw.values()) {
-    if (item.content_type !== "SN|ItemsKey") continue;
-    try {
-      const k = await decryptItemsKey(item, state.rootKey);
-      state.itemsKeys.set(k.uuid, k);
-      const ts = item.updated_at_timestamp ?? 0;
-      if (ts >= mostRecentTs) {
-        mostRecentTs = ts;
-        state.defaultItemsKeyUuid = k.uuid;
+  const pending = pendingFor(state);
+  const full = pending.full || state.itemsKeys.size === 0;
+
+  if (full) {
+    // Everything is decrypted again, so start the failure lists over.
+    state.decryptFailedNotes.clear();
+    state.decryptFailedTags.clear();
+
+    // First pass: decrypt items_keys
+    let mostRecentTs = -Infinity;
+    for (const item of state.encryptedItemsRaw.values()) {
+      if (item.content_type !== "SN|ItemsKey") continue;
+      try {
+        const k = await decryptItemsKey(item, state.rootKey);
+        state.itemsKeys.set(k.uuid, k);
+        const ts = item.updated_at_timestamp ?? 0;
+        if (ts >= mostRecentTs) {
+          mostRecentTs = ts;
+          state.defaultItemsKeyUuid = k.uuid;
+        }
+      } catch (err) {
+        logger.warn(`Failed to decrypt items_key ${item.uuid}`, {
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
-    } catch (err) {
-      logger.warn(`Failed to decrypt items_key ${item.uuid}`, {
-        message: err instanceof Error ? err.message : String(err),
-      });
     }
-  }
-  if (state.itemsKeys.size === 0) {
-    throw new Error(
-      "No items_key decrypted — likely wrong password or account not on protocol 004.",
-    );
+    if (state.itemsKeys.size === 0) {
+      throw new Error(
+        "No items_key decrypted — likely wrong password or account not on protocol 004.",
+      );
+    }
   }
 
   const itemsKeyBytesByUuid = new Map<string, Uint8Array>();
@@ -599,8 +678,29 @@ async function fullSync(state: ClientState): Promise<void> {
     itemsKeyBytesByUuid.set(u, k.itemsKey);
   }
 
+  // Which items to decrypt: all of them on a full pass; otherwise only those
+  // the server sent since the last sync, plus earlier failures (an items key
+  // that arrived since may fix them).
+  let toDecrypt: http.RawItem[];
+  if (full) {
+    toDecrypt = [...state.encryptedItemsRaw.values()];
+  } else {
+    const uuids = new Set([
+      ...pending.uuids,
+      ...state.decryptFailedNotes,
+      ...state.decryptFailedTags,
+    ]);
+    state.decryptFailedNotes.clear();
+    state.decryptFailedTags.clear();
+    toDecrypt = [];
+    for (const u of uuids) {
+      const item = state.encryptedItemsRaw.get(u);
+      if (item) toDecrypt.push(item);
+    }
+  }
+
   // Second pass: decrypt notes
-  for (const item of state.encryptedItemsRaw.values()) {
+  for (const item of toDecrypt) {
     if (item.content_type !== "Note") continue;
     try {
       const note = await decryptNote(item, itemsKeyBytesByUuid);
@@ -614,7 +714,7 @@ async function fullSync(state: ClientState): Promise<void> {
   }
 
   // Third pass: decrypt tags
-  for (const item of state.encryptedItemsRaw.values()) {
+  for (const item of toDecrypt) {
     if (item.content_type !== "Tag") continue;
     try {
       const tag = await decryptTag(item, itemsKeyBytesByUuid);
@@ -629,7 +729,7 @@ async function fullSync(state: ClientState): Promise<void> {
 
   // Fourth pass: decrypt smart views (saved searches). Non-fatal on failure —
   // a broken view shouldn't block vault access.
-  for (const item of state.encryptedItemsRaw.values()) {
+  for (const item of toDecrypt) {
     if (item.content_type !== "SN|SmartView") continue;
     try {
       const view = await decryptSmartView(item, itemsKeyBytesByUuid);
@@ -641,9 +741,13 @@ async function fullSync(state: ClientState): Promise<void> {
     }
   }
 
+  pending.full = false;
+  pending.uuids.clear();
+
   state.lastSyncAt = Date.now();
 
   logger.info("Sync complete", {
+    decrypted: full ? "all" : toDecrypt.length,
     notes: state.notesCache.size,
     tags: state.tagsCache.size,
     itemsKeys: state.itemsKeys.size,
@@ -660,12 +764,16 @@ async function fullSync(state: ClientState): Promise<void> {
   }
 }
 
+/** Characters of body text in list and search summaries (kept short: every
+ * listed note costs the AI context window). */
+const PREVIEW_CHARS = 120;
+
 function toSummary(n: DecryptedNote): NoteSummary {
   return {
     uuid: n.uuid,
     title: n.title,
     updatedAt: n.updatedAt,
-    preview: n.text.slice(0, 200),
+    preview: n.text.slice(0, PREVIEW_CHARS),
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
@@ -753,7 +861,7 @@ function buildClient(state: ClientState): SnClient {
     const retrieved = res.retrieved_items ?? [];
     applyRetrieved(state, retrieved);
     for (const saved of res.saved_items) {
-      state.encryptedItemsRaw.set(saved.uuid, saved);
+      storeRaw(state, saved);
     }
     if (retrieved.length > 0) state.lastSyncAt = 0;
     // More pages pending: keep the old token so the next fullSync
@@ -820,7 +928,7 @@ function buildClient(state: ClientState): SnClient {
     };
     if (cc.type === "sync_conflict" && cc.server_item && attempt < 1) {
       logger.info(`sync_conflict on note ${uuid} — refreshing and retrying`);
-      state.encryptedItemsRaw.set(uuid, cc.server_item);
+      storeRaw(state, cc.server_item);
       return submitNoteUpdate(uuid, merged, attempt + 1);
     }
     throw new Error(
@@ -1108,15 +1216,47 @@ function buildClient(state: ClientState): SnClient {
   const assertCanNestTags = (): void => {
     if (!isPaid(ent())) {
       throw paidFeatureError(
-        "Nested folders",
+        "Nested tags",
         ent(),
-        "Create the folder at the top level instead (omit `parent`).",
+        "Create the tag at the top level instead (omit `parent`).",
       );
     }
   };
 
   const currentScope = (): ResolvedScope | null =>
     resolveScope(state.tagsCache, state.scope);
+
+  /**
+   * Notes under the templates folder (see listTemplateNotes), or null when
+   * no non-denied folder matches `tag`. `shared` lifts only the
+   * SN_READ_TAGS allowlist: SN_DENY_TAGS, governance and trash still apply.
+   */
+  const templateSet = (tag: string, shared: boolean): DecryptedNote[] | null => {
+    const sc = currentScope();
+    const byUuid = state.tagsCache.get(tag);
+    const roots = (
+      byUuid
+        ? [byUuid]
+        : [...state.tagsCache.values()].filter(
+            (t) => t.title.toLowerCase() === tag.toLowerCase(),
+          )
+    ).filter((t) => sc === null || !sc.hiddenTags.has(t.uuid));
+    if (roots.length === 0) return null;
+    const noteUuids = new Set<string>();
+    for (const root of roots) {
+      for (const tu of subtreeTagUuids(state.tagsCache, root.uuid)) {
+        if (sc !== null && sc.hiddenTags.has(tu)) continue;
+        for (const r of state.tagsCache.get(tu)?.references ?? []) {
+          if (r.content_type === "Note") noteUuids.add(r.uuid);
+        }
+      }
+    }
+    const visible = (uuid: string): boolean =>
+      shared ? sc === null || !sc.deny.has(uuid) : scopeAllows(sc, uuid);
+    return [...state.notesCache.values()].filter(
+      (n) => noteUuids.has(n.uuid) && !n.trashed && visible(n.uuid) && aiReadable(n),
+    );
+  };
 
   const noteNotFound = (uuid: string): ToolError =>
     new ToolError(
@@ -1941,6 +2081,11 @@ function buildClient(state: ClientState): SnClient {
         const eol = text.includes("\r\n") ? "\r\n" : "\n";
         if (text === "") return content;
         if (position === "prepend") return content + eol + eol + text;
+        // Rows appended to a note that ends in a table join the table
+        // directly; a blank line between them would split it in two.
+        const trimmed = text.replace(/(\r?\n)+$/, "");
+        const lastLine = trimmed.split(/\r?\n/).pop();
+        if (continuesBlock(lastLine, content)) return trimmed + eol + content;
         const sep = text.endsWith("\n") ? eol : eol + eol;
         return text + sep + content;
       });
@@ -2504,6 +2649,44 @@ function buildClient(state: ClientState): SnClient {
                 (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
         )
         .map((t) => t.uuid);
+    },
+
+    async listTemplateNotes(tag, opts) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const set = templateSet(tag, opts?.shared === true);
+      if (set === null) return null;
+      return set
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .slice(0, 200)
+        .map(toSummary);
+    },
+
+    async getTemplate(tag, uuid, opts) {
+      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
+      const n = templateSet(tag, opts?.shared === true)?.find((t) => t.uuid === uuid);
+      if (!n) return null;
+      const sc = currentScope();
+      // Only folders this client could see anyway: a shared template's
+      // out-of-scope folders are never revealed or copied onto new notes.
+      const visibleTagUuids = [...state.tagsCache.values()]
+        .filter(
+          (t) =>
+            t.references.some((r) => r.uuid === uuid && r.content_type === "Note") &&
+            (sc === null ||
+              (!sc.hiddenTags.has(t.uuid) &&
+                (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
+        )
+        .map((t) => t.uuid);
+      return { uuid: n.uuid, title: n.title, text: n.text, noteType: n.noteType, visibleTagUuids };
+    },
+
+    scopeRootUuids() {
+      const sc = currentScope();
+      return sc?.allowRoots !== null && sc?.allowRoots !== undefined ? [...sc.allowRoots] : null;
+    },
+
+    scopeReport() {
+      return scopeReport(state.tagsCache, state.scope);
     },
 
     async getLinks(uuid) {

@@ -100,7 +100,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
 
 ## Paid features on a self-hosted server
 
-This MCP reads the account's plan from the roles your server reports (`meta.auth.roles`): `CORE_USER` alone means free, `PLUS_USER` or `PRO_USER` means paid. A fresh self-hosted account has no subscription, so it's treated as **free**: new notes are plain text, folders stay top-level, and [[wikilinks]] stand in for native note links (see the README's *Free vs paid* section).
+This MCP reads the account's plan from the roles your server reports (`meta.auth.roles`): `CORE_USER` alone means free, `PLUS_USER` or `PRO_USER` means paid. A fresh self-hosted account has no subscription, so it's treated as **free**: new notes are plain text, tags stay top-level, and [[wikilinks]] stand in for native note links (see the README's *Free vs paid* section).
 
 If you've given your account a subscription on your own server, following Standard Notes' self-hosting documentation, the server reports the paid role and paid features work here automatically. There's no setting in this MCP to override the plan, by design. Check what it detected with the `server_status` tool or the `sn://status` resource (`plan.standardNotes`).
 

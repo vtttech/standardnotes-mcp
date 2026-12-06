@@ -27,7 +27,8 @@ What this server does to protect the vault, by design:
 **Blast-radius controls (all opt-in via env)**
 - `SN_READ_ONLY=true` — write tools are not registered at all; the MCP client never sees them.
 - `SN_READ_TAGS` / `SN_DENY_TAGS` — tag-subtree read scope; out-of-scope notes are indistinguishable from nonexistent ones (no existence probing).
-- `SN_DELETE_ELICITATION=true` — deletions require interactive user confirmation. MCP clients that don't support elicitation fall back to deleting without asking; use `SN_READ_ONLY` where deletion must be impossible.
+- `SN_SHARED_TEMPLATES=true` — the one opt-in widening of `SN_READ_TAGS`: notes with the templates tag (`SN_TEMPLATES_TAG`) become readable to that client even outside its scope, but only through `templates_list` and `notes_create_from_template`. Every other read and every write still treats them as out of scope; `SN_DENY_TAGS`, `ai: no-access` and per-client `ai-<name>: no-access` still hide them; their out-of-scope tags are never revealed. Off by default. Anything filed in the templates tag is readable by clients that enable it.
+- `SN_DELETE_ELICITATION=true` — deletions require interactive user confirmation. If the MCP client can't show the prompt (no elicitation support, or the request fails), the delete is refused, never done silently. Use `SN_READ_ONLY` where deletion must be impossible.
 - `SN_ALLOW_EXPORT` — `vault_export` writes **decrypted plaintext to disk** and is therefore unregistered unless explicitly enabled; `SN_EXPORT_DIR` confines destinations.
 - Frontmatter AI governance (`ai: read-only` / `ai: no-access`, plus per-client keys like `ai-claude: no-access`) is enforced in the client, not in prompts — refused content never enters the model's context. Client identity comes from operator-set `SN_CLIENT_NAME` (trusted) or the MCP handshake name (self-reported); a malicious client app is out of scope — that boundary requires separate SN credentials.
 
