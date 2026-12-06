@@ -4,6 +4,38 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-05
+
+### Changed
+- Faster syncs on large vaults: after the first sync, each sync decrypts only the notes, tags and Smart Views that changed since the last one (plus any that failed before), instead of the whole vault. A change to an items key still decrypts everything.
+- `standardnotes-mcp-login` now walks a new install through everything: after logging in it asks which AI clients to connect, then writes their config or shows the settings to paste. `--no-setup` (or a non-interactive run) logs in only.
+- Setup prints Lumo's settings field by field in the order of Lumo's Add MCP server form, each value flush left on its own line so it copies cleanly, instead of a JSON snippet.
+- Setup's closing tip points to the `server_status` tool (works in clients without resource support, such as Lumo).
+- Much less of the AI's context window used. The tool list the AI receives with every message is about 37% smaller (about 8,700 → 5,500 tokens): tighter tool and field descriptions that keep example phrases, the order of steps and "use X instead" pointers, a short working guide in the startup instructions, and no repeated uuid regex, `$schema` or default `execution` fields in the schemas (inputs are still validated in full). Tool results are compact JSON, and note flags (trashed, archived, pinned, locked, protected) appear only when true.
+- Smaller default results: `notes_list` and `smartviews_notes` return 25 notes (was 50), `notes_search` returns 3 snippets per note (was 10), and note previews are 120 characters (was 200). The AI can still ask for more (`limit` up to 200, `maxMatchesPerHit` up to 50). On a real vault a default list is about 57% smaller and a default search about 64% smaller.
+- Setup no longer asks for each app's name: it keeps the name already in the app's config or uses the app's default, and explains names once in the summary. Only "Other" asks.
+- Pressing Enter at setup's app list now connects the apps found on this computer instead of skipping; type 0 to skip.
+
+### Fixed
+- The printed Claude Code command put `--env` after the server path, where it could be passed to the server instead of to `claude`, and had no scope, so the server was added only for the current folder. It now uses `claude mcp add --scope user --env ... standardnotes-mcp -- <node> <server>`.
+- `SN_EMAIL` no longer has to match the capitals used at login: the stored session is found whatever the case (`Me@example.com` and `me@example.com` are the same account), and logging in again with different capitals updates the existing session instead of adding a second one. The email sent to Standard Notes is unchanged, so existing logins keep working.
+- Re-running setup no longer drops settings added by hand to a client's config (such as `SN_DENY_TAGS` or `SN_READ_ONLY`); only the email, client name and tag scope are replaced.
+- Frontmatter edits no longer bring back the heading bug. Standard Notes doesn't read frontmatter, so a line directly above the closing `---` displays as a heading; a blank line before the fence prevents that. `notes_frontmatter` now adds new keys above that blank line instead of below it, keeps it when deleting a key, and includes it when creating a new frontmatter block.
+- Appending table rows (`notes_append`, with or without `section`) no longer inserts a blank line that splits the table in two.
+- Templates work with a tag scope. The Templates tag may sit outside `SN_READ_TAGS` (on a free plan it can't be nested under the scope tag); templates tagged with both it and an in-scope tag are offered. Templates outside the scope stay hidden, denied tags never match, and the out-of-scope tag is still not listed or copied onto new notes.
+- `SN_DELETE_ELICITATION=true` now fails closed: when the AI app can't show the confirmation prompt, the delete is refused with reason `confirmation_unavailable` instead of going ahead without asking.
+
+### Added
+- `SN_SHARED_TEMPLATES=true` (opt-in, per client): use every note with the templates tag even when it sits outside the client's `SN_READ_TAGS` scope, so AIs with different scopes can share one set of templates on a free plan without retagging each template into each scope. Shared templates are read-only and reachable only through `templates_list` and `notes_create_from_template`; denied tags and `ai: no-access` still hide them. `server_status` reports the setting.
+- `notes_create_from_template` tags the new note with the client's scope tag when the template brings no usable tag, and asks for one (`tag_required`) when the scope has several.
+- Setup finds Claude Desktop, Claude Code and Cursor on this computer, marks them in the app list, and connects them when you press Enter (type 0 to skip).
+- Setup can add the server to Claude Code itself (`claude mcp add --scope user`, so it works in every project), replacing an existing entry; it falls back to printing the command.
+- Setup asks which tags each AI client may see, checks the names against your vault (listing your tags, matching case-insensitively), and writes them as `SN_READ_TAGS`. Enter means the whole vault; when re-running for a client that already has tags set, Enter keeps them and `all` removes the limit.
+- `server_status` / `sn://status` report which `SN_READ_TAGS` and `SN_DENY_TAGS` entries matched a tag, with warnings for any that didn't, and those warnings are included in the instructions the AI receives at startup (#18).
+
+### Removed
+- `daily_list` and `daily_append`. Use `periodic_list` and `periodic_append`, which default to the daily journal when no period is given.
+
 ## [3.0.1] - 2026-12-05
 
 Fixes for installing from npm.

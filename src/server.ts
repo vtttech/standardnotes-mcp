@@ -3,6 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { logger } from "./security/logger.js";
 import { isToolError } from "./security/errors.js";
+import { makeDeleteConfirmer } from "./confirmDelete.js";
+import { compactResult, installSlimToolList } from "./slimTools.js";
 import { loadConfig } from "./config.js";
 import { VERSION } from "./version.js";
 import { createClientFromSession } from "./sn/client.js";
@@ -41,8 +43,6 @@ import {
   smartviewsNotesInput,
 } from "./tools/smartviews.js";
 import {
-  dailyAppendInput,
-  dailyListInput,
   periodicAppendInput,
   periodicListInput,
   registerDailyHandlers,
@@ -95,7 +95,8 @@ export async function startServer(): Promise<void> {
   const plan = client.entitlement().plan;
   const instructions = [
     "Standard Notes MCP: end-to-end encrypted vault. All content is decrypted locally; the server only ever sees ciphertext.",
-    "Prefer notes_search to find notes before reading or editing; prefer notes_append / notes_replace_in over notes_update for targeted edits.",
+    "How to work: (1) find the note with notes_search (or notes_list for a tag) to get its uuid; (2) read it with notes_get (format=outline first for long notes); (3) edit with notes_append to add text or notes_replace_in to change text, and use notes_update only to replace the whole note. Tools take uuids, not titles: get tag uuids from tags_list. Deletes go to trash unless the user explicitly asks for permanent deletion.",
+    "Note flags (trashed, archived, pinned, locked, protected) appear in results only when true.",
     config.readOnly
       ? "READ-ONLY mode is active: write tools are not available."
       : null,
@@ -103,14 +104,19 @@ export async function startServer(): Promise<void> {
       ? "A tag-based read scope is active: notes and tags outside the scope are hidden and appear as not found."
       : null,
     config.deleteElicitation
-      ? "Deletions require user confirmation via elicitation."
+      ? "Deletions require the user's confirmation; if the confirmation prompt cannot be shown, deletes are refused with reason confirmation_unavailable."
       : null,
+    // Surface scope entries that match no tag (issue #18): otherwise a
+    // misspelled SN_READ_TAGS silently leaves the AI looking at nothing.
+    ...(client.scopeReport()?.warnings ?? []).map(
+      (w) => `Scope configuration problem: ${w} Tell the user if they ask why notes are missing.`,
+    ),
     config.governance
       ? 'Frontmatter AI governance is enforced: notes with "ai: read-only" cannot be modified, "ai: no-access" notes are hidden entirely, and per-client keys like "ai-claude: no-access" apply to matching clients only.'
       : null,
     plan === "paid"
       ? null
-      : "This account is on the free Standard Notes plan (or its plan could not be confirmed). Paid Standard Notes features are not created on its behalf: new notes are plain text, folders stay top-level, and [[wikilinks]] stand in for native note links. A tool refusing with reason paid_feature means exactly that; tell the user it is a paid Standard Notes feature and offer the suggested alternative.",
+      : "This account is on the free Standard Notes plan (or its plan could not be confirmed). Paid Standard Notes features are not created on its behalf: new notes are plain text, tags stay top-level (no nesting), and [[wikilinks]] stand in for native note links. A tool refusing with reason paid_feature means exactly that; tell the user it is a paid Standard Notes feature and offer the suggested alternative.",
   ]
     .filter((s): s is string => s !== null)
     .join(" ");
@@ -123,34 +129,21 @@ export async function startServer(): Promise<void> {
     { instructions },
   );
 
+  // Fails closed: see makeDeleteConfirmer.
+  const askToDelete = makeDeleteConfirmer(server.server);
+
   const confirmDelete = config.deleteElicitation
-    ? async (note: { uuid: string; title: string }): Promise<boolean> => {
-        try {
-          const res = await server.server.elicitInput({
-            message: `Delete note "${note.title}" (${note.uuid})? Trash is recoverable; permanent delete is not.`,
-            requestedSchema: { type: "object", properties: {} },
-          });
-          return res.action === "accept";
-        } catch {
-          // Client without elicitation support: fall back to immediate
-          // delete (documented behavior).
-          return true;
-        }
-      }
+    ? (note: { uuid: string; title: string }): Promise<boolean> =>
+        askToDelete(
+          `Delete note "${note.title}" (${note.uuid})? Trash is recoverable; permanent delete is not.`,
+        )
     : undefined;
 
   const confirmBatchDelete = config.deleteElicitation
-    ? async (count: number, permanent: boolean): Promise<boolean> => {
-        try {
-          const res = await server.server.elicitInput({
-            message: `Delete ${count} note(s)${permanent ? " PERMANENTLY (irreversible)" : " (to trash)"}?`,
-            requestedSchema: { type: "object", properties: {} },
-          });
-          return res.action === "accept";
-        } catch {
-          return true;
-        }
-      }
+    ? (count: number, permanent: boolean): Promise<boolean> =>
+        askToDelete(
+          `Delete ${count} note(s)${permanent ? " PERMANENTLY (irreversible)" : " (to trash)"}?`,
+        )
     : undefined;
 
   const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
@@ -160,7 +153,10 @@ export async function startServer(): Promise<void> {
   const tk = registerTaskHandlers(client);
   const hist = registerHistoryHandlers(client);
   const lk = registerLinkHandlers(client);
-  const tpl = registerTemplateHandlers(client, config.templatesTag);
+  const tpl = registerTemplateHandlers(client, {
+    templatesTag: config.templatesTag,
+    shared: config.sharedTemplates,
+  });
 
   // In read-only mode, write tools are not registered at all — they don't
   // appear in tools/list, so the agent never tries them.
@@ -174,7 +170,6 @@ export async function startServer(): Promise<void> {
     "notes_delete",
     "notes_delete_many",
     "notes_frontmatter",
-    "daily_append",
     "periodic_append",
     "notes_task_toggle",
     "notes_revision_restore",
@@ -203,7 +198,7 @@ export async function startServer(): Promise<void> {
       try {
         const result = await fn(args);
         return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text" as const, text: compactResult(result) }],
         };
       } catch (err) {
         // ToolErrors carry a machine-readable reason + recovery hint so the
@@ -220,8 +215,6 @@ export async function startServer(): Promise<void> {
                     message: err.message,
                     recoveryHint: err.recoveryHint,
                   },
-                  null,
-                  2,
                 ),
               },
             ],
@@ -233,225 +226,213 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_list",
-    "Use this when the user asks what's in their notes, wants to browse a folder, or you need note uuids. Returns uuid/title/updatedAt/preview, most recently updated first. `tag` (UUID or title, e.g. \"work\") filters by folder; add includeDescendants=true to include child folders (SN sidebar behavior). Do NOT use to find notes by content — use notes_search.",
+    "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, preview. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags. To find notes by words in them, use notes_search instead.",
     listInput.shape,
     wrap(h.notes_list),
   );
   registerTool(
     "notes_stats",
-    "Use this for \"how many notes do I have\", vault size, note-type breakdown, or sync-health questions (cache age, decrypt failures). Read-only.",
+    "Counts and size of the vault (\"how many notes do I have\"), note types, and sync health (cache age, decrypt failures).",
     statsInput.shape,
     wrap(h.notes_stats),
   );
   registerTool(
     "notes_search",
-    "Use this whenever the user wants to FIND notes by content or keywords (\"find my notes about X\"). mode=text (default): every space-separated word must match title or body, small typos and similar titles are tolerated (fuzzy=false for exact words), best matches first (sort=updated for newest first); hits marked fuzzy matched only approximately; mode=regex: a single pattern, e.g. \"\\\\d{3}-\\\\d{4}\". Filters: tag, noteType, updatedAfter/updatedBefore (\"YYYY-MM-DD\" is interpreted in the user's timezone), includeTrashed. Returns snippet windows around each match, totalCount, and nextCursor — pass nextCursor back as `cursor` to page. Do NOT use to browse a folder — use notes_list with `tag`.",
+    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body; small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets, totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
     searchInput.shape,
     wrap(h.notes_search),
   );
   registerTool(
     "notes_get",
-    "Use this when the user wants to READ a specific note. Find the uuid first with notes_search or notes_list. format=content (default): uuid/title/text/noteType. format=full: adds tags, timestamps, flags. format=outline: heading map without the body — use before section edits on long notes. format=section: one heading's body (requires `section`, e.g. \"Projects::Alpha\").",
+    "Read one note (\"open my meeting notes\"). Needs the uuid: get it from notes_search or notes_list first. format: content (default: title, text, type), full (adds tags, timestamps, flags), outline (headings only; use first on long notes before a section edit), section (one heading's body; needs `section`, e.g. \"Projects::Alpha\").",
     getInput.shape,
     wrap(h.notes_get),
   );
   registerTool(
     "notes_create",
-    "Use this to create ONE new note (\"make a note about X\"). `title` and `text` required; `noteType` defaults to markdown on paid Standard Notes plans and plain-text on free ones (free accounts: other editor types are saved as plain text, super is refused); `tags` takes tag UUIDs from tags_list. Do NOT use for bulk import — use notes_create_many.",
+    "Create one new note (\"make a note about X\"). title and text required. noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. For several notes at once, use notes_create_many.",
     createInput.shape,
     wrap(h.notes_create),
   );
   registerTool(
     "notes_create_many",
-    "Use this to create several notes in a single sync push (bulk import, up to 50). Same fields as notes_create per entry. Returns created uuid+title pairs.",
+    "Create up to 50 notes in one go (bulk import). Each entry has the same fields as notes_create.",
     createManyInput.shape,
     wrap(h.notes_create_many),
   );
   registerTool(
     "notes_update",
-    "Use this to replace a note's whole body, rename it (`title`), change its type, replace its tag set (`tags`), archive/pin it, or restore it from trash (`trashed: false`). For small targeted edits — adding a line, fixing one string — do NOT resend the whole body; use notes_append or notes_replace_in instead. For the same change across many notes, use notes_update_many.",
+    "Replace a whole note: body (`text`), `title`, type, or its tags; also archive, pin, trash, or restore from trash (trashed=false). Careful: `tags` replaces ALL of the note's tags (use tags_attach / tags_detach to add or remove one). To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
     updateInput.shape,
     wrap(h.notes_update),
   );
   registerTool(
     "notes_update_many",
-    "Use this to apply patches to up to 50 notes in one sync push (\"archive all of these\", \"tag these 20 notes as done\"). Each entry is a notes_update-style patch with a uuid. Per-note failures are reported without aborting the rest.",
+    "Apply notes_update-style changes to up to 50 notes at once (\"archive all of these\"). Each entry needs a uuid. Failures are reported per note without stopping the rest.",
     updateManyInput.shape,
     wrap(h.notes_update_many),
   );
   registerTool(
     "notes_delete_many",
-    "Use this when the user asks to delete/trash several notes at once. Default moves to trash; permanent=true purges irreversibly — only when explicitly requested. Per-note failures reported without aborting the rest.",
+    "Delete several notes at once. Moves them to trash by default; permanent=true deletes forever and only when the user explicitly asks for permanent deletion. Failures are reported per note.",
     deleteManyInput.shape,
     wrap(h.notes_delete_many),
   );
   registerTool(
     "notes_append",
-    "Use this whenever the user wants to ADD text to an existing note (\"add X to my log\", \"append this to the meeting notes\") without rewriting it. Optional `section` targets a markdown heading (\"Log\" or \"Parent::Child\"): position=append (default) lands at the end of the section, position=prepend right under the heading. Without `section`, inserts at the end/start of the note. Plain-text/markdown notes only.",
+    "Add text to an existing note without rewriting it (\"add X to my log\", \"append this to the meeting notes\"). Needs the note uuid. `section` adds it under a heading (\"Log\", or \"Parent::Child\" for a sub-heading); position=append (default) adds at the end, prepend at the top (right under the heading). Plain-text and markdown notes only. To change existing text, use notes_replace_in.",
     appendInput.shape,
     wrap(h.notes_append),
   );
   registerTool(
     "notes_replace_in",
-    "Use this to CHANGE or FIX existing text inside one note (\"fix the typo\", \"rename X to Y everywhere in that note\"). Literal match by default; useRegex=true for patterns; per-rule caseSensitive/replaceAll. Rules run in order and each reports its replacement count. Plain-text/markdown notes only. Do NOT use to add new content — use notes_append.",
+    "Change or fix existing text in one note (\"fix the typo\", \"rename X to Y in that note\"). Needs the note uuid. Each rule finds text and replaces it; rules run in order. Literal text by default; useRegex=true for patterns; caseSensitive and replaceAll per rule. Reports how many replacements each rule made. Plain-text and markdown notes only. To add new text, use notes_append.",
     replaceInInput.shape,
     wrap(h.notes_replace_in),
   );
   registerTool(
     "notes_delete",
-    "Use this when the user asks to delete or trash a note. Default moves to trash (recoverable via notes_update trashed=false). permanent=true purges irreversibly — only when the user explicitly asks for permanent deletion. Do NOT use to remove a note from a folder — use tags_detach.",
+    "Delete one note (\"delete that note\"). Moves it to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. To take a note out of a tag without deleting it, use tags_detach.",
     deleteInput.shape,
     wrap(h.notes_delete),
   );
   registerTool(
     "tags_list",
-    "Use this to see the folder/tag structure (\"what folders do I have\") or to find a tag's uuid. Returns uuid/title/noteCount/parentUuid for every tag.",
+    "List all tags (users may call them folders): uuid, title, noteCount, parentUuid. Use it to find a tag's uuid, which other tools need.",
     tagsListInput.shape,
     wrap(t.tags_list),
   );
   registerTool(
     "tags_get",
-    "Use this to inspect one tag or folder: its title, parent folder, and the uuids of the notes filed under it.",
+    "One tag's details: title, parent, and the uuids of the notes that have it.",
     tagsGetInput.shape,
     wrap(t.tags_get),
   );
   registerTool(
     "tags_create",
-    "Use this to create a folder/tag (\"make a folder for X\"). Pass `parent` (tag UUID) to nest it under another folder — nesting is a paid Standard Notes feature, refused on free accounts. Creating a tag does not file any notes — use tags_attach for that.",
+    "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note; use tags_attach for that.",
     tagsCreateInput.shape,
     wrap(t.tags_create),
   );
   registerTool(
     "tags_update",
-    "Use this to rename a tag or move it in the folder hierarchy. `parent`: tag UUID to re-parent under (paid Standard Notes feature), null to move to the top level, omit to leave unchanged.",
+    "Rename a tag, or move it: `parent` = another tag's uuid (paid plans only), or null for the top level. Omit `parent` to leave it where it is.",
     tagsUpdateInput.shape,
     wrap(t.tags_update),
   );
   registerTool(
     "tags_delete",
-    "Use this ONLY when the user explicitly asks to delete a tag/folder. PERMANENT — tags have no trash state. The notes filed under it are not deleted.",
+    "Delete a tag permanently (tags have no trash). Only when the user explicitly asks to delete the tag. Its notes are not deleted.",
     tagsDeleteInput.shape,
     wrap(t.tags_delete),
   );
   registerTool(
     "tags_attach",
-    "Use this to file a note under a tag/folder (\"tag this note as work\"). Needs both uuids — find them with notes_search and tags_list.",
+    "Add a tag to a note (\"tag this as work\", \"file this under Projects\"). Needs the note uuid (notes_search) and the tag uuid (tags_list).",
     tagsAttachInput.shape,
     wrap(t.tags_attach),
   );
   registerTool(
     "tags_detach",
-    "Use this to remove a note from a tag/folder. The note itself is not deleted.",
+    "Remove a tag from a note (\"take this out of Projects\"). The note itself is kept.",
     tagsDetachInput.shape,
     wrap(t.tags_detach),
   );
   registerTool(
     "sync",
-    "Use this when results look stale — e.g. the user just edited notes in the Standard Notes app and doesn't see the changes — to force a full re-sync. Normally unnecessary: every write already syncs first.",
+    "Force a full re-sync when results look out of date, e.g. the user just edited notes in the Standard Notes app. Usually not needed: writes sync first.",
     syncInput.shape,
     wrap(t.sync),
   );
   registerTool(
     "notes_frontmatter",
-    "Use this to read or change a note's YAML frontmatter (the --- block at the top of markdown notes) — the structured metadata used for AI governance and organization. operation=get (all keys, or one `key`), set (`key` + `value`: string/number/boolean/string array), delete (`key`). Writes touch only the target key's lines; the rest of the block is preserved byte-for-byte. Note: `ai: read-only` / `ai: no-access` frontmatter governs what the AI may do with a note.",
+    "Read or change a note's YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
     frontmatterInput.shape,
     wrap(h.notes_frontmatter),
   );
   registerTool(
     "smartviews_list",
-    "Use this when the user asks about their Smart Views / saved searches (\"what views do I have\"). Returns uuid/title plus a readable summary of each view's filter. Smart Views are a paid Standard Notes feature; free accounts only have views from a past subscription — use notes_query for ad-hoc filters.",
+    "List the user's Smart Views (saved searches, \"what views do I have\") with a summary of each filter. Smart Views are a paid feature; free accounts only have views from a past subscription. For a one-off filter, use notes_query.",
     smartviewsListInput.shape,
     wrap(sv.smartviews_list),
   );
   registerTool(
     "smartviews_notes",
-    "Use this when the user wants the notes inside one of their Smart Views (\"show me my Action items view\"). `view` takes the view's uuid or title. The saved filter is evaluated locally against the decrypted vault. Returns matching note summaries with totalCount; page with limit/offset.",
+    "Notes in one Smart View (\"show my Action items view\"). `view`: uuid or title. Returns notes and totalCount; page with limit/offset.",
     smartviewsNotesInput.shape,
     wrap(sv.smartviews_notes),
   );
   registerTool(
     "notes_query",
-    "Use this for structured filtering that notes_search can't express — e.g. \"archived markdown notes\", \"untagged notes updated this month\", \"notes pinned or with 0 tags\". `predicate` is Standard Notes' Smart View predicate JSON: leaf {\"keypath\",\"operator\",\"value\"} or compound {\"operator\":\"and\"|\"or\",\"value\":[...]}. Keypaths: title, text, trashed, archived, pinned, noteType, tagsCount, plus frontmatter.<key> for YAML frontmatter properties (e.g. notes where frontmatter.status = \"active\", or frontmatter.tags includes \"client\"). Do NOT use for keyword search — use notes_search.",
+    "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a Standard Notes predicate (syntax under `predicate`). Not for finding words in notes: use notes_search.",
     notesQueryInput.shape,
     wrap(sv.notes_query),
   );
   registerTool(
-    "daily_list",
-    "Use this for \"what did I write/journal on <date>\". Returns the notes created on that date (defaults to today in the user's timezone), grouped by creation date.",
-    dailyListInput.shape,
-    wrap(d.daily_list),
-  );
-  registerTool(
-    "daily_append",
-    "Use this whenever the user says \"add this to my journal\" or \"journal about X\". Appends to today's \"Journal YYYY-MM-DD\" note, creating it if needed. Works on every plan as a normal note (the SN app's Daily Notebook view itself is a paid Standard Notes feature). `date` targets a past day, but only if a journal note already exists for it.",
-    dailyAppendInput.shape,
-    wrap(d.daily_append),
-  );
-  registerTool(
     "periodic_list",
-    "Use this for \"what did I write this week / this month\". Lists the notes created during the day, ISO week (Mon-Sun) or calendar month containing `date` (default today).",
+    "Notes created in a day, ISO week (Monday to Sunday) or calendar month (\"what did I write today\", \"my journal for Monday\", \"what did I write this week\"). period: day (default), week or month; `date` is any day in the period, default today.",
     periodicListInput.shape,
     wrap(d.periodic_list),
   );
   registerTool(
     "periodic_append",
-    "Use this for weekly or monthly notes (\"add this to my weekly note\", \"monthly goals\"). Appends to the period's note — \"Week 2026-W49\" or \"Month 2026-12\" (period=day gives the daily \"Journal YYYY-MM-DD\") — creating it for the current period if needed. A past period works only if its note already exists.",
+    "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default): today's \"Journal YYYY-MM-DD\"; week: \"Week 2026-W49\"; month: \"Month 2026-12\". Creates the note for the current period if needed; a past `date` works only if its note exists.",
     periodicAppendInput.shape,
     wrap(d.periodic_append),
   );
   registerTool(
     "notes_history",
-    "Use this when the user asks about a note's history or past versions (\"what did this note say last week\", \"undo my last edit\"). Lists the server-kept revisions of one note that the account's Standard Notes plan may view, newest first (free plans see recent revisions only).",
+    "List a note's past versions, newest first (\"what did this say last week\", \"undo my last edit\"). Free plans keep recent versions only.",
     historyInput.shape,
     wrap(hist.notes_history),
   );
   registerTool(
     "notes_revision_get",
-    "Use this to READ one past version of a note (from notes_history). Returns the decrypted title/text as of that revision. Read-only — to make it current again use notes_revision_restore.",
+    "Read one past version of a note (revisionUuid from notes_history). Read-only; to bring it back, use notes_revision_restore.",
     revisionGetInput.shape,
     wrap(hist.notes_revision_get),
   );
   registerTool(
     "notes_revision_restore",
-    "Use this to RESTORE a note to a past version (from notes_history). Replaces the current content with the revision's content; the current state is itself kept as a revision, so this is undoable.",
+    "Restore a note to a past version (revisionUuid from notes_history). The current text is saved as a version first, so this can be undone.",
     revisionRestoreInput.shape,
     wrap(hist.notes_revision_restore),
   );
   registerTool(
     "notes_tasks",
-    "Use this when the user asks about their to-dos (\"what's on my task list\", \"open tasks in the work folder\"). Finds markdown checkbox items (- [ ] / - [x]) across the vault, open tasks only by default. Each task carries its note uuid and line number — feed those to notes_task_toggle to check it off.",
+    "Find to-do checkboxes (- [ ] and - [x]) across notes (\"what's on my task list\"). Open tasks only unless includeDone. Each task has its note uuid and line number: pass both to notes_task_toggle to check it off.",
     tasksInput.shape,
     wrap(tk.notes_tasks),
   );
   registerTool(
     "notes_task_toggle",
-    "Use this to check off or uncheck a task found by notes_tasks. `uuid` and `line` come from the notes_tasks result. If it fails with task_not_found, re-run notes_tasks — the note changed since the listing.",
+    "Check off or uncheck one task from notes_tasks, using its uuid and line. If it fails with task_not_found, run notes_tasks again: the note changed.",
     taskToggleInput.shape,
     wrap(tk.notes_task_toggle),
   );
 
   registerTool(
     "notes_links",
-    "Use this to see how a note connects to others (\"what links to this note\", \"related notes\", \"what does this note reference\"). Returns outgoing links, backlinks (notes linking here), unresolved [[wikilinks]] (no matching note) and ambiguous ones (several notes share the title). Covers [[Title]] wikilinks in plain-text/markdown notes (every plan) and native Standard Notes links made in the app.",
+    "How a note connects to others (\"what links to this note\"): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links.",
     linksInput.shape,
     wrap(lk.notes_links),
   );
   registerTool(
     "notes_link",
-    "Use this to link one note to another (\"link this to my Project X note\"). Adds a [[Target Title]] wikilink to the source note (at the end, or under `section`), and on paid Standard Notes plans also a native note link that shows in the app's linked items. Both uuids required; skips links that already exist.",
+    "Link one note to another (\"link this to my Project X note\"): adds a [[Target Title]] wikilink to the source note (at the end, or under `section`), plus a native link on paid plans. Needs both uuids. Skips links that already exist.",
     linkInput.shape,
     wrap(lk.notes_link),
   );
 
   registerTool(
     "templates_list",
-    `Use this when the user mentions templates ("what templates do I have", "use my meeting template"). Lists the notes in the "${config.templatesTag}" folder, which act as templates.`,
+    `List the user's templates ("what templates do I have"): notes tagged "${config.templatesTag}"${config.sharedTemplates ? ", including ones outside this client's tag scope (read-only)" : ""}. Then use notes_create_from_template.`,
     templatesListInput.shape,
     wrap(tpl.templates_list),
   );
   registerTool(
     "notes_create_from_template",
-    `Use this to create a note from a template ("start today's standup from my template"). Fills {{date}}, {{time}}, {{datetime}}, {{title}}, {{week}}, {{month}}, {{year}} and any {{name}} given in \`vars\`; the note is filed in the template's folders (except "${config.templatesTag}") plus \`tags\`. Placeholders without a value are left as-is and listed in \`unfilled\`.`,
+    `Create a new note from a template ("start today's standup from my template"). \`template\`: uuid or title from templates_list. Fills {{date}} {{time}} {{datetime}} {{title}} {{week}} {{month}} {{year}}, and any {{name}} from \`vars\` (e.g. {"client": "Acme"}); unfilled placeholders are listed. The note gets the template's visible tags (not "${config.templatesTag}") plus \`tags\`; with a tag scope and none of those, the scope tag.`,
     createFromTemplateInput.shape,
     wrap(tpl.notes_create_from_template),
   );
@@ -469,7 +450,12 @@ export async function startServer(): Promise<void> {
         config.scope.readTags !== null || config.scope.denyTags.length > 0
           ? config.scope
           : null,
+      // Which scope entries actually matched a tag, plus warnings for the
+      // ones that didn't (issue #18). Resolved per call, so renaming a
+      // folder in Standard Notes shows up here after the next sync.
+      tagScopeStatus: client.scopeReport(),
       deleteElicitation: config.deleteElicitation,
+      sharedTemplates: config.sharedTemplates,
     };
     const ent = client.entitlement();
     return {
@@ -487,7 +473,7 @@ export async function startServer(): Promise<void> {
   // sn://status data is also available as a tool.
   registerTool(
     "server_status",
-    "Use this when the user asks which Standard Notes plan they are on (free or paid), which features are limited on their plan, whether the server is read-only or scoped to some folders, or about sync health. No arguments. Same data as the sn://status resource.",
+    "Server and account status (\"am I on the free plan\", \"why can't you see my notes\"): plan and its limits, read-only mode, tag scope and whether each entry matched a tag, sync health. Same as sn://status.",
     {},
     wrap(async () => statusPayload()),
   );
@@ -507,13 +493,13 @@ export async function startServer(): Promise<void> {
   server.resource(
     "tags",
     "sn://tags",
-    { description: "Every tag with its note count — uncapped snapshot of the folder structure" },
+    { description: "Every tag with its note count — uncapped snapshot of the tag structure" },
     async (uri) => ({
       contents: [
         {
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify(await client.listTags(), null, 2),
+          text: JSON.stringify(await client.listTags()),
         },
       ],
     }),
@@ -528,7 +514,7 @@ export async function startServer(): Promise<void> {
         {
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify(await statusPayload(), null, 2),
+          text: JSON.stringify(await statusPayload()),
         },
       ],
     }),
@@ -547,7 +533,7 @@ export async function startServer(): Promise<void> {
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: JSON.stringify(note, null, 2),
+            text: JSON.stringify(note),
           },
         ],
       };
@@ -604,7 +590,7 @@ export async function startServer(): Promise<void> {
 
   server.prompt(
     "inbox-triage",
-    "Find untagged notes and suggest which existing tags (folders) they belong in.",
+    "Find untagged notes and suggest which existing tags they belong in.",
     {},
     async () => {
       const [notes, tags] = await Promise.all([
@@ -635,6 +621,11 @@ export async function startServer(): Promise<void> {
       };
     },
   );
+
+  // Smaller tool list for the model's context window; see slimTools.ts.
+  if (!installSlimToolList(server)) {
+    logger.warn("Could not slim the tool list (MCP SDK internals changed); sending it unmodified");
+  }
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -15,7 +15,7 @@ export const linkInput = z.object({
     .string()
     .max(500)
     .optional()
-    .describe('Optional heading to put the [[wikilink]] under, e.g. "Related" or "Parent::Child"'),
+    .describe('Heading for the link, e.g. "Related"'),
 });
 
 // Second line of defence: the client never returns protected notes.

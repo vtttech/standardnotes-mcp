@@ -26,7 +26,7 @@ export const tagsUpdateInput = z
       .nullable()
       .optional()
       .describe(
-        "Set to a tag UUID to re-parent, or null to detach from the current parent",
+        "Tag uuid, or null for top level",
       ),
   })
   .refine((v) => v.title !== undefined || v.parent !== undefined, {

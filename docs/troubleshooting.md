@@ -2,7 +2,7 @@
 
 ### "No session found. Run `standardnotes-mcp-login` to authenticate first."
 
-The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. (Sessions saved by versions before 3.0.0 under the old name `mcp-standardnotes` are moved over automatically on first start.) Make sure `SN_EMAIL` matches the email you used at login **exactly** (case-sensitive on some OSes).
+The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. (Sessions saved by versions before 3.0.0 under the old name `mcp-standardnotes` are moved over automatically on first start.) Make sure `SN_EMAIL` is the email you used at login. Capitals don't matter (since 3.1.0), but spelling and spaces do. `standardnotes-mcp-login` again if in doubt.
 
 ### "Account is not on protocol 004..."
 
@@ -55,6 +55,14 @@ pgrep -a gnome-keyring-daemon || sudo apt install gnome-keyring libpam-gnome-key
 ```
 
 Then log out of the desktop and back in so PAM unlocks the `login` keyring. Over SSH (no PAM unlock) either run `standardnotes-mcp-login` from a desktop session instead, or export `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus` and unlock the keyring with `gnome-keyring-daemon --unlock`.
+
+### The AI sees no notes, or fewer than expected
+
+Ask it to run the `server_status` tool. Under `policy.tagScopeStatus` it lists each `SN_READ_TAGS` and `SN_DENY_TAGS` entry and whether it matched a tag, with a warning for any that did not. An entry that matches no tag is skipped: a misspelled `SN_READ_TAGS` leaves the AI seeing nothing, and a misspelled `SN_DENY_TAGS` hides nothing. Fix the spelling in the client config (or re-run `standardnotes-mcp-setup`, which checks tag names against your vault) and restart the client.
+
+### The AI says there are no templates
+
+With a tag scope (`SN_READ_TAGS`), templates outside that scope are hidden by default, and on a free plan the Templates tag usually is outside it. Either tag each template with the AI's tag as well (e.g. Templates + WSD), or add `SN_SHARED_TEMPLATES=true` to that AI's config and restart it. See [Templates with tag scopes](../README.md#templates-with-tag-scopes). Templates in an `SN_DENY_TAGS` tag or marked `ai: no-access` stay hidden either way.
 
 ### I want to switch accounts
 

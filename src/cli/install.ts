@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { storedAccounts } from "../sn/session.js";
 import { isMainModule } from "./isMain.js";
+import { claudeCodeAddArgs, shellQuote } from "./clients.js";
 
 /** Config key for this server in MCP client configs (renamed in 3.0.0). */
 export const SERVER_KEY = "standardnotes-mcp";
@@ -116,14 +117,26 @@ export async function pickEmail(): Promise<string> {
   return choice;
 }
 
+/**
+ * Env keys setup owns. On re-install these come only from the new entry
+ * (SN_READ_TAGS is removed when the new scope is the whole vault); every
+ * other key already in the client's config, such as a hand-added
+ * SN_DENY_TAGS or SN_READ_ONLY, is kept.
+ */
+export const MANAGED_ENV_KEYS = ["SN_EMAIL", "SN_CLIENT_NAME", "SN_READ_TAGS"] as const;
+
 export function buildEntry(
   paths: ResolvedPaths,
   email: string,
   clientName?: string,
+  readTags?: string[],
 ): InstallEntry {
   const env: Record<string, string> = { SN_EMAIL: email };
   if (clientName !== undefined && clientName !== "") {
     env.SN_CLIENT_NAME = clientName;
+  }
+  if (readTags !== undefined && readTags.length > 0) {
+    env.SN_READ_TAGS = readTags.join(",");
   }
   return {
     command: paths.node,
@@ -137,6 +150,36 @@ export function cursorConfigPath(): string {
   return join(homedir(), ".cursor", "mcp.json");
 }
 
+function envOf(entry: unknown): Record<string, string> {
+  if (typeof entry !== "object" || entry === null) return {};
+  const env = (entry as { env?: unknown }).env;
+  if (typeof env !== "object" || env === null) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The env of this server's existing entry in an mcpServers-style config
+ * (current key, else the pre-3.0.0 one), or null when there is none or the
+ * file can't be read. Used to offer the current folder scope as the default.
+ */
+export async function existingServerEnv(
+  configPath: string,
+): Promise<Record<string, string> | null> {
+  try {
+    const config = await readJsonOrEmpty(configPath);
+    const servers = config.mcpServers as Record<string, unknown> | undefined;
+    if (!servers) return null;
+    const entry = servers[SERVER_KEY] ?? servers[LEGACY_SERVER_KEY];
+    return entry === undefined ? null : envOf(entry);
+  } catch {
+    return null;
+  }
+}
+
 /** Merge a server entry into any mcpServers-style JSON config file. */
 export async function installJsonConfig(opts: {
   configPath: string;
@@ -148,9 +191,17 @@ export async function installJsonConfig(opts: {
   const config = await readJsonOrEmpty(opts.configPath);
   const servers =
     (config.mcpServers as Record<string, unknown> | undefined) ?? {};
+  const key = opts.serverKey ?? SERVER_KEY;
+  // Keep env settings setup doesn't manage (SN_DENY_TAGS, SN_READ_ONLY, ...)
+  // from the existing entry, so re-running setup never silently drops them.
+  const previousEnv = {
+    ...(!opts.serverKey ? envOf(servers[LEGACY_SERVER_KEY]) : {}),
+    ...envOf(servers[key]),
+  };
+  for (const k of MANAGED_ENV_KEYS) delete previousEnv[k];
   // Replace the pre-3.0.0 key rather than leaving a duplicate server.
   if (!opts.serverKey) delete servers[LEGACY_SERVER_KEY];
-  servers[opts.serverKey ?? SERVER_KEY] = opts.entry;
+  servers[key] = { ...opts.entry, env: { ...previousEnv, ...opts.entry.env } };
   config.mcpServers = servers;
   await writeFile(
     opts.configPath,
@@ -164,11 +215,12 @@ export async function installDesktop(opts: {
   email: string;
   paths: ResolvedPaths;
   clientName?: string;
+  readTags?: string[];
   configPath?: string;
 }): Promise<{ configPath: string; backup: string | null }> {
   return installJsonConfig({
     configPath: opts.configPath ?? desktopConfigPath(),
-    entry: buildEntry(opts.paths, opts.email, opts.clientName),
+    entry: buildEntry(opts.paths, opts.email, opts.clientName, opts.readTags),
   });
 }
 
@@ -176,17 +228,13 @@ export async function printCodeInstructions(
   paths: ResolvedPaths,
   email: string,
   clientName?: string,
+  readTags?: string[],
 ): Promise<void> {
-  const nameEnv =
-    clientName !== undefined && clientName !== ""
-      ? ` --env SN_CLIENT_NAME=${clientName}`
-      : "";
+  const args = claudeCodeAddArgs(paths, buildEntry(paths, email, clientName, readTags).env);
   process.stdout.write(
-    "For Claude Code, run this command (it shells out to the `claude` CLI):\n\n",
+    "For Claude Code, run this command (it uses the `claude` CLI):\n\n",
   );
-  process.stdout.write(
-    `  claude mcp add standardnotes-mcp "${paths.node}" "${paths.server}" --env SN_EMAIL=${email}${nameEnv}\n\n`,
-  );
+  process.stdout.write(`  claude ${args.map(shellQuote).join(" ")}\n\n`);
   process.stdout.write(
     "If you don't have the `claude` CLI installed, add the same JSON entry manually to ~/.claude.json under `mcpServers`.\n",
   );

@@ -9,12 +9,12 @@
     "id": "1475918140"
   },
   "websiteUrl": "https://github.com/vtttech/standardnotes-mcp#readme",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "standardnotes-mcp",
-      "version": "3.0.1",
+      "version": "3.1.0",
       "transport": {
         "type": "stdio"
       },

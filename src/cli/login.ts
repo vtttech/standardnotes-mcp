@@ -116,8 +116,22 @@ export async function runLogin(): Promise<string> {
 }
 
 // Don't auto-run when imported (e.g. from setup.ts).
+// Run directly, login continues into the guided setup (name each AI client,
+// write or print its MCP settings), so a new install needs this one command.
+// Skipped with --no-setup or when stdin isn't a terminal (scripts).
 if (isMainModule(import.meta.url)) {
-  runLogin().catch((err) => {
+  (async () => {
+    const email = await runLogin();
+    if (process.argv.includes("--no-setup") || process.stdin.isTTY !== true) {
+      process.stdout.write(
+        "Run `standardnotes-mcp-setup` to connect your AI clients.\n",
+      );
+      return;
+    }
+    process.stdout.write("\nNext: connect your AI clients.\n");
+    const { runSetup } = await import("./setup.js");
+    await runSetup({ email });
+  })().catch((err) => {
     // "Login failed" was already logged with its cause chain above.
     if (err instanceof Error && err.message !== "Login failed") {
       process.stderr.write(`${err.message}\n`);

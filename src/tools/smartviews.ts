@@ -10,8 +10,8 @@ export const smartviewsNotesInput = z.object({
     .string()
     .min(1)
     .max(256)
-    .describe("Smart view UUID or title (case-insensitive), e.g. \"Action items\""),
-  limit: z.number().int().min(1).max(200).default(50),
+    .describe("Smart View uuid or title"),
+  limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
 });
 
@@ -21,9 +21,9 @@ export const notesQueryInput = z.object({
   predicate: z
     .record(z.string(), z.unknown())
     .describe(
-      'SN predicate JSON. Leaf: {"keypath":"title","operator":"startsWith","value":"Weekly"}. Compound: {"operator":"and","value":[<leaf>, ...]}. Operators: =, !=, <, >, <=, >=, startsWith, includes, matches (regex), in, not, and, or. Keypaths: title, text, trashed, archived, pinned, noteType, tagsCount, created_at_timestamp, updated_at_timestamp, and frontmatter.<key> for YAML frontmatter fields (e.g. {"keypath":"frontmatter.status","operator":"=","value":"active"}; use includes for list fields like frontmatter.tags).',
+      'Leaf {"keypath","operator","value"} or {"operator":"and"|"or","value":[...]}. Operators: = != < > <= >= startsWith includes matches(regex) in not. Keypaths: title, text, trashed, archived, pinned, noteType, tagsCount, created_at_timestamp, updated_at_timestamp, frontmatter.<key> (includes for list values). E.g. {"keypath":"frontmatter.status","operator":"=","value":"active"}',
     ),
-  limit: z.number().int().min(1).max(200).default(50),
+  limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
 });
 

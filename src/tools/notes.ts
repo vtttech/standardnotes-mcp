@@ -13,7 +13,7 @@ export const uuidSchema = z.string().uuid();
 export const noteTypeSchema = z.enum(NOTE_TYPES);
 
 export const listInput = z.object({
-  limit: z.number().int().min(1).max(200).default(50),
+  limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
   includeTrashed: z.boolean().default(false),
   tag: z
@@ -26,7 +26,7 @@ export const listInput = z.object({
     .boolean()
     .default(false)
     .describe(
-      "When `tag` is set, also include notes filed under any descendant tag (SN folder behavior). Off by default.",
+      "Also include notes under child tags",
     ),
 });
 
@@ -38,17 +38,17 @@ export const searchInput = z.object({
     .min(1)
     .max(500)
     .describe(
-      'mode "text": every space-separated word must match the title or body (small typos tolerated unless fuzzy=false); results ranked by relevance. mode "regex": a single regular expression.',
+      'Words (text mode) or one regular expression (regex mode)',
     ),
   mode: z.enum(["text", "regex"]).default("text"),
   sort: z
     .enum(["relevance", "updated"])
     .optional()
-    .describe('Result order. Default: "relevance" in text mode (best matches first), "updated" in regex mode (newest first).'),
+    .describe('Default: relevance (text mode), updated (regex mode)'),
   fuzzy: z
     .boolean()
     .default(true)
-    .describe("Text mode: also match near-miss spellings and similar titles. false = exact words only."),
+    .describe("false = exact words only"),
   limit: z.number().int().min(1).max(100).default(20),
   cursor: z
     .string()
@@ -61,7 +61,7 @@ export const searchInput = z.object({
     .max(500)
     .default(100)
     .describe("Approximate characters of context around each match snippet"),
-  maxMatchesPerHit: z.number().int().min(1).max(50).default(10),
+  maxMatchesPerHit: z.number().int().min(1).max(50).default(3),
   tag: z
     .string()
     .min(1)
@@ -74,7 +74,7 @@ export const searchInput = z.object({
     .string()
     .optional()
     .describe(
-      'Only notes updated on/after this date. "YYYY-MM-DD" is interpreted in SN_TIMEZONE; full ISO datetimes are taken as-is.',
+      'YYYY-MM-DD (user\'s timezone) or ISO datetime',
     ),
   updatedBefore: z.string().optional(),
   includeTrashed: z.boolean().default(false),
@@ -86,7 +86,7 @@ export const getInput = z.object({
     .enum(["content", "full", "outline", "section"])
     .default("content")
     .describe(
-      "content: uuid/title/text/noteType. full: everything incl. tags, timestamps, flags. outline: heading map only, no body. section: one heading's body (requires `section`).",
+      "See tool description",
     ),
   section: z
     .string()
@@ -157,7 +157,7 @@ export const appendInput = z.object({
     .max(500)
     .optional()
     .describe(
-      'Markdown heading to target, as "Heading" or a path like "Parent::Child". Omit to insert at the start/end of the whole note.',
+      'Heading or "Parent::Child"; omit for the whole note',
     ),
 });
 
@@ -205,7 +205,7 @@ export const frontmatterInput = z
       .min(1)
       .max(128)
       .optional()
-      .describe("Frontmatter key, e.g. \"status\" or \"ai\". Omit for get to return all keys."),
+      .describe("Omit with get for all keys"),
     value: z
       .unknown()
       .optional()
