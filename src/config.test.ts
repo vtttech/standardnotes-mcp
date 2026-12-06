@@ -6,6 +6,7 @@ const KEYS = [
   "SN_READ_TAGS",
   "SN_DENY_TAGS",
   "SN_DELETE_ELICITATION",
+  "SN_DELETE_CONFIRM",
 ];
 
 describe("loadConfig", () => {
@@ -18,7 +19,7 @@ describe("loadConfig", () => {
     expect(c.readOnly).toBe(false);
     expect(c.scope.readTags).toBeNull();
     expect(c.scope.denyTags).toEqual([]);
-    expect(c.deleteElicitation).toBe(false);
+    expect(c.deleteConfirm).toBe("auto");
   });
 
   it("parses booleans liberally", () => {
@@ -26,9 +27,16 @@ describe("loadConfig", () => {
     expect(loadConfig({ SN_READ_ONLY: "1" }).readOnly).toBe(true);
     expect(loadConfig({ SN_READ_ONLY: "yes" }).readOnly).toBe(true);
     expect(loadConfig({ SN_READ_ONLY: "false" }).readOnly).toBe(false);
-    expect(loadConfig({ SN_DELETE_ELICITATION: "on" }).deleteElicitation).toBe(
-      true,
-    );
+    expect(loadConfig({ SN_DELETE_ELICITATION: "on" }).deleteConfirm).toBe("prompt");
+  });
+
+  it("reads SN_DELETE_CONFIRM, which wins over the older SN_DELETE_ELICITATION", () => {
+    expect(loadConfig({ SN_DELETE_CONFIRM: "off" }).deleteConfirm).toBe("off");
+    expect(loadConfig({ SN_DELETE_CONFIRM: "false" }).deleteConfirm).toBe("off");
+    expect(loadConfig({ SN_DELETE_CONFIRM: "prompt" }).deleteConfirm).toBe("prompt");
+    expect(loadConfig({ SN_DELETE_CONFIRM: "auto", SN_DELETE_ELICITATION: "true" }).deleteConfirm).toBe("auto");
+    expect(loadConfig({ SN_DELETE_CONFIRM: "off", SN_DELETE_ELICITATION: "true" }).deleteConfirm).toBe("off");
+    expect(loadConfig({ SN_DELETE_CONFIRM: "maybe" }).deleteConfirm).toBe("auto");
   });
 
   it("parses comma-separated tag lists with trimming", () => {

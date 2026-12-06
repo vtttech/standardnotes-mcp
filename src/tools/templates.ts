@@ -4,7 +4,7 @@ import type { NoteSummary } from "../sn/types.js";
 import { ToolError } from "../security/errors.js";
 import { isoWeek, resolveTimeZone, timeInZone, todayInZone } from "../sn/dates.js";
 import { renderTemplate } from "../sn/templates.js";
-import { decideNoteType } from "../sn/entitlement.js";
+import { decideNoteType, noticeOnce } from "../sn/entitlement.js";
 import { uuidSchema } from "./notes.js";
 
 export const templatesListInput = z.object({});
@@ -161,7 +161,7 @@ export function registerTemplateHandlers(client: SnClient, opts: TemplateOptions
         // {{date}}/{{time}} were filled in this zone (SN_TIMEZONE, else the computer's).
         timezone: tz,
         ...(unfilled.length > 0 ? { unfilled } : {}),
-        ...(decision.notice ? { notices: [decision.notice] } : {}),
+        ...(noticeOnce(client, decision.notice) ? { notices: [decision.notice as string] } : {}),
       };
     },
   };

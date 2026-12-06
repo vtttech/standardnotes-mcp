@@ -3,7 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { logger } from "./security/logger.js";
 import { isToolError } from "./security/errors.js";
-import { makeDeleteConfirmer } from "./confirmDelete.js";
+import { makeDeleteGuard } from "./confirmDelete.js";
 import { compactResult, installSlimToolList } from "./slimTools.js";
 import { loadConfig } from "./config.js";
 import { VERSION } from "./version.js";
@@ -103,9 +103,11 @@ export async function startServer(): Promise<void> {
     scoped
       ? "A tag-based read scope is active: notes and tags outside the scope are hidden and appear as not found."
       : null,
-    config.deleteElicitation
-      ? "Deletions require the user's confirmation; if the confirmation prompt cannot be shown, deletes are refused with reason confirmation_unavailable."
-      : null,
+    config.deleteConfirm === "off"
+      ? null
+      : config.deleteConfirm === "prompt"
+        ? "Deleting or trashing a note asks the user in the app's confirmation prompt; if the app can't show one, deletes are refused with reason confirmation_unavailable."
+        : "Deleting or trashing a note needs the user's OK. If a delete returns confirmationRequired, nothing was deleted: ask the user the question it gives, and only if they clearly say yes, repeat the call with its confirmToken. Never pass a confirmToken the user hasn't agreed to.",
     // Surface scope entries that match no tag (issue #18): otherwise a
     // misspelled SN_READ_TAGS silently leaves the AI looking at nothing.
     ...(client.scopeReport()?.warnings ?? []).map(
@@ -116,7 +118,7 @@ export async function startServer(): Promise<void> {
       : null,
     plan === "paid"
       ? null
-      : "This account is on the free Standard Notes plan (or its plan could not be confirmed). Paid Standard Notes features are not created on its behalf: new notes are plain text, tags stay top-level (no nesting), and [[wikilinks]] stand in for native note links. A tool refusing with reason paid_feature means exactly that; tell the user it is a paid Standard Notes feature and offer the suggested alternative.",
+      : "This account is on the free Standard Notes plan (or its plan couldn't be confirmed), and the tools adapt: new notes are plain text, tags stay top-level, and links are [[wikilinks]] in the text. These are normal; don't suggest upgrading or bring up paid plans unless the user asks. If a tool refuses with reason paid_feature, use the alternative it gives.",
   ]
     .filter((s): s is string => s !== null)
     .join(" ");
@@ -129,24 +131,12 @@ export async function startServer(): Promise<void> {
     { instructions },
   );
 
-  // Fails closed: see makeDeleteConfirmer.
-  const askToDelete = makeDeleteConfirmer(server.server);
+  // Every delete and trash asks the user first unless SN_DELETE_CONFIRM=off;
+  // see makeDeleteGuard.
+  const guardDelete =
+    config.deleteConfirm === "off" ? undefined : makeDeleteGuard(server.server, config.deleteConfirm);
 
-  const confirmDelete = config.deleteElicitation
-    ? (note: { uuid: string; title: string }): Promise<boolean> =>
-        askToDelete(
-          `Delete note "${note.title}" (${note.uuid})? Trash is recoverable; permanent delete is not.`,
-        )
-    : undefined;
-
-  const confirmBatchDelete = config.deleteElicitation
-    ? (count: number, permanent: boolean): Promise<boolean> =>
-        askToDelete(
-          `Delete ${count} note(s)${permanent ? " PERMANENTLY (irreversible)" : " (to trash)"}?`,
-        )
-    : undefined;
-
-  const h = registerNoteHandlers(client, { confirmDelete, confirmBatchDelete });
+  const h = registerNoteHandlers(client, { guardDelete });
   const t = registerTagHandlers(client);
   const sv = registerSmartViewHandlers(client);
   const d = registerDailyHandlers(client, config.periodicTag);
@@ -262,19 +252,19 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_update",
-    "Replace a whole note: body (`text`), `title`, type, or its tags; also archive, pin, trash, or restore from trash (trashed=false). Careful: `tags` replaces ALL of the note's tags (use tags_attach / tags_detach to add or remove one). To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
+    "Replace a whole note: body (`text`), `title`, type, or its tags; also archive, pin, trash, or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. trashed=true asks the user first, like notes_delete. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
     updateInput.shape,
     wrap(h.notes_update),
   );
   registerTool(
     "notes_update_many",
-    "Apply notes_update-style changes to up to 50 notes at once (\"archive all of these\"). Each entry needs a uuid. Failures are reported per note without stopping the rest.",
+    "Apply notes_update-style changes to up to 50 notes at once (\"archive all of these\"). Each entry needs a uuid; same fields as notes_update (addTags / removeTags for tags). Trashing asks the user first, like notes_delete. Failures are reported per note without stopping the rest.",
     updateManyInput.shape,
     wrap(h.notes_update_many),
   );
   registerTool(
     "notes_delete_many",
-    "Delete several notes at once. Moves them to trash by default; permanent=true deletes forever and only when the user explicitly asks for permanent deletion. Failures are reported per note.",
+    "Delete several notes at once. Moves them to trash by default; permanent=true deletes forever and only when the user explicitly asks for permanent deletion. Asks the user first: see notes_delete. Failures are reported per note.",
     deleteManyInput.shape,
     wrap(h.notes_delete_many),
   );
@@ -292,7 +282,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_delete",
-    "Delete one note (\"delete that note\"). Moves it to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. To take a note out of a tag without deleting it, use tags_detach.",
+    "Delete one note (\"delete that note\"). Moves it to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. The user must agree first: the app may show a prompt, or the call returns confirmationRequired with a question; ask it, and only on a clear yes call again with its confirmToken. To take a note out of a tag without deleting it, use tags_detach.",
     deleteInput.shape,
     wrap(h.notes_delete),
   );
@@ -352,7 +342,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "smartviews_list",
-    "List the user's Smart Views (saved searches, \"what views do I have\") with a summary of each filter. Smart Views are a paid feature; free accounts only have views from a past subscription. For a one-off filter, use notes_query.",
+    "List the user's Smart Views (saved searches, \"what views do I have\") with a summary of each filter. Free accounts usually have none. For a one-off filter, use notes_query.",
     smartviewsListInput.shape,
     wrap(sv.smartviews_list),
   );
@@ -454,7 +444,7 @@ export async function startServer(): Promise<void> {
       // ones that didn't (issue #18). Resolved per call, so renaming a
       // folder in Standard Notes shows up here after the next sync.
       tagScopeStatus: client.scopeReport(),
-      deleteElicitation: config.deleteElicitation,
+      deleteConfirm: config.deleteConfirm,
       sharedTemplates: config.sharedTemplates,
     };
     const ent = client.entitlement();

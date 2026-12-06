@@ -226,12 +226,13 @@ describe("tool input validation", () => {
     expect(res).toMatchObject({ notes: { total: 0 } });
   });
 
-  it("notes_update accepts tags-only change", async () => {
+  it("notes_update accepts a tags-only replace when replaceTags=true", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
     await h.notes_update({
       uuid: "11111111-1111-4111-8111-111111111111",
       tags: [],
+      replaceTags: true,
     });
     expect(c.updateNote).toHaveBeenCalled();
   });
@@ -461,15 +462,16 @@ describe("surgical edit tools", () => {
   });
 });
 
-describe("delete confirmation (SN_DELETE_ELICITATION)", () => {
+const decline = async () => ({ proceed: false as const, result: { ok: false, cancelled: true } });
+const accept = async () => ({ proceed: true as const });
+
+describe("delete confirmation (SN_DELETE_CONFIRM)", () => {
   const uuid = "11111111-1111-4111-8111-111111111111";
 
   it("cancels the delete when confirmation is declined", async () => {
     const c = fakeClient();
     (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
-    const h = registerNoteHandlers(c, {
-      confirmDelete: async () => false,
-    });
+    const h = registerNoteHandlers(c, { guardDelete: decline });
     const res = await h.notes_delete({ uuid });
     expect(res).toEqual({ ok: false, cancelled: true });
     expect(c.deleteNote).not.toHaveBeenCalled();
@@ -478,15 +480,48 @@ describe("delete confirmation (SN_DELETE_ELICITATION)", () => {
   it("deletes when confirmation is accepted", async () => {
     const c = fakeClient();
     (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
-    const confirmDelete = vi.fn(async () => true);
-    const h = registerNoteHandlers(c, { confirmDelete });
-    const res = await h.notes_delete({ uuid });
-    expect(confirmDelete).toHaveBeenCalled();
+    const guardDelete = vi.fn(accept);
+    const h = registerNoteHandlers(c, { guardDelete });
+    const res = await h.notes_delete({ uuid, confirmToken: "tok" });
+    expect(guardDelete).toHaveBeenCalledWith(
+      { tool: "notes_delete", notes: [{ uuid, title: fullNote().title }], permanent: false },
+      "tok",
+    );
     expect(c.deleteNote).toHaveBeenCalledWith(uuid, false);
     expect(res).toMatchObject({ ok: true });
   });
 
-  it("without confirmDelete, delete stays immediate", async () => {
+  it("trashing through notes_update asks too, and stops when declined", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const h = registerNoteHandlers(c, { guardDelete: decline });
+    expect(await h.notes_update({ uuid, trashed: true })).toEqual({ ok: false, cancelled: true });
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("restoring from trash or other updates don't ask", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const guardDelete = vi.fn(decline);
+    const h = registerNoteHandlers(c, { guardDelete });
+    await h.notes_update({ uuid, trashed: false });
+    await h.notes_update({ uuid, pinned: true });
+    expect(guardDelete).not.toHaveBeenCalled();
+    expect(c.updateNote).toHaveBeenCalledTimes(2);
+  });
+
+  it("notes_update_many asks once for the notes it would trash", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
+    const guardDelete = vi.fn(decline);
+    const h = registerNoteHandlers(c, { guardDelete });
+    const res = await h.notes_update_many({ updates: [{ uuid, trashed: true }, { uuid, pinned: true }] });
+    expect(res).toEqual({ ok: false, cancelled: true });
+    expect(guardDelete).toHaveBeenCalledTimes(1);
+    expect(c.updateNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("without a guard (SN_DELETE_CONFIRM=off), delete stays immediate", async () => {
     const c = fakeClient();
     (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(fullNote());
     const h = registerNoteHandlers(c);
@@ -518,9 +553,7 @@ describe("batch tools", () => {
 
   it("notes_delete_many respects batch confirmation decline", async () => {
     const c = fakeClient();
-    const h = registerNoteHandlers(c, {
-      confirmBatchDelete: async () => false,
-    });
+    const h = registerNoteHandlers(c, { guardDelete: decline });
     const res = await h.notes_delete_many({ uuids: [uuid] });
     expect(res).toEqual({ ok: false, cancelled: true });
     expect(c.deleteNotesBatch).not.toHaveBeenCalled();
@@ -532,16 +565,88 @@ describe("batch tools", () => {
       deleted: [uuid],
       failed: [{ uuid: "22222222-2222-4222-8222-222222222222", error: "not found" }],
     });
-    const confirmBatchDelete = vi.fn(async () => true);
-    const h = registerNoteHandlers(c, { confirmBatchDelete });
+    const guardDelete = vi.fn(accept);
+    const h = registerNoteHandlers(c, { guardDelete });
     const res = await h.notes_delete_many({
       uuids: [uuid, "22222222-2222-4222-8222-222222222222"],
     });
-    expect(confirmBatchDelete).toHaveBeenCalledWith(2, false);
+    expect(guardDelete.mock.calls[0]![0]).toMatchObject({ tool: "notes_delete_many", permanent: false });
+    expect(guardDelete.mock.calls[0]![0].notes).toHaveLength(2);
     expect(res).toMatchObject({
       ok: false,
       deleted: [uuid],
       failed: [{ uuid: "22222222-2222-4222-8222-222222222222", error: "not found" }],
     });
+  });
+});
+
+describe("notes_update tags", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const tagA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const tagB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+  function withTagMocks(): SnClient {
+    const c = fakeClient();
+    (c as unknown as Record<string, unknown>).attachTag = vi.fn(async () => undefined);
+    (c as unknown as Record<string, unknown>).detachTag = vi.fn(async () => undefined);
+    return c;
+  }
+
+  it("addTags and removeTags change only those tags, without rewriting the note", async () => {
+    const c = withTagMocks();
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_update({ uuid, addTags: [tagA], removeTags: [tagB] });
+    expect(c.attachTag).toHaveBeenCalledWith(uuid, tagA);
+    expect(c.detachTag).toHaveBeenCalledWith(uuid, tagB);
+    expect(c.updateNote).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ ok: true, addedTags: [tagA], removedTags: [tagB] });
+  });
+
+  it("tags (replace all) is refused without replaceTags=true", async () => {
+    const c = withTagMocks();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_update({ uuid, tags: [tagA] })).rejects.toThrow(/replaceTags=true/);
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("tags with replaceTags=true replaces, as before", async () => {
+    const c = withTagMocks();
+    const h = registerNoteHandlers(c);
+    await h.notes_update({ uuid, tags: [tagA], replaceTags: true });
+    expect(c.updateNote).toHaveBeenCalledWith(expect.objectContaining({ uuid, tags: [tagA] }));
+  });
+
+  it("can't mix tags with addTags / removeTags", async () => {
+    const h = registerNoteHandlers(withTagMocks());
+    await expect(
+      h.notes_update({ uuid, tags: [tagA], replaceTags: true, addTags: [tagB] }),
+    ).rejects.toThrow(/not both/);
+  });
+
+  it("notes_update_many applies addTags per note and reports failures per note", async () => {
+    const c = withTagMocks();
+    (c.detachTag as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("scope_orphan"));
+    const h = registerNoteHandlers(c);
+    const other = "22222222-2222-4222-8222-222222222222";
+    const res = await h.notes_update_many({
+      updates: [
+        { uuid, addTags: [tagA] },
+        { uuid: other, removeTags: [tagB] },
+      ],
+    });
+    expect(c.updateNotesBatch).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ ok: false, updated: [uuid], failed: [{ uuid: other, error: "scope_orphan" }] });
+  });
+});
+
+describe("free-plan notices", () => {
+  it("explains the plain-text fallback once per session, not on every note", async () => {
+    const c = fakeClient();
+    (c.entitlement as ReturnType<typeof vi.fn>).mockReturnValue({ plan: "free", roles: ["CORE_USER"] });
+    const h = registerNoteHandlers(c);
+    const first = await h.notes_create({ title: "a", text: "x", noteType: "markdown" });
+    const second = await h.notes_create({ title: "b", text: "y", noteType: "markdown" });
+    expect(first.notices?.[0]).toMatch(/plain-text note/);
+    expect(second.notices).toBeUndefined();
   });
 });

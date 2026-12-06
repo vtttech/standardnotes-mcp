@@ -1035,7 +1035,16 @@ function buildClient(state: ClientState): SnClient {
         throw new Error(`Tag ${uuid} not found`);
       }
     }
+    // Replacing tags only touches tags this client can see: a scoped client
+    // must not strip tags outside its scope that it doesn't know exist.
+    const sc = currentScope();
     for (const tag of state.tagsCache.values()) {
+      if (
+        sc !== null &&
+        (sc.hiddenTags.has(tag.uuid) || (sc.allowTags !== null && !sc.allowTags.has(tag.uuid)))
+      ) {
+        continue;
+      }
       const hasRef = tag.references.some((r) => r.uuid === noteUuid);
       if (desired.has(tag.uuid) && !hasRef) {
         await attachTagInternal(noteUuid, tag.uuid);

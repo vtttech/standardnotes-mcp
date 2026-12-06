@@ -29,7 +29,7 @@ export function registerHistoryHandlers(client: SnClient) {
             count: revisions.length,
             revisions,
             notice:
-              "Free Standard Notes plans show recent revisions only; longer note history is a paid Standard Notes feature.",
+              "Only recent revisions are available on this account.",
           };
     },
     notes_revision_get: async (raw: unknown) => {

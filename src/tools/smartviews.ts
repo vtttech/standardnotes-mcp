@@ -39,7 +39,7 @@ export function registerSmartViewHandlers(client: SnClient) {
         return {
           smartViews,
           notice:
-            "Smart Views are a paid Standard Notes feature, so this account has none. notes_query can run the same kind of filter on demand.",
+            "This account has no Smart Views. notes_query can run the same kind of filter on demand.",
         };
       }
       return { smartViews };

@@ -1,29 +1,31 @@
 import { logger } from "./security/logger.js";
 import type { TagScopeConfig } from "./sn/scope.js";
+import type { DeleteConfirmMode } from "./confirmDelete.js";
 
 /**
- * Startup configuration from environment variables. Everything here is an
- * opt-in safety rail — with no env vars set, behavior matches previous
- * releases exactly.
+ * Startup configuration from environment variables.
  *
  *   SN_READ_ONLY=true        write tools are not registered at all
  *   SN_READ_TAGS=a,b         only notes under these tags (and their subtree)
  *                            are readable; comma-separated titles or uuids
  *   SN_DENY_TAGS=secret      notes under these tags (and their subtree) are
  *                            withheld from reads; deny wins over read
- *   SN_DELETE_ELICITATION=true  notes_delete asks the user to confirm first
- *                            (needs a client with elicitation support; without
- *                            it, deletes are refused)
- *   SN_TEMPLATES_TAG=Templates  folder holding template notes (default "Templates")
- *   SN_SHARED_TEMPLATES=true  this client may use every template in that
- *                            folder, even outside SN_READ_TAGS: read-only,
+ *   SN_DELETE_CONFIRM=auto   deletes (and trashing) need the user's OK: the
+ *                            app's prompt when it has one, otherwise the AI
+ *                            asks in chat (default). prompt: app prompt only,
+ *                            refuse without one. off: no confirmation.
+ *                            SN_DELETE_ELICITATION=true (older name) = prompt.
+ *   SN_TEMPLATES_TAG=Templates  tag holding template notes (default "Templates")
+ *   SN_SHARED_TEMPLATES=true  this client may use every template with that
+ *                            tag, even outside SN_READ_TAGS: read-only,
  *                            through the template tools only
- *   SN_PERIODIC_TAG=Journal  optional folder new daily/weekly/monthly notes are filed under
+ *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
  */
 export interface ServerConfig {
   readOnly: boolean;
   scope: TagScopeConfig;
-  deleteElicitation: boolean;
+  /** How deletes are confirmed; see DeleteConfirmMode. */
+  deleteConfirm: DeleteConfirmMode;
   /** Frontmatter `ai:` governance enforcement. Default true; SN_GOVERNANCE=off disables. */
   governance: boolean;
   /**
@@ -38,16 +40,16 @@ export interface ServerConfig {
    * handshake name is used instead.
    */
   clientName: string | null;
-  /** Folder (tag title or uuid) whose notes are templates. */
+  /** Tag (title or uuid) whose notes are templates. */
   templatesTag: string;
   /**
    * SN_SHARED_TEMPLATES: templates in templatesTag are usable even when they
    * sit outside SN_READ_TAGS. They stay reachable only through templates_list
-   * and notes_create_from_template, are never writable, and denied folders
+   * and notes_create_from_template, are never writable, and denied tags
    * and `ai: no-access` still hide them. Off by default.
    */
   sharedTemplates: boolean;
-  /** Optional folder new periodic (daily/weekly/monthly) notes are filed under. */
+  /** Optional tag new periodic (daily/weekly/monthly) notes get. */
   periodicTag: string | null;
 }
 
@@ -59,6 +61,17 @@ function parseBool(raw: string | undefined): boolean {
   if (raw === undefined) return false;
   const v = raw.trim().toLowerCase();
   return v === "true" || v === "1" || v === "yes" || v === "on";
+}
+
+function parseDeleteConfirm(env: NodeJS.ProcessEnv): DeleteConfirmMode {
+  const raw = (env.SN_DELETE_CONFIRM ?? "").trim().toLowerCase();
+  if (["off", "false", "0", "no", "none"].includes(raw)) return "off";
+  if (raw === "prompt") return "prompt";
+  if (raw === "" && parseBool(env.SN_DELETE_ELICITATION)) return "prompt";
+  if (raw !== "" && raw !== "auto" && !["on", "true", "1", "yes"].includes(raw)) {
+    logger.warn(`SN_DELETE_CONFIRM "${raw}" not recognised; using auto (auto, prompt or off)`);
+  }
+  return "auto";
 }
 
 function parseTagList(raw: string | undefined): string[] {
@@ -79,7 +92,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       readTags: readTags.length > 0 ? readTags : null,
       denyTags,
     },
-    deleteElicitation: parseBool(env.SN_DELETE_ELICITATION),
+    deleteConfirm: parseDeleteConfirm(env),
     governance: !(govRaw === "off" || govRaw === "false" || govRaw === "0"),
     allowExport: parseBool(env.SN_ALLOW_EXPORT),
     exportDir:
@@ -103,7 +116,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
           denyTags: config.scope.denyTags,
         }
       : "none",
-    deleteElicitation: config.deleteElicitation,
+    deleteConfirm: config.deleteConfirm,
     governance: config.governance,
     allowExport: config.allowExport,
     exportDir: config.exportDir,

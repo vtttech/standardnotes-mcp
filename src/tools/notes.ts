@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary, type NoteType } from "../sn/types.js";
-import { decideNoteType } from "../sn/entitlement.js";
+import { decideNoteType, noticeOnce } from "../sn/entitlement.js";
 import { ToolError } from "../security/errors.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
 import { parseFrontmatter } from "../sn/frontmatter.js";
+import type { DeleteGuard } from "../confirmDelete.js";
 
 const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 
@@ -114,34 +115,76 @@ export const createManyInput = z.object({
   notes: z.array(createInput).min(1).max(50),
 });
 
-export const updateInput = z
-  .object({
-    uuid: uuidSchema,
-    title: z.string().max(500).optional(),
-    text: z.string().max(MAX_TEXT_BYTES).optional(),
-    noteType: noteTypeSchema.optional(),
-    tags: tagsArraySchema.optional(),
-    trashed: z
-      .boolean()
-      .optional()
-      .describe("Set true to trash the note, false to restore from trash"),
-    archived: z.boolean().optional().describe("Archive / unarchive the note"),
-    pinned: z.boolean().optional().describe("Pin / unpin the note"),
-  })
-  .refine(
-    (v) =>
-      v.title !== undefined ||
-      v.text !== undefined ||
-      v.noteType !== undefined ||
-      v.tags !== undefined ||
-      v.trashed !== undefined ||
-      v.archived !== undefined ||
-      v.pinned !== undefined,
-    {
-      message:
-        "provide at least one of title, text, noteType, tags, trashed, archived, or pinned",
-    },
+const confirmTokenSchema = z
+  .string()
+  .max(64)
+  .optional()
+  .describe("Only after the user said yes to a delete: the confirmToken from the previous call");
+
+const updateFields = z.object({
+  uuid: uuidSchema,
+  title: z.string().max(500).optional(),
+  text: z.string().max(MAX_TEXT_BYTES).optional(),
+  noteType: noteTypeSchema.optional(),
+  addTags: tagsArraySchema.optional().describe("Tag uuids to add; other tags stay"),
+  removeTags: tagsArraySchema.optional().describe("Tag uuids to remove; other tags stay"),
+  tags: tagsArraySchema
+    .optional()
+    .describe("Replaces ALL the note's tags; needs replaceTags=true. To add or remove one, use addTags / removeTags"),
+  replaceTags: z.boolean().optional().describe("Must be true when `tags` is given"),
+  trashed: z
+    .boolean()
+    .optional()
+    .describe("Set true to trash the note (asks the user first), false to restore from trash"),
+  archived: z.boolean().optional().describe("Archive / unarchive the note"),
+  pinned: z.boolean().optional().describe("Pin / unpin the note"),
+});
+
+type UpdateFields = z.infer<typeof updateFields>;
+
+function onlyTagChanges(v: UpdateFields): boolean {
+  return (
+    v.title === undefined &&
+    v.text === undefined &&
+    v.noteType === undefined &&
+    v.tags === undefined &&
+    v.trashed === undefined &&
+    v.archived === undefined &&
+    v.pinned === undefined
   );
+}
+
+function checkUpdate(v: UpdateFields, ctx: z.RefinementCtx): void {
+  const adds = (v.addTags?.length ?? 0) > 0 || (v.removeTags?.length ?? 0) > 0;
+  if (onlyTagChanges(v) && !adds) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "provide at least one of title, text, noteType, addTags, removeTags, tags, trashed, archived, or pinned",
+    });
+  }
+  if (v.tags !== undefined && v.replaceTags !== true) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["replaceTags"],
+      message:
+        "`tags` replaces ALL of the note's tags, so it needs replaceTags=true. To add or remove a tag, use addTags / removeTags instead",
+    });
+  }
+  if (v.tags !== undefined && adds) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["tags"],
+      message: "use either tags (replace all) or addTags / removeTags, not both",
+    });
+  }
+}
+
+const updateItem = updateFields.superRefine(checkUpdate);
+
+export const updateInput = updateFields
+  .extend({ confirmToken: confirmTokenSchema })
+  .superRefine(checkUpdate);
 
 export const appendInput = z.object({
   uuid: uuidSchema,
@@ -181,19 +224,22 @@ export const replaceInInput = z.object({
 export const deleteInput = z.object({
   uuid: uuidSchema,
   permanent: z.boolean().default(false),
+  confirmToken: confirmTokenSchema,
 });
 
 export const updateManyInput = z.object({
   updates: z
-    .array(updateInput)
+    .array(updateItem)
     .min(1)
     .max(50)
     .describe("One patch object per note, same fields as notes_update"),
+  confirmToken: confirmTokenSchema,
 });
 
 export const deleteManyInput = z.object({
   uuids: z.array(uuidSchema).min(1).max(50),
   permanent: z.boolean().default(false),
+  confirmToken: confirmTokenSchema,
 });
 
 export const frontmatterInput = z
@@ -253,12 +299,39 @@ export function refuseWrite(note: Note | NoteSummary, op: string): never {
 
 export interface NoteHandlerOptions {
   /**
-   * When set (SN_DELETE_ELICITATION=true), called before any delete with the
-   * note about to be deleted; returning false cancels the delete.
+   * Asks the user before deleting or trashing (see makeDeleteGuard). When
+   * absent, deletes go ahead unasked (SN_DELETE_CONFIRM=off, and tests).
    */
-  confirmDelete?: (note: Note) => Promise<boolean>;
-  /** Batch variant: called once with the count before a notes_delete_many. */
-  confirmBatchDelete?: (count: number, permanent: boolean) => Promise<boolean>;
+  guardDelete?: DeleteGuard;
+}
+
+/** Adds, then removes, tags one at a time through the scope-checked attach/detach. */
+async function applyTagChanges(
+  client: SnClient,
+  uuid: string,
+  add: string[] | undefined,
+  remove: string[] | undefined,
+): Promise<{ addedTags?: string[]; removedTags?: string[] }> {
+  for (const t of add ?? []) await client.attachTag(uuid, t);
+  for (const t of remove ?? []) await client.detachTag(uuid, t);
+  return {
+    ...(add && add.length > 0 ? { addedTags: add } : {}),
+    ...(remove && remove.length > 0 ? { removedTags: remove } : {}),
+  };
+}
+
+/** The fields client.updateNote understands. */
+function clientPatch(v: UpdateFields & { confirmToken?: string }): Parameters<SnClient["updateNote"]>[0] {
+  return {
+    uuid: v.uuid,
+    title: v.title,
+    text: v.text,
+    noteType: v.noteType,
+    tags: v.tags,
+    trashed: v.trashed,
+    archived: v.archived,
+    pinned: v.pinned,
+  };
 }
 
 
@@ -272,7 +345,7 @@ function noteTypeNotice(
   requested: NoteType | undefined,
 ): string | undefined {
   if (requested === undefined || requested === "super") return undefined;
-  return decideNoteType(requested, client.entitlement()).notice;
+  return noticeOnce(client, decideNoteType(requested, client.entitlement()).notice);
 }
 
 function withNotices<T extends object>(
@@ -379,9 +452,17 @@ export function registerNoteHandlers(
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "update");
       }
-      const delta = await client.updateNote(args);
+      if (opts.guardDelete && existing && args.trashed === true && !existing.trashed) {
+        const decision = await opts.guardDelete(
+          { tool: "notes_update", notes: [{ uuid: existing.uuid, title: existing.title }], permanent: false },
+          args.confirmToken,
+        );
+        if (!decision.proceed) return decision.result;
+      }
+      const delta = onlyTagChanges(args) ? {} : await client.updateNote(clientPatch(args));
+      const tagged = await applyTagChanges(client, args.uuid, args.addTags, args.removeTags);
       await client.sync();
-      return withNotices({ ok: true, ...delta }, [
+      return withNotices({ ok: true, ...delta, ...tagged }, [
         args.noteType !== undefined && args.noteType !== existing?.noteType
           ? noteTypeNotice(client, args.noteType)
           : undefined,
@@ -408,8 +489,34 @@ export function registerNoteHandlers(
       return { ok: true, ...result };
     },
     notes_update_many: async (raw: unknown) => {
-      const { updates } = updateManyInput.parse(raw);
-      const result = await client.updateNotesBatch(updates);
+      const { updates, confirmToken } = updateManyInput.parse(raw);
+      if (opts.guardDelete) {
+        const trashing: Array<{ uuid: string; title: string }> = [];
+        for (const u of updates.filter((x) => x.trashed === true)) {
+          const n = await client.getNote(u.uuid);
+          if (n && !n.trashed) trashing.push({ uuid: n.uuid, title: n.title });
+        }
+        const decision = await opts.guardDelete(
+          { tool: "notes_update_many", notes: trashing, permanent: false },
+          confirmToken,
+        );
+        if (!decision.proceed) return decision.result;
+      }
+      const patches = updates.filter((u) => !onlyTagChanges(u)).map(clientPatch);
+      const result =
+        patches.length > 0
+          ? await client.updateNotesBatch(patches)
+          : { updated: [] as string[], failed: [] as Array<{ uuid: string; error: string }> };
+      for (const u of updates) {
+        if ((u.addTags?.length ?? 0) === 0 && (u.removeTags?.length ?? 0) === 0) continue;
+        if (result.failed.some((f) => f.uuid === u.uuid)) continue;
+        try {
+          await applyTagChanges(client, u.uuid, u.addTags, u.removeTags);
+          if (!result.updated.includes(u.uuid)) result.updated.push(u.uuid);
+        } catch (err) {
+          result.failed.push({ uuid: u.uuid, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
       await client.sync();
       return withNotices(
         { ok: result.failed.length === 0, ...result },
@@ -417,28 +524,32 @@ export function registerNoteHandlers(
       );
     },
     notes_delete_many: async (raw: unknown) => {
-      const { uuids, permanent } = deleteManyInput.parse(raw);
-      if (opts.confirmBatchDelete) {
-        const confirmed = await opts.confirmBatchDelete(uuids.length, permanent);
-        if (!confirmed) {
-          return { ok: false, cancelled: true };
+      const { uuids, permanent, confirmToken } = deleteManyInput.parse(raw);
+      if (opts.guardDelete) {
+        const notes: Array<{ uuid: string; title: string }> = [];
+        for (const u of uuids) {
+          const n = await client.getNote(u);
+          notes.push({ uuid: u, title: n?.title ?? "(not found)" });
         }
+        const decision = await opts.guardDelete({ tool: "notes_delete_many", notes, permanent }, confirmToken);
+        if (!decision.proceed) return decision.result;
       }
       const result = await client.deleteNotesBatch(uuids, permanent);
       await client.sync();
       return { ok: result.failed.length === 0, permanent, ...result };
     },
     notes_delete: async (raw: unknown) => {
-      const { uuid, permanent } = deleteInput.parse(raw);
+      const { uuid, permanent, confirmToken } = deleteInput.parse(raw);
       const existing = await client.getNote(uuid);
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "delete");
       }
-      if (opts.confirmDelete && existing) {
-        const confirmed = await opts.confirmDelete(existing);
-        if (!confirmed) {
-          return { ok: false, cancelled: true };
-        }
+      if (opts.guardDelete && existing) {
+        const decision = await opts.guardDelete(
+          { tool: "notes_delete", notes: [{ uuid, title: existing.title }], permanent },
+          confirmToken,
+        );
+        if (!decision.proceed) return decision.result;
       }
       await client.deleteNote(uuid, permanent);
       await client.sync();

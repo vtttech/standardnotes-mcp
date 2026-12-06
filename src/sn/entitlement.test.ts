@@ -27,11 +27,12 @@ describe("decideNoteType", () => {
     for (const e of [free, unknown]) {
       const d = decideNoteType("markdown", e);
       expect(d.noteType).toBe("plain-text");
-      expect(d.notice).toMatch(/paid Standard Notes feature/);
+      expect(d.notice).toMatch(/plain-text note/);
+      expect(d.notice).not.toMatch(/paid|upgrade/i);
     }
   });
   it("refuses super on free plans", () => {
-    expect(() => decideNoteType("super", free)).toThrow(/paid Standard Notes feature/);
+    expect(() => decideNoteType("super", free)).toThrow(/isn.t available on this account/);
   });
 });
 

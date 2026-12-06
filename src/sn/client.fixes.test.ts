@@ -235,3 +235,27 @@ describe("scopeReport through the client (issue #18)", () => {
     expect(r?.warnings).toEqual(["SN_READ_TAGS entries that match no tag are ignored: Clients."]);
   });
 });
+
+describe("replacing tags under a tag scope", () => {
+  const NOTE = uuid(60);
+  const WSD_TAG = uuid(61);
+  const CLIENTS = uuid(62);
+  const PERSONAL = uuid(63);
+
+  it("leaves tags outside the scope on the note", async () => {
+    const { client, vault } = await clientFor(
+      [{ uuid: NOTE, title: "n", text: "x" }],
+      [
+        { uuid: WSD_TAG, title: "WSD", notes: [NOTE] },
+        { uuid: CLIENTS, title: "Clients", notes: [] },
+        { uuid: PERSONAL, title: "Personal", notes: [NOTE] },
+      ],
+      { scope: { readTags: ["WSD", "Clients"], denyTags: [] } },
+    );
+    await client.updateNote({ uuid: NOTE, tags: [CLIENTS] });
+    const pushedTags = vault.pushed.filter((i) => i.content_type === "Tag").map((i) => i.uuid);
+    expect(pushedTags).toContain(CLIENTS); // attached
+    expect(pushedTags).toContain(WSD_TAG); // detached: visible, not in the new list
+    expect(pushedTags).not.toContain(PERSONAL); // outside the scope: untouched
+  });
+});
