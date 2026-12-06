@@ -227,6 +227,18 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 - Manage keys with the `notes_frontmatter` tool or by hand in the app. An AI can't remove governance keys from a note it isn't allowed to edit.
 - `SN_GOVERNANCE=off` disables enforcement entirely (not recommended).
 
+### Frontmatter MD Editor plugin
+
+Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server, and works on any plan.
+
+Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
+
+```
+https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
+```
+
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor`.
+
 ## The security model — what each layer stops
 
 1. **The AI model** — fully bound. Refused content never enters its context; no prompt, injection, or persuasion changes what the server serves.
