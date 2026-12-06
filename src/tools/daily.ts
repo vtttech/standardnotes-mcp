@@ -36,7 +36,11 @@ const PERIOD = z
 export const periodicListInput = z.object({ period: PERIOD, date: DATE });
 export const periodicAppendInput = z.object({
   period: PERIOD,
-  content: z.string().min(1).max(1024 * 1024),
+  content: z
+    .string()
+    .min(1)
+    .max(1024 * 1024)
+    .describe("The text to add (this field is `content`, not `text`)"),
   date: DATE,
 });
 

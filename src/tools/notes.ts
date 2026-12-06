@@ -149,7 +149,7 @@ export const appendInput = z.object({
     .string()
     .min(1)
     .max(MAX_TEXT_BYTES)
-    .describe("Text to insert"),
+    .describe("The text to add (this field is `content`, not `text`)"),
   position: z.enum(["append", "prepend"]).default("append"),
   section: z
     .string()
