@@ -1,5 +1,7 @@
 # standardnotes-mcp
 
+[![npm](https://img.shields.io/npm/v/standardnotes-mcp)](https://www.npmjs.com/package/standardnotes-mcp) [![standardnotes-mcp MCP server](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp/badges/score.svg)](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp)
+
 A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client folder scopes and per-note rules enforced in the server, not by asking the AI nicely.
 
 **Built for free Standard Notes accounts.** Standard Notes includes end-to-end encryption on its free plan, so you get a private, AI-connected notes vault — with links, backlinks, ranked search, templates and weekly notes — without paying for a subscription. Paid Standard Notes features work when your account has them; this server never uses the API to unlock a paid feature for a free account.
@@ -323,6 +325,12 @@ From a [source checkout](#from-source):
 npm run typecheck && npm run lint && npm run build   # full gate
 npm run dev       # tsx watch
 ```
+
+## Listings
+
+- **npm:** [standardnotes-mcp](https://www.npmjs.com/package/standardnotes-mcp)
+- **Glama:** [vtttech/standardnotes-mcp](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp): browse the server's tools and check its quality score before installing.
+- **MCP Registry:** `io.github.vtttech/standardnotes-mcp`
 
 ## Troubleshooting & security
 
