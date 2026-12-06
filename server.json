@@ -35,7 +35,7 @@
         },
         {
           "name": "SN_READ_TAGS",
-          "description": "Optional folder scope: comma-separated folders the AI may see. Omit for the whole vault.",
+          "description": "Optional tag scope: comma-separated tags the AI may see. Omit for the whole vault.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

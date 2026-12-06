@@ -266,7 +266,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 |---|---|---|
 | `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
 | `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; snippets and paging | Free |
-| `notes_get` | Read one note: full content, an outline of its headings, or one heading's section | Free |
+| `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
 | `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
 | `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
 | `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
@@ -279,9 +279,9 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_create` / `notes_create_many` | Create one note, or up to 50 at once | Limited — plain text on free; Super refused |
+| `notes_create` / `notes_create_many` | Create one note, or up to 50 at once. Spreadsheets from `rows`, CSV or a markdown table | Limited — plain text on free (spreadsheets become a markdown table); Super refused |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `notes_update` / `notes_update_many` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); archive, pin, trash or restore | Limited — Super content read-only on free |
+| `notes_update` / `notes_update_many` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
@@ -335,6 +335,9 @@ Planned for the next release:
 |---|---|
 | Attachments: list names and types for everyone; open and read files on paid plans | List: Free / Open: Paid |
 | Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
+| Choose which tools each AI app gets (`SN_TOOLS`): a shorter tool list uses less of the AI's context and limits what it can do | Free and paid |
+| Link map: find notes nothing links to, and suggest related notes to link | Free and paid |
+| Create, edit and delete Smart Views (saved searches) | Paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |
 
 ## Auth lifecycle
