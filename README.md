@@ -338,6 +338,8 @@ Planned for the next release:
 | Choose which tools each AI app gets (`SN_TOOLS`): a shorter tool list uses less of the AI's context and limits what it can do | Free and paid |
 | Link map: find notes nothing links to, and suggest related notes to link | Free and paid |
 | Create, edit and delete Smart Views (saved searches) | Paid |
+| One-click install for Claude Desktop (a desktop extension bundle), so setup doesn't need a terminal | Free and paid |
+| Use from your phone: a remote mode protected by an access token, reached through a private tunnel, for AI apps that can connect to a server by web address (such as Lumo mobile, if Proton adds support, or a model you run yourself) | Free and paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |
 
 ## Auth lifecycle
