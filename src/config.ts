@@ -20,6 +20,8 @@ import type { DeleteConfirmMode } from "./confirmDelete.js";
  *                            tag, even outside SN_READ_TAGS: read-only,
  *                            through the template tools only
  *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
+ *   SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor  editor new notes open
+ *                            in when no type is asked for (any plan)
  */
 export interface ServerConfig {
   readOnly: boolean;
@@ -51,6 +53,8 @@ export interface ServerConfig {
   sharedTemplates: boolean;
   /** Optional tag new periodic (daily/weekly/monthly) notes get. */
   periodicTag: string | null;
+  /** SN_NEW_NOTE_EDITOR: editor identifier for new notes, or null for the type's default. */
+  newNoteEditor: string | null;
 }
 
 function trimmedOrNull(raw: string | undefined): string | null {
@@ -72,6 +76,17 @@ function parseDeleteConfirm(env: NodeJS.ProcessEnv): DeleteConfirmMode {
     logger.warn(`SN_DELETE_CONFIRM "${raw}" not recognised; using auto (auto, prompt or off)`);
   }
   return "auto";
+}
+
+/** An editor identifier like com.example.editor; anything else is ignored with a warning. */
+function parseEditorId(raw: string | undefined): string | null {
+  const v = trimmedOrNull(raw);
+  if (v === null) return null;
+  if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(v)) {
+    logger.warn(`SN_NEW_NOTE_EDITOR "${v}" is not an editor identifier (like com.example.editor); ignored`);
+    return null;
+  }
+  return v;
 }
 
 function parseTagList(raw: string | undefined): string[] {
@@ -106,6 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     templatesTag: trimmedOrNull(env.SN_TEMPLATES_TAG) ?? "Templates",
     sharedTemplates: parseBool(env.SN_SHARED_TEMPLATES),
     periodicTag: trimmedOrNull(env.SN_PERIODIC_TAG),
+    newNoteEditor: parseEditorId(env.SN_NEW_NOTE_EDITOR),
   };
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   logger.info("Server policy", {
@@ -124,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     templatesTag: config.templatesTag,
     sharedTemplates: config.sharedTemplates,
     periodicTag: config.periodicTag,
+    newNoteEditor: config.newNoteEditor,
   });
   return config;
 }

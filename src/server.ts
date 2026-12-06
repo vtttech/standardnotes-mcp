@@ -88,6 +88,7 @@ export async function startServer(): Promise<void> {
     // Read lazily — the handshake name only exists after connect.
     clientName: () =>
       config.clientName ?? server.server.getClientVersion()?.name ?? null,
+    newNoteEditor: config.newNoteEditor,
   });
 
   const scoped =

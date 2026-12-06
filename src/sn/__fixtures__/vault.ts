@@ -6,6 +6,7 @@
  */
 import { randomBytes, sodiumReady, toHex } from "../crypto.js";
 import {
+  decryptNote,
   encryptNote,
   encryptString,
   encryptTag,
@@ -23,6 +24,8 @@ export interface FixtureNote {
   createdAt?: string;
   /** Protected in the SN app (re-auth required to open). */
   protected?: boolean;
+  /** The editor that opens the note (e.g. a custom plugin). */
+  editorIdentifier?: string;
 }
 
 export interface FixtureTag {
@@ -42,6 +45,8 @@ export interface FixtureVault {
   meta: { auth?: { roles?: Array<{ uuid: string; name: string }> } };
   /** Simulates a deletion made in another SN client: the next sync response (push or pull) carries it. */
   deleteRemotely: (uuid: string) => void;
+  /** Decrypts a pushed note item, to check what the client wrote. */
+  decryptPushed: (item: Record<string, unknown>) => ReturnType<typeof decryptNote>;
 }
 
 let counter = 0;
@@ -88,7 +93,10 @@ export async function buildVault(opts: {
         text: n.text,
         noteType: n.noteType ?? "plain-text",
         references: n.references,
-        ...(n.protected ? { extra: { protected: true } } : {}),
+        extra: {
+          ...(n.protected ? { protected: true } : {}),
+          ...(n.editorIdentifier ? { editorIdentifier: n.editorIdentifier } : {}),
+        },
       },
       ik,
     );
@@ -152,6 +160,8 @@ export async function buildVault(opts: {
     },
     pushed,
     meta,
+    decryptPushed: (item) =>
+      decryptNote(item as unknown as Parameters<typeof decryptNote>[0], new Map([[itemsKeyUuid, itemsKey]])),
     deleteRemotely: (u) => {
       const idx = items.findIndex((x) => x.uuid === u);
       const contentType = idx >= 0 ? items[idx]!.content_type : "Note";

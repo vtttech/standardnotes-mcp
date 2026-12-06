@@ -302,6 +302,12 @@ export interface SnClientConfig {
    * otherwise the name the client reports in the MCP handshake.
    */
   clientName?: () => string | null;
+  /**
+   * SN_NEW_NOTE_EDITOR: editor identifier (e.g. a custom plugin) for new
+   * notes created without an explicit noteType, on any plan. The text is
+   * plain markdown either way; only the editor that opens it changes.
+   */
+  newNoteEditor?: string | null;
 }
 
 interface ClientState {
@@ -328,6 +334,7 @@ interface ClientState {
   scope: TagScopeConfig;
   governance: boolean;
   clientName: () => string | null;
+  newNoteEditor: string | null;
   // Account role names from the latest authenticated response's
   // meta.auth.roles (CORE_USER = free; PLUS_USER / PRO_USER = paid).
   // null until the first response that carries them.
@@ -419,6 +426,7 @@ export async function createClientFromLogin(
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
     clientName: config.clientName ?? (() => null),
+    newNoteEditor: config.newNoteEditor ?? null,
     roles: null,
   };
 
@@ -482,6 +490,7 @@ export async function createClientFromSession(
     scope: config.scope ?? { readTags: null, denyTags: [] },
     governance: config.governance ?? true,
     clientName: config.clientName ?? (() => null),
+    newNoteEditor: config.newNoteEditor ?? null,
     roles: null,
   };
   await fullSync(state);
@@ -1203,6 +1212,22 @@ function buildClient(state: ClientState): SnClient {
         ? "markdown"
         : "plain-text"
       : decideNoteType(requested, ent()).noteType;
+  // Type and editor for a new note. Without an explicit type, a configured
+  // SN_NEW_NOTE_EDITOR opens it in that editor (any plan); SN marks notes in
+  // custom editors with noteType "unknown".
+  const createShape = (
+    requested: NoteType | undefined,
+  ): { noteType: NoteType; extra: Record<string, unknown> } =>
+    requested === undefined && state.newNoteEditor
+      ? { noteType: "unknown", extra: { editorIdentifier: state.newNoteEditor } }
+      : { noteType: noteTypeForCreate(requested), extra: {} };
+  // A deliberate type change also drops the old editor, so the note opens in
+  // the new type's editor; otherwise the note keeps its editor.
+  const extraForType = (existing: DecryptedNote, nextType: NoteType): Record<string, unknown> => {
+    if (nextType === existing.noteType || !("editorIdentifier" in existing.extra)) return existing.extra;
+    const { editorIdentifier: _dropped, ...rest } = existing.extra;
+    return rest;
+  };
   // Updates keep a note's existing type; only an explicit change is gated.
   const noteTypeForUpdate = (
     requested: NoteType | undefined,
@@ -1623,7 +1648,8 @@ function buildClient(state: ClientState): SnClient {
     async createNote({ title, text, noteType, tags }) {
       assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
-      const resolvedType: NoteType = noteTypeForCreate(noteType);
+      const shape = createShape(noteType);
+      const resolvedType: NoteType = shape.noteType;
       const resolvedText =
         resolvedType === "super" ? normalizeSuperText(text) : text;
       const encrypted = await encryptNote(
@@ -1633,6 +1659,7 @@ function buildClient(state: ClientState): SnClient {
           text: resolvedText,
           trashed: false,
           noteType: resolvedType,
+          extra: shape.extra,
         },
         { uuid: defaultItemsKey().uuid, itemsKey: defaultItemsKey().itemsKey },
       );
@@ -1676,7 +1703,7 @@ function buildClient(state: ClientState): SnClient {
         created_at_timestamp: saved.created_at_timestamp ?? 0,
         updated_at_timestamp: saved.updated_at_timestamp ?? 0,
         references: [],
-        extra: {},
+        extra: shape.extra,
       });
       if (tags && tags.length > 0) {
         for (const tagUuid of tags) {
@@ -1699,10 +1726,12 @@ function buildClient(state: ClientState): SnClient {
         title: string;
         text: string;
         noteType: NoteType;
+        extra: Record<string, unknown>;
         tags: string[];
       };
       const prepared: Prepared[] = inputs.map((input) => {
-        const resolvedType: NoteType = noteTypeForCreate(input.noteType);
+        const shape = createShape(input.noteType);
+        const resolvedType: NoteType = shape.noteType;
         const resolvedText =
           resolvedType === "super"
             ? normalizeSuperText(input.text)
@@ -1712,6 +1741,7 @@ function buildClient(state: ClientState): SnClient {
           title: input.title,
           text: resolvedText,
           noteType: resolvedType,
+          extra: shape.extra,
           tags: input.tags ?? [],
         };
       });
@@ -1724,6 +1754,7 @@ function buildClient(state: ClientState): SnClient {
               text: p.text,
               trashed: false,
               noteType: p.noteType,
+              extra: p.extra,
             },
             {
               uuid: defaultItemsKey().uuid,
@@ -1768,7 +1799,7 @@ function buildClient(state: ClientState): SnClient {
           created_at_timestamp: saved.created_at_timestamp ?? 0,
           updated_at_timestamp: saved.updated_at_timestamp ?? 0,
           references: [],
-          extra: {},
+          extra: p.extra,
         });
       }
       if (failed.length > 0) {
@@ -1863,7 +1894,7 @@ function buildClient(state: ClientState): SnClient {
           pinned: input.pinned ?? existing.pinned,
           noteType: nextType,
           references: existing.references,
-          extra: existing.extra,
+          extra: extraForType(existing, nextType),
         };
         const encrypted = await encryptNote(merged, {
           uuid: defaultItemsKey().uuid,
@@ -2058,7 +2089,7 @@ function buildClient(state: ClientState): SnClient {
           pinned: pinned ?? existing.pinned,
           noteType: nextType,
           references: existing.references,
-          extra: existing.extra,
+          extra: extraForType(existing, nextType),
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
         state.notesCache.set(uuid, {
@@ -2552,7 +2583,7 @@ function buildClient(state: ClientState): SnClient {
         pinned: existing.pinned,
         noteType: rev.noteType,
         references: existing.references,
-        extra: existing.extra,
+        extra: extraForType(existing, rev.noteType),
       };
       const saved = await submitNoteUpdate(noteUuid, merged, 0);
       state.notesCache.set(noteUuid, {

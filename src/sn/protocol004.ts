@@ -298,7 +298,6 @@ const MANAGED_NOTE_KEYS = new Set([
   "trashed",
   "archived",
   "pinned",
-  "editorIdentifier",
   "preview_plain",
   "preview_html",
 ]);
@@ -408,13 +407,18 @@ export async function encryptNote(
   const aad = { u: note.uuid, v: "004" };
 
   const resolvedType = note.noteType ?? "plain-text";
-  // Editor identifier is a hint for legacy SN clients that route by editor
-  // rather than by `noteType`. Modern SN routes by `noteType` alone, so we
-  // only set this for editors with a stable, well-known identifier. For
-  // `rich-text` / `task` / `spreadsheet` / `authentication` we omit it
-  // intentionally — `noteType` is sufficient and a wrong identifier would
-  // mask the type.
-  const editorIdentifier = EDITOR_IDENTIFIERS[resolvedType];
+  // The editor that opens the note. An existing editorIdentifier (kept in
+  // `extra`) always wins, so edits never switch a note away from the editor
+  // the user chose: custom plugins (noteType "unknown"), Markdown Visual,
+  // checklists. Callers drop it from `extra` when the note type is changed
+  // on purpose. Otherwise the well-known editor for the type is used; for
+  // `rich-text` / `task` / `spreadsheet` / `authentication` none is set,
+  // since `noteType` is enough and a wrong identifier would mask the type.
+  const extraEditor = (note.extra ?? {}).editorIdentifier;
+  const editorIdentifier =
+    typeof extraEditor === "string" && extraEditor !== ""
+      ? extraEditor
+      : EDITOR_IDENTIFIERS[resolvedType];
   const previewPlain =
     resolvedType === "plain-text" || resolvedType === "markdown"
       ? note.text.slice(0, 160)

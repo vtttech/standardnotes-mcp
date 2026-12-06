@@ -259,3 +259,71 @@ describe("replacing tags under a tag scope", () => {
     expect(pushedTags).not.toContain(PERSONAL); // outside the scope: untouched
   });
 });
+
+describe("a note keeps its editor", () => {
+  const PLUGIN = uuid(70);
+  const VISUAL = uuid(71);
+  const MD = uuid(72);
+  const notes = [
+    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "com.vtttech.frontmatter-editor" },
+    { uuid: VISUAL, title: "v", text: "x", noteType: "markdown" as const, editorIdentifier: "com.sncommunity.markdown-visual" },
+    { uuid: MD, title: "m", text: "x", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
+  ];
+
+  async function lastPushed(vault: { pushed: Array<Record<string, unknown>>; decryptPushed: (i: Record<string, unknown>) => Promise<{ noteType: string; extra: Record<string, unknown> }> }, id: string) {
+    const item = [...vault.pushed].reverse().find((i) => i.uuid === id);
+    if (!item) throw new Error(`nothing pushed for ${id}`);
+    return vault.decryptPushed(item);
+  }
+
+  it("when the AI edits a note in a custom editor or Markdown Visual", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.appendNote({ uuid: PLUGIN, content: "more", position: "append" });
+    await client.updateNote({ uuid: VISUAL, title: "renamed" });
+    const p = await lastPushed(vault, PLUGIN);
+    expect(p.noteType).toBe("unknown");
+    expect(p.extra.editorIdentifier).toBe("com.vtttech.frontmatter-editor");
+    expect((await lastPushed(vault, VISUAL)).extra.editorIdentifier).toBe("com.sncommunity.markdown-visual");
+  });
+
+  it("but changes it when the note type is changed on purpose", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.updateNote({ uuid: PLUGIN, noteType: "markdown" });
+    await client.updateNote({ uuid: MD, noteType: "plain-text" });
+    const p = await lastPushed(vault, PLUGIN);
+    expect(p.noteType).toBe("markdown");
+    expect(p.extra.editorIdentifier).toBe("org.standardnotes.advanced-markdown-editor");
+    const m = await lastPushed(vault, MD);
+    expect(m.noteType).toBe("plain-text");
+    expect(m.extra.editorIdentifier).toBeUndefined();
+  });
+});
+
+describe("SN_NEW_NOTE_EDITOR", () => {
+  const EDITOR = "com.vtttech.frontmatter-editor";
+
+  async function created(roles: string[], noteType?: "plain-text") {
+    const { client, vault } = await clientFor([], [], { newNoteEditor: EDITOR }, roles);
+    const id = await client.createNote({ title: "new", text: "x", ...(noteType ? { noteType } : {}) });
+    const item = vault.pushed.find((i) => i.uuid === id)!;
+    return vault.decryptPushed(item);
+  }
+
+  it("opens new notes in that editor on paid accounts", async () => {
+    const n = await created(["PRO_USER"]);
+    expect(n.noteType).toBe("unknown");
+    expect(n.extra.editorIdentifier).toBe(EDITOR);
+  });
+
+  it("an explicit noteType still wins", async () => {
+    const n = await created(["PRO_USER"], "plain-text");
+    expect(n.noteType).toBe("plain-text");
+    expect(n.extra.editorIdentifier).toBeUndefined();
+  });
+
+  it("works on free accounts too", async () => {
+    const n = await created(["CORE_USER"]);
+    expect(n.noteType).toBe("unknown");
+    expect(n.extra.editorIdentifier).toBe(EDITOR);
+  });
+});
