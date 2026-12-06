@@ -1,0 +1,329 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Same harness as client.privacy.test.ts: a real client over an in-memory
+// encrypted fixture vault, with only the HTTP sync and keychain mocked.
+const { syncMock, loadSessionMock } = vi.hoisted(() => ({
+  syncMock: vi.fn(),
+  loadSessionMock: vi.fn(),
+}));
+
+vi.mock("./http.js", async () => {
+  const actual = await vi.importActual<typeof import("./http.js")>("./http.js");
+  return { ...actual, sync: syncMock };
+});
+
+vi.mock("./session.js", () => ({
+  loadSession: loadSessionMock,
+  saveSession: vi.fn(),
+  deleteSession: vi.fn(),
+}));
+
+import { createClientFromSession, type SnClientConfig } from "./client.js";
+import { buildVault, uuid, type FixtureNote, type FixtureTag } from "./__fixtures__/vault.js";
+
+async function clientFor(
+  notes: FixtureNote[],
+  tags: FixtureTag[] = [],
+  config: Partial<SnClientConfig> = {},
+  roles?: string[],
+) {
+  const vault = await buildVault({ notes, tags, roles });
+  syncMock.mockImplementation(vault.sync);
+  loadSessionMock.mockResolvedValue(vault.session);
+  const client = await createClientFromSession({
+    serverUrl: "https://example.test",
+    email: "a@b.co",
+    ...config,
+  });
+  return { client, vault };
+}
+
+beforeEach(() => {
+  syncMock.mockReset();
+  loadSessionMock.mockReset();
+});
+
+describe("whole-note append onto a trailing table", () => {
+  const N = uuid(40);
+
+  it("joins appended rows to the table instead of splitting it", async () => {
+    for (const text of ["| a |\n|---|\n| 1 |", "| a |\n|---|\n| 1 |\n", "| a |\n|---|\n| 1 |\n\n"]) {
+      const { client } = await clientFor([{ uuid: N, title: "t", text }]);
+      await client.appendNote({ uuid: N, content: "| 2 |", position: "append" });
+      expect((await client.getNote(N))?.text).toBe("| a |\n|---|\n| 1 |\n| 2 |");
+    }
+  });
+
+  it("still puts a blank line before ordinary text", async () => {
+    const { client } = await clientFor([{ uuid: N, title: "t", text: "| a |\n|---|\n| 1 |" }]);
+    await client.appendNote({ uuid: N, content: "after", position: "append" });
+    expect((await client.getNote(N))?.text).toBe("| a |\n|---|\n| 1 |\n\nafter");
+  });
+});
+
+describe("templates under a scoped free account (Templates folder outside SN_READ_TAGS)", () => {
+  const WSD = uuid(50);
+  const TEMPLATES = uuid(51);
+  const PRIVATE = uuid(52);
+  const T_VISIBLE = uuid(60); // WSD + Templates
+  const T_UNSCOPED = uuid(61); // Templates only: not visible to this client
+  const T_DENIED = uuid(62); // WSD + Templates + denied folder
+  const T_NOACCESS = uuid(63); // WSD + Templates, but ai: no-access
+  const PLAIN = uuid(64); // WSD only, not a template
+  const notes: FixtureNote[] = [
+    { uuid: T_VISIBLE, title: "Standup", text: "# {{date}}" },
+    { uuid: T_UNSCOPED, title: "Personal template", text: "x" },
+    { uuid: T_DENIED, title: "Denied template", text: "x" },
+    { uuid: T_NOACCESS, title: "Locked template", text: "---\nai: no-access\n\n---\nx" },
+    { uuid: PLAIN, title: "Plain WSD note", text: "x" },
+  ];
+  const tags: FixtureTag[] = [
+    { uuid: WSD, title: "WSD", notes: [T_VISIBLE, T_DENIED, T_NOACCESS, PLAIN] },
+    { uuid: TEMPLATES, title: "Templates", notes: [T_VISIBLE, T_UNSCOPED, T_DENIED, T_NOACCESS] },
+    { uuid: PRIVATE, title: "Private", notes: [T_DENIED] },
+  ];
+  const scope = { scope: { readTags: ["WSD"], denyTags: ["Private"] } };
+
+  it("lists only templates this client can already see", async () => {
+    const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
+    const list = await client.listTemplateNotes("templates");
+    expect(list?.map((n) => n.uuid)).toEqual([T_VISIBLE]);
+  });
+
+  it("the ordinary tag filter still refuses the out-of-scope folder", async () => {
+    const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
+    await expect(
+      client.listNotes({ tag: "Templates", limit: 10, offset: 0 }),
+    ).rejects.toThrow(/Tag not found/);
+  });
+
+  it("returns null when no folder has that name", async () => {
+    const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
+    expect(await client.listTemplateNotes("Nope")).toBeNull();
+  });
+
+  it("never matches a denied folder", async () => {
+    const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
+    expect(await client.listTemplateNotes("Private")).toBeNull();
+  });
+
+  it("does not expose the out-of-scope Templates folder as a tag", async () => {
+    const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
+    expect((await client.listTags()).map((t) => t.uuid)).not.toContain(TEMPLATES);
+    // So a note created from the template is filed in WSD, not Templates.
+    expect(await client.getNoteTagUuids(T_VISIBLE)).toEqual([WSD]);
+  });
+
+  it("an unscoped client sees every non-hidden template", async () => {
+    const { client } = await clientFor(notes, tags, {}, ["CORE_USER"]);
+    const list = await client.listTemplateNotes("Templates");
+    expect(list?.map((n) => n.uuid).sort()).toEqual([T_VISIBLE, T_UNSCOPED, T_DENIED].sort());
+  });
+});
+
+describe("SN_SHARED_TEMPLATES: templates outside the folder scope", () => {
+  const WSD = uuid(80);
+  const TEMPLATES = uuid(81);
+  const PRIVATE = uuid(82);
+  const PERSONAL = uuid(83);
+  const SHARED = uuid(90); // Templates only: outside the WSD scope
+  const IN_SCOPE = uuid(91); // Templates + WSD
+  const DENIED = uuid(92); // Templates + denied folder
+  const LOCKED = uuid(93); // Templates, ai: no-access
+  const LOCKED_FOR_CLAUDE = uuid(94); // Templates, ai-claude: no-access
+  const PERSONAL_NOTE = uuid(95); // Personal only: not a template, never visible
+  const notes: FixtureNote[] = [
+    { uuid: SHARED, title: "Meeting", text: "# Meeting {{date}}\n\nAttendees: {{who}}" },
+    { uuid: IN_SCOPE, title: "Standup", text: "x" },
+    { uuid: DENIED, title: "Denied template", text: "x" },
+    { uuid: LOCKED, title: "Locked template", text: "---\nai: no-access\n\n---\nx" },
+    { uuid: LOCKED_FOR_CLAUDE, title: "Not for Claude", text: "---\nai-claude: no-access\n\n---\nx" },
+    { uuid: PERSONAL_NOTE, title: "Diary", text: "private" },
+  ];
+  const tags: FixtureTag[] = [
+    { uuid: WSD, title: "WSD", notes: [IN_SCOPE] },
+    { uuid: TEMPLATES, title: "Templates", notes: [SHARED, IN_SCOPE, DENIED, LOCKED, LOCKED_FOR_CLAUDE] },
+    { uuid: PRIVATE, title: "Private", notes: [DENIED] },
+    { uuid: PERSONAL, title: "Personal", notes: [SHARED, PERSONAL_NOTE] },
+  ];
+  const config: Partial<SnClientConfig> = {
+    scope: { readTags: ["WSD"], denyTags: ["Private"] },
+    clientName: () => "claude",
+  };
+
+  it("off (default): only templates already in scope", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    expect((await client.listTemplateNotes("Templates"))?.map((n) => n.uuid)).toEqual([IN_SCOPE]);
+    expect(await client.getTemplate("Templates", SHARED)).toBeNull();
+  });
+
+  it("on: adds out-of-scope templates, but never denied or no-access ones", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    const list = await client.listTemplateNotes("Templates", { shared: true });
+    expect(list?.map((n) => n.uuid).sort()).toEqual([SHARED, IN_SCOPE].sort());
+  });
+
+  it("on: the template is readable only through the template path", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    const t = await client.getTemplate("Templates", SHARED, { shared: true });
+    expect(t?.text).toContain("Attendees");
+    // No folder of this template is visible: neither Templates nor Personal.
+    expect(t?.visibleTagUuids).toEqual([]);
+    // Every other tool still treats it as out of scope.
+    expect(await client.getNote(SHARED)).toBeNull();
+    const all = await client.listNotes({ limit: 100, offset: 0 });
+    expect(all.map((n) => n.uuid)).not.toContain(SHARED);
+    expect(JSON.stringify(await client.searchNotes({ query: "Attendees", limit: 10, offset: 0 }))).not.toContain(SHARED);
+  });
+
+  it("on: the template can't be written through any write tool", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    await expect(
+      client.appendNote({ uuid: SHARED, content: "x", position: "append" }),
+    ).rejects.toThrow(/not found/i);
+    await expect(client.updateNote({ uuid: SHARED, text: "x" })).rejects.toThrow(/not found/i);
+  });
+
+  it("on: getTemplate refuses notes that aren't templates", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    expect(await client.getTemplate("Templates", PERSONAL_NOTE, { shared: true })).toBeNull();
+    expect(await client.getTemplate("Templates", DENIED, { shared: true })).toBeNull();
+    expect(await client.getTemplate("Templates", LOCKED_FOR_CLAUDE, { shared: true })).toBeNull();
+  });
+
+  it("notes_create_from_template files the new note in the scope folder", async () => {
+    const { client } = await clientFor(notes, tags, config, ["CORE_USER"]);
+    const { registerTemplateHandlers } = await import("../tools/templates.js");
+    const h = registerTemplateHandlers(client, { templatesTag: "Templates", shared: true });
+    const res = await h.notes_create_from_template({ template: "Meeting", vars: { who: "Ana" } });
+    const created = await client.getNote(res.uuid);
+    expect(created?.text).toContain("Attendees: Ana");
+    expect(await client.getNoteTagUuids(res.uuid)).toEqual([WSD]);
+  });
+
+  it("with several scope folders and no usable folder, asks for one", async () => {
+    const { client } = await clientFor(
+      notes,
+      [...tags, { uuid: uuid(84), title: "Clients", notes: [] }],
+      { ...config, scope: { readTags: ["WSD", "Clients"], denyTags: ["Private"] } },
+      ["CORE_USER"],
+    );
+    const { registerTemplateHandlers } = await import("../tools/templates.js");
+    const h = registerTemplateHandlers(client, { templatesTag: "Templates", shared: true });
+    await expect(h.notes_create_from_template({ template: "Meeting" })).rejects.toMatchObject({
+      reason: "tag_required",
+    });
+    const res = await h.notes_create_from_template({ template: "Meeting", tags: [uuid(84)] });
+    expect(await client.getNoteTagUuids(res.uuid)).toEqual([uuid(84)]);
+  });
+});
+
+describe("scopeReport through the client (issue #18)", () => {
+  it("flags a read entry that matches no tag", async () => {
+    const A = uuid(70);
+    const WORK = uuid(71);
+    const { client } = await clientFor(
+      [{ uuid: A, title: "a", text: "x" }],
+      [{ uuid: WORK, title: "work", notes: [A] }],
+      { scope: { readTags: ["Work", "Clients"], denyTags: [] } },
+    );
+    const r = client.scopeReport();
+    expect(r?.readTags).toEqual([
+      { entry: "Work", matched: true },
+      { entry: "Clients", matched: false },
+    ]);
+    expect(r?.warnings).toEqual(["SN_READ_TAGS entries that match no tag are ignored: Clients."]);
+  });
+});
+
+describe("replacing tags under a tag scope", () => {
+  const NOTE = uuid(60);
+  const WSD_TAG = uuid(61);
+  const CLIENTS = uuid(62);
+  const PERSONAL = uuid(63);
+
+  it("leaves tags outside the scope on the note", async () => {
+    const { client, vault } = await clientFor(
+      [{ uuid: NOTE, title: "n", text: "x" }],
+      [
+        { uuid: WSD_TAG, title: "WSD", notes: [NOTE] },
+        { uuid: CLIENTS, title: "Clients", notes: [] },
+        { uuid: PERSONAL, title: "Personal", notes: [NOTE] },
+      ],
+      { scope: { readTags: ["WSD", "Clients"], denyTags: [] } },
+    );
+    await client.updateNote({ uuid: NOTE, tags: [CLIENTS] });
+    const pushedTags = vault.pushed.filter((i) => i.content_type === "Tag").map((i) => i.uuid);
+    expect(pushedTags).toContain(CLIENTS); // attached
+    expect(pushedTags).toContain(WSD_TAG); // detached: visible, not in the new list
+    expect(pushedTags).not.toContain(PERSONAL); // outside the scope: untouched
+  });
+});
+
+describe("a note keeps its editor", () => {
+  const PLUGIN = uuid(70);
+  const VISUAL = uuid(71);
+  const MD = uuid(72);
+  const notes = [
+    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "com.vtttech.frontmatter-editor" },
+    { uuid: VISUAL, title: "v", text: "x", noteType: "markdown" as const, editorIdentifier: "com.sncommunity.markdown-visual" },
+    { uuid: MD, title: "m", text: "x", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
+  ];
+
+  async function lastPushed(vault: { pushed: Array<Record<string, unknown>>; decryptPushed: (i: Record<string, unknown>) => Promise<{ noteType: string; extra: Record<string, unknown> }> }, id: string) {
+    const item = [...vault.pushed].reverse().find((i) => i.uuid === id);
+    if (!item) throw new Error(`nothing pushed for ${id}`);
+    return vault.decryptPushed(item);
+  }
+
+  it("when the AI edits a note in a custom editor or Markdown Visual", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.appendNote({ uuid: PLUGIN, content: "more", position: "append" });
+    await client.updateNote({ uuid: VISUAL, title: "renamed" });
+    const p = await lastPushed(vault, PLUGIN);
+    expect(p.noteType).toBe("unknown");
+    expect(p.extra.editorIdentifier).toBe("com.vtttech.frontmatter-editor");
+    expect((await lastPushed(vault, VISUAL)).extra.editorIdentifier).toBe("com.sncommunity.markdown-visual");
+  });
+
+  it("but changes it when the note type is changed on purpose", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.updateNote({ uuid: PLUGIN, noteType: "markdown" });
+    await client.updateNote({ uuid: MD, noteType: "plain-text" });
+    const p = await lastPushed(vault, PLUGIN);
+    expect(p.noteType).toBe("markdown");
+    expect(p.extra.editorIdentifier).toBe("org.standardnotes.advanced-markdown-editor");
+    const m = await lastPushed(vault, MD);
+    expect(m.noteType).toBe("plain-text");
+    expect(m.extra.editorIdentifier).toBeUndefined();
+  });
+});
+
+describe("SN_NEW_NOTE_EDITOR", () => {
+  const EDITOR = "com.vtttech.frontmatter-editor";
+
+  async function created(roles: string[], noteType?: "plain-text") {
+    const { client, vault } = await clientFor([], [], { newNoteEditor: EDITOR }, roles);
+    const id = await client.createNote({ title: "new", text: "x", ...(noteType ? { noteType } : {}) });
+    const item = vault.pushed.find((i) => i.uuid === id)!;
+    return vault.decryptPushed(item);
+  }
+
+  it("opens new notes in that editor on paid accounts", async () => {
+    const n = await created(["PRO_USER"]);
+    expect(n.noteType).toBe("unknown");
+    expect(n.extra.editorIdentifier).toBe(EDITOR);
+  });
+
+  it("an explicit noteType still wins", async () => {
+    const n = await created(["PRO_USER"], "plain-text");
+    expect(n.noteType).toBe("plain-text");
+    expect(n.extra.editorIdentifier).toBeUndefined();
+  });
+
+  it("free accounts keep plain text (they can't install custom plugins)", async () => {
+    const n = await created(["CORE_USER"]);
+    expect(n.noteType).toBe("plain-text");
+    expect(n.extra.editorIdentifier).toBeUndefined();
+  });
+});

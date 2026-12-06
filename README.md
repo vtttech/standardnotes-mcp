@@ -1,8 +1,10 @@
 # standardnotes-mcp
 
-A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client folder scopes and per-note rules enforced in the server, not by asking the AI nicely.
+[![npm](https://img.shields.io/npm/v/standardnotes-mcp)](https://www.npmjs.com/package/standardnotes-mcp) [![standardnotes-mcp MCP server](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp/badges/score.svg)](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp)
 
-**Built for free Standard Notes accounts.** Standard Notes includes end-to-end encryption on its free plan, so you get a private, AI-connected notes vault — with links, backlinks, ranked search, templates and weekly notes — without paying for a subscription. Paid Standard Notes features work when your account has them; this server never uses the API to unlock a paid feature for a free account.
+A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client tag scopes and per-note rules enforced in the server, not by asking the AI nicely.
+
+**Built for free Standard Notes accounts.** Standard Notes includes end-to-end encryption on its free plan, so you get a private, AI-connected notes vault — with links, backlinks, ranked search, templates and weekly notes — without paying for a subscription. Paid Standard Notes features work when your account has them.
 
 ## At a glance
 
@@ -13,24 +15,24 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 | Relevance-ranked, typo-tolerant search | Yes | Yes |
 | `[[Wikilinks]]`, backlinks, frontmatter queries | Yes | Yes |
 | Templates, daily / weekly / monthly notes | Yes | Yes |
-| Folder scopes and per-note AI rules | Yes | Yes |
+| Tag scopes and per-note AI rules | Yes | Yes |
 | Tasks, export | Yes | Yes |
 | Native Standard Notes note links | Read only | Read and create |
 | Smart Views | Only views your account already has | Yes |
 | Note history | Recent revisions only | Longer history, by plan |
-| Nested folders, Super notes | No — paid SN features ([details](#free-vs-paid-in-detail)) | Yes |
+| Nested tags, Super notes | No — paid SN features ([details](#free-vs-paid-in-detail)) | Yes |
 | Attachments | Not supported yet ([Roadmap](#roadmap)) | Not supported yet |
 
 ## Why
 
 - **No credentials in your AI client's settings.** A one-time login stores the session in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). Client configs hold only your email and a name — nothing secret.
 - **E2EE intact.** Your password is used once at login and discarded; the derived encryption key is stored only in your OS keychain. Standard Notes' servers see ciphertext only, same as the official apps.
-- **Per-AI control.** Confine each AI client to specific folders, mark notes read-only or invisible per client, and know that every rule is enforced server-side — a misbehaving or prompt-injected model cannot reach what the server refuses to serve.
+- **Per-AI control.** Confine each AI client to specific tags, mark notes read-only or invisible per client, and know that every rule is enforced server-side — a misbehaving or prompt-injected model cannot reach what the server refuses to serve.
 - **Local only.** stdio transport, no network port opened, no model or index on disk. Search, links and templates all run in memory on this machine.
 
 ## Requirements
 
-- Node.js >= 20
+- [Node.js](https://nodejs.org/en/download) 20 or newer (the LTS download is fine). Check with `node --version` in a terminal.
 - Windows / macOS / Linux with a working OS keychain (Linux: see [Platform notes](#platform-notes-linux))
 - A Standard Notes account on protocol 004 (any account created or upgraded since 2020) — free or paid
 
@@ -38,15 +40,15 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 
 ```bash
 npm install -g standardnotes-mcp
-standardnotes-mcp-setup
+standardnotes-mcp-login
 ```
 
-`standardnotes-mcp-setup` is the whole onboarding: if no session exists it runs the login flow first (email, password, 2FA — the password is used once for key derivation and discarded), then walks you through connecting your AI clients. Re-run it any time to add or reconfigure a client.
+`standardnotes-mcp-login` walks you through everything: it logs you in (email, password, 2FA — the password is used once for key derivation and discarded), shows which AI apps it found on this computer (press Enter to connect those, or pick others), asks which tags each may see (Enter for the whole vault), then sets each one up: it writes the config for Claude Desktop and Cursor, adds the server to Claude Code with the `claude` CLI, and shows the exact settings to paste for the rest (field by field for Lumo). Type 0 at the app list to skip that part.
 
 | Command | What it does |
 |---|---|
-| `standardnotes-mcp-setup` | Connect AI clients (runs login first if needed) |
-| `standardnotes-mcp-login` | Authenticate and store the session in the OS keychain (re-login, or add another account) |
+| `standardnotes-mcp-login` | Log in, then connect AI clients. `--no-setup` logs in only (re-login, or add another account) |
+| `standardnotes-mcp-setup` | Connect or reconfigure AI clients later (logs in first if no session exists) |
 | `standardnotes-mcp-logout <email>` | Wipe the keychain session — revokes MCP access without touching your SN password |
 | `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
 | `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
@@ -69,7 +71,11 @@ In a source checkout the commands are `npm run setup`, `npm run login` and `npm 
 
 ## Connecting AI clients
 
-`standardnotes-mcp-setup` offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. For file-based clients (Claude Desktop, Cursor) it writes the config directly, with a timestamped backup; for the rest it prints a ready-to-paste snippet with the exact paths for your machine.
+The app step (in `standardnotes-mcp-login`, or later `standardnotes-mcp-setup`) offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. Claude Desktop, Claude Code and Cursor are marked when they're found on this computer, and pressing Enter connects those. For Claude Desktop and Cursor it writes the config directly, with a timestamped backup. For Claude Code it offers to run `claude mcp add --scope user ...` for you (the server is then available in every project), and prints the command instead if you decline or it fails. For the rest it prints ready-to-paste settings with the exact paths for your machine.
+
+Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings.
+
+For each client it asks which tags it may see, checks the names against your vault, and writes them as `SN_READ_TAGS` (see [scopes](#limiting-an-ai-to-tags-scopes)). Press Enter for the whole vault. When re-running setup for a client that already has tags set, Enter keeps them and `all` removes the limit. Settings you added by hand, such as `SN_DENY_TAGS` or `SN_READ_ONLY`, are kept.
 
 To configure a client by hand, with the package installed globally:
 
@@ -81,16 +87,16 @@ To configure a client by hand, with the package installed globally:
       "env": {
         "SN_EMAIL": "you@example.com",
         "SN_CLIENT_NAME": "claude",
-        "SN_READ_TAGS": "some-folder"
+        "SN_READ_TAGS": "some-tag"
       }
     }
   }
 }
 ```
 
-- `SN_EMAIL` — which account (must match login exactly).
+- `SN_EMAIL` — which account (the email you logged in with; capitals don't matter).
 - `SN_CLIENT_NAME` — the client's **governance identity**; per-note rules like `ai-claude: ...` match against it. Set it explicitly so it comes from a config *you* wrote.
-- `SN_READ_TAGS` — optional **folder scope** (see [scopes](#limiting-an-ai-to-folders-scopes)). Omit for full-vault access.
+- `SN_READ_TAGS` — optional **tag scope** (see [scopes](#limiting-an-ai-to-tags-scopes)). Omit for full-vault access.
 
 **Windows:** many clients can't start npm's `.cmd` command wrappers. If `"command": "standardnotes-mcp"` doesn't start, use `"command": "node"` with `"args": ["<path>\\standardnotes-mcp\\dist\\index.js"]`, where `<path>` is the output of `npm root -g` (for a source checkout, the path to its `dist\index.js`). `standardnotes-mcp-setup` writes this form for you.
 
@@ -98,7 +104,7 @@ Restart the client fully after changing its config.
 
 ### Connecting Lumo (Custom MCP settings)
 
-Install the package and run `standardnotes-mcp-login` (or `standardnotes-mcp-setup`) first. Then in Lumo's MCP settings choose **Add MCP server**:
+Run `standardnotes-mcp-login` and pick Lumo: it prints these fields with the exact values for your machine. To fill them in by hand, choose **Add MCP server** in Lumo's MCP settings:
 
 | Lumo field | Value |
 |---|---|
@@ -115,7 +121,7 @@ Click **Add server**, then ask Lumo "how many notes are in my vault?" — the an
 
 ## Free vs paid in detail
 
-Standard Notes reserves some features for its paid plans. Most of those are enforced only inside the official apps, not by Standard Notes' sync server — so a third-party tool *could* create them for a free account. This server deliberately doesn't. It reads your plan from the account roles Standard Notes reports (there is no setting to override it), and when a request needs a paid feature it either falls back cleanly or refuses with reason `paid_feature` and a free alternative. Reading anything already in your account always works.
+Standard Notes reserves some features for its paid plans. This server reads your plan from the account roles Standard Notes reports (there is no setting to override it), and when a request needs a paid feature it either falls back cleanly or refuses with reason `paid_feature` and a free alternative. Reading anything already in your account always works.
 
 | Standard Notes feature | Free | Paid | What this server does on a free account |
 |---|---|---|---|
@@ -123,7 +129,7 @@ Standard Notes reserves some features for its paid plans. Most of those are enfo
 | Markdown and other editors | No | Yes | Saved as plain text, with a notice. The text is unchanged, so markdown syntax still reads fine. Existing notes keep their type. |
 | Super notes (rich text) | No (read-only in the app) | Yes | Readable. Creating them or editing their content is refused. |
 | Tags | Yes | Yes | Full support |
-| Nested folders | No | Yes | Existing ones work. Creating or moving a folder under another is refused; top-level folders are fine. |
+| Nested tags | No | Yes | Existing ones work. Creating or moving a tag under another is refused; top-level tags are fine. |
 | Note-to-note links | No | Yes | `[[Wikilinks]]` in note text work on every plan. Native links made in the app are read; new ones are created only on paid plans. |
 | Smart Views | No | Yes | Views from a past subscription can be read and run. `notes_query` offers the same kind of filtering on demand. |
 | Note history | Recent revisions only | Longer, by plan | Only revisions your plan may view are listed or opened — the same window the app shows. |
@@ -150,19 +156,38 @@ Ranking uses only the notes the AI may see, so scores never reveal anything abou
 
 ## Templates
 
-*Every plan.* Put template notes in a top-level **Templates** folder (or name another with `SN_TEMPLATES_TAG`). `notes_create_from_template` copies one into a new note and fills placeholders:
+*Every plan.* Tag template notes with **Templates** (or choose another tag with `SN_TEMPLATES_TAG`). `notes_create_from_template` copies one into a new note and fills placeholders:
 
 `{{date}}` `{{time}}` `{{datetime}}` `{{title}}` `{{week}}` `{{month}}` `{{year}}`, plus any `{{name}}` you pass in `vars`.
 
-The new note is filed in the template's own folders (except Templates). Placeholders without a value are left in place and listed back. Substitution is plain text — templates never run code.
+The new note is tagged with the template's own tags that the client can see (never Templates). If there are none and the client is limited to one tag, it gets that tag; if it's limited to several, the AI is asked to pick one. Placeholders without a value are left in place and listed back. Substitution is plain text — templates never run code.
+
+### Templates with tag scopes
+
+On a free plan, tags can't be nested, so a Templates tag usually sits outside an AI's tag scope. There are two ways to make templates available:
+
+| | How | Best for |
+|---|---|---|
+| **Also give each template the AI's tag** (default) | Tag the template with Templates *and* the AI's tag, e.g. Templates + WSD. | One scoped AI, or templates only one AI should use. |
+| **Shared templates** | Add `SN_SHARED_TEMPLATES=true` to that AI's config. It can use every template in Templates, whatever its tag scope. | Several AIs with different scopes sharing one set of templates. |
+
+Shared templates are deliberately narrow:
+
+- Reachable **only** through `templates_list` and `notes_create_from_template`. They don't appear in search, lists, reads, links or stats.
+- **Read-only.** No tool can edit, retag or delete them for that AI.
+- Still hidden when the template has an `SN_DENY_TAGS` tag or carries `ai: no-access` (or `ai-<name>: no-access` for that AI).
+- The template's other tags are never shown or copied onto the new note, which is tagged inside the AI's own scope.
+- Off by default and set per AI, in that AI's config.
+
+**Keep Templates to boilerplate.** With shared templates on, any note tagged Templates can be read by that AI, so don't put private notes there.
 
 ## Daily, weekly and monthly notes
 
-*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_list` shows everything created in a day, week or month. `daily_append` / `daily_list` remain as shortcuts for the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a folder.
+*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_list` shows everything created in a day, week or month. Without a period, both use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
 
-## Limiting an AI to folders (scopes)
+## Limiting an AI to tags (scopes)
 
-*Every plan.* Standard Notes folders are tags, so scopes are tag-based. Set in the client's config, enforced in the server process:
+*Every plan.* Scopes are tag-based. Set in the client's config, enforced in the server process:
 
 | Variable | Effect |
 |---|---|
@@ -170,8 +195,10 @@ The new note is filed in the template's own folders (except Templates). Placehol
 | `SN_DENY_TAGS=journal,private` | **Blocklist.** Everything is visible *except* these tag subtrees. Deny wins over allow. |
 | `SN_READ_ONLY=true` | Write tools are not registered at all — the AI only sees read tools. |
 
-- "Out of scope" looks exactly like "doesn't exist" — in lists, search, stats, links, templates and every other tool.
+- "Out of scope" looks exactly like "doesn't exist" — in lists, search, stats, links, templates and every other tool. The one opt-in exception is [shared templates](#templates-with-tag-scopes).
 - Combine freely: `SN_READ_TAGS` for the working set, `SN_DENY_TAGS` for carve-outs, `SN_READ_ONLY` for read-only clients.
+- Entries match tag names (case-insensitive) or uuids. **An entry that matches no tag is skipped**: a misspelled `SN_READ_TAGS` leaves the AI seeing nothing, and a misspelled `SN_DENY_TAGS` hides nothing. `server_status` lists which entries matched, with a warning for any that didn't, and the AI is told about it at startup.
+- Nested tags are a paid Standard Notes feature (the app calls them folders). On a free plan, use top-level tags; a note can carry several tags, so tagging it with one in-scope tag is enough to make it visible.
 
 ## Per-note rules (frontmatter)
 
@@ -196,9 +223,21 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 
 - **Write order matters**: to protect a note with `ai: no-access` + `ai-<name>: ok`, write the allow key FIRST, then the deny.
 - **Fail-safe pattern for sensitive notes**: `ai: no-access` + `ai-<name>: ok`. A name mismatch then keeps the note hidden instead of exposing it.
-- **Super notes can't carry frontmatter** — protect them with folder scopes.
+- **Super notes can't carry frontmatter** — protect them with tag scopes.
 - Manage keys with the `notes_frontmatter` tool or by hand in the app. An AI can't remove governance keys from a note it isn't allowed to edit.
 - `SN_GOVERNANCE=off` disables enforcement entirely (not recommended).
+
+### Frontmatter MD Editor plugin
+
+Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins need a paid Standard Notes plan; on a free account, frontmatter works the same, it just shows as text at the top of the note.
+
+Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
+
+```
+https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
+```
+
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor`.
 
 ## The security model — what each layer stops
 
@@ -209,11 +248,11 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 **Things to know:**
 
 - **Client identity is not verified.** Per-client rules (`ai-claude: ...`) trust `SN_CLIENT_NAME` from the client's config. Anything that can edit that config file can claim another client's name. If `SN_CLIENT_NAME` is unset, the client names itself in the MCP handshake, which any app can fake. Always set it, and treat AI client config files as sensitive.
-- **Deletes can be permanent.** An AI with write tools can permanently delete notes, and Standard Notes cannot recover them. For clients that don't need to delete, use `SN_READ_ONLY=true` or a narrow scope. `SN_DELETE_ELICITATION=true` asks you before each delete, but only if the AI app supports MCP confirmation prompts; apps that don't support them delete without asking.
+- **Deletes can be permanent.** An AI with write tools can permanently delete notes, and Standard Notes cannot recover them. For clients that don't need to delete, use `SN_READ_ONLY=true` or a narrow scope. Every delete, including moving a note to the trash, asks you first: in the AI app's confirmation prompt if it has one, otherwise the AI has to ask you in chat and can only delete after you say yes (`SN_DELETE_CONFIRM`).
 - **Decrypted notes live in memory.** While running, the server holds decrypted notes in RAM, which the OS can write to swap or hibernation files. Full-disk encryption (BitLocker, FileVault, LUKS) covers this.
 - **Self-hosted servers need HTTPS.** The server does not refuse `http://` URLs. Use `https://` for anything other than `localhost`; see [docs/self-hosted.md](./docs/self-hosted.md).
 
-**What the AI provider sees.** End-to-end encryption ends at this server, by design: it decrypts notes locally so the AI can read them. Whatever the AI reads is sent to that AI's provider — Lumo keeps chats under Proton's zero-access encryption; other providers keep them under their own policies. Folder scopes and `ai: no-access` decide what the AI ever sees.
+**What the AI provider sees.** End-to-end encryption ends at this server, by design: it decrypts notes locally so the AI can read them. Whatever the AI reads is sent to that AI's provider — Lumo keeps chats under Proton's zero-access encryption; other providers keep them under their own policies. Tag scopes and `ai: no-access` decide what the AI ever sees.
 
 Enforcement bounds what a tool call can **do** — it can't stop an agent from following bad instructions hidden in text it **reads** (prompt injection). Keep untrusted reading and sensitive sending (web, email, file tools) out of the same session.
 
@@ -225,8 +264,8 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_list` | Browse notes, newest-updated first; filter by folder (`includeDescendants` for subfolders) | Free |
-| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for folder, note type, date range, trashed; snippets and paging | Free |
+| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
+| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; snippets and paging | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section | Free |
 | `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
 | `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
@@ -234,7 +273,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_stats` | Vault statistics: counts, sizes, note types, cache age | Free |
 | `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
 | `server_status` | Detected plan, limited features, active policy, sync health (same as `sn://status`, for clients without resource support) | Free |
-| `templates_list` | List the notes in the Templates folder | Free |
+| `templates_list` | List the notes tagged Templates | Free |
 
 **Writing & editing**
 
@@ -242,7 +281,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 |---|---|---|
 | `notes_create` / `notes_create_many` | Create one note, or up to 50 at once | Limited — plain text on free; Super refused |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `notes_update` / `notes_update_many` | Change text, title, type, folders; archive, pin, trash or restore | Limited — Super content read-only on free |
+| `notes_update` / `notes_update_many` | Change text, title, type; add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); archive, pin, trash or restore | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
@@ -250,16 +289,15 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_frontmatter` | Get, set or remove frontmatter keys, leaving the rest untouched | Free (plain-text and markdown notes) |
 | `notes_task_toggle` | Check or uncheck a task | Free |
 | `periodic_append` | Append to the current day's, week's or month's note, creating it if needed | Free |
-| `daily_append` | Append to today's journal note (`Journal YYYY-MM-DD`) | Free |
 
-**Folders, history & periods**
+**Tags, history & periods**
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `tags_list` / `tags_get` | Folder structure with note counts | Free |
-| `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete folders | Limited — top-level folders on free; nesting is paid |
+| `tags_list` / `tags_get` | Tag structure with note counts | Free |
+| `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete tags | Limited — top-level tags on free; nesting is paid |
 | `tags_attach` / `tags_detach` | File or unfile a note | Free |
-| `periodic_list` / `daily_list` | Notes created in a given day, week or month | Free |
+| `periodic_list` | Notes created in a given day, week or month | Free |
 | `notes_history` / `notes_revision_get` / `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
 | `vault_export` | Export decrypted notes as markdown files (only when `SN_ALLOW_EXPORT=true`) | Free |
 | `sync` | Force a full re-sync | Free |
@@ -270,15 +308,17 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Variable | Default | Description |
 |---|---|---|
-| `SN_EMAIL` | required | Account email; must match login exactly |
+| `SN_EMAIL` | required | Account email, as used at login (not case-sensitive) |
 | `SN_CLIENT_NAME` | handshake name | Identity for `ai-<name>` rules — set per client |
-| `SN_READ_TAGS` | unset | Allowlist of visible folder subtrees |
-| `SN_DENY_TAGS` | unset | Hidden folder subtrees; deny wins |
+| `SN_READ_TAGS` | unset | Allowlist of visible tag subtrees |
+| `SN_DENY_TAGS` | unset | Hidden tag subtrees; deny wins |
 | `SN_READ_ONLY` | `false` | `true` = write tools not registered |
 | `SN_GOVERNANCE` | `on` | Frontmatter `ai:` enforcement; `off` disables |
-| `SN_TEMPLATES_TAG` | `Templates` | Folder whose notes are templates |
-| `SN_PERIODIC_TAG` | unset | Folder new daily/weekly/monthly notes are filed under |
-| `SN_DELETE_ELICITATION` | `false` | `true` = deletions require interactive confirmation (apps without MCP confirmation prompts delete without asking) |
+| `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
+| `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
+| `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
+| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `com.vtttech.frontmatter-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
+| `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
 | `SN_EXPORT_DIR` | unset | Confine exports to this directory |
 | `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server (self-hosted: see [docs/self-hosted.md](./docs/self-hosted.md)) |
@@ -295,12 +335,11 @@ Planned for the next release:
 |---|---|
 | Attachments: list names and types for everyone; open and read files on paid plans | List: Free / Open: Paid |
 | Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
-| Faster syncs on large vaults (decrypt only what changed) | Free and paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |
 
 ## Auth lifecycle
 
-- **Login** (`standardnotes-mcp-setup` or `standardnotes-mcp-login`): email, password and 2FA, once per machine. Master key derived in RAM; session stored in the OS keychain.
+- **Login** (`standardnotes-mcp-login`): email, password and 2FA, once per machine. Master key derived in RAM; session stored in the OS keychain.
 - **Every server start**: reads the keychain session — no password, no login round-trip.
 - **Token expiry**: refreshed automatically.
 - **`standardnotes-mcp-logout <email>`**: wipes the keychain session.
@@ -320,9 +359,17 @@ The keyring must be unlocked — a normal desktop login does this; headless/SSH 
 From a [source checkout](#from-source):
 
 ```bash
-npm run typecheck && npm run lint && npm run build   # full gate
+npm run typecheck && npm run lint && npm test && npm run build   # full gate
 npm run dev       # tsx watch
 ```
+
+**Windows:** run the tests from a path with an uppercase drive letter (`C:\...`). Started from a lowercase one (`c:\...`, which some terminals and editors use), Vitest loads its own modules twice and every test file fails before running with `Cannot read properties of undefined (reading 'config')`. In PowerShell, `Set-Location C:\path\to\standardnotes-mcp` before `npm test`.
+
+## Listings
+
+- **npm:** [standardnotes-mcp](https://www.npmjs.com/package/standardnotes-mcp)
+- **Glama:** [vtttech/standardnotes-mcp](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp): browse the server's tools and check its quality score before installing.
+- **MCP Registry:** `io.github.vtttech/standardnotes-mcp`
 
 ## Troubleshooting & security
 

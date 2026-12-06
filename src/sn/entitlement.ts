@@ -67,15 +67,11 @@ export function paidFeatureError(
   e: Entitlement,
   alternative?: string,
 ): ToolError {
-  const why =
+  const message =
     e.plan === "unknown"
-      ? "this server could not confirm the account's Standard Notes plan"
-      : "this account is on the free plan";
-  return new ToolError(
-    PAID_FEATURE_REASON,
-    `${feature} is a paid Standard Notes feature (Productivity or Professional plan), and ${why}.`,
-    alternative,
-  );
+      ? `${feature} isn't available: this account's Standard Notes plan couldn't be confirmed.`
+      : `${feature} isn't available on this account's Standard Notes plan.`;
+  return new ToolError(PAID_FEATURE_REASON, message, alternative);
 }
 
 export interface NoteTypeDecision {
@@ -109,8 +105,27 @@ export function decideNoteType(
   }
   return {
     noteType: "plain-text",
-    notice: `Saved as a plain-text note: the ${requested} editor is a paid Standard Notes feature. The text is unchanged, so markdown syntax still reads fine.`,
+    notice: `Saved as a plain-text note (this account uses the plain-text editor). The text is unchanged.`,
   };
+}
+
+const shownNotices = new WeakMap<object, Set<string>>();
+
+/**
+ * Returns the notice the first time it is shown for this client (one
+ * session), then undefined: free-plan fallbacks are explained once, not on
+ * every note.
+ */
+export function noticeOnce(owner: object, notice: string | undefined): string | undefined {
+  if (notice === undefined) return undefined;
+  let seen = shownNotices.get(owner);
+  if (!seen) {
+    seen = new Set();
+    shownNotices.set(owner, seen);
+  }
+  if (seen.has(notice)) return undefined;
+  seen.add(notice);
+  return notice;
 }
 
 /** Human-readable list of what is degraded for this account. */
@@ -118,7 +133,7 @@ export function degradedFeatures(e: Entitlement): string[] {
   if (isPaid(e)) return [];
   return [
     "Super and other non-plain editors: new notes are saved as plain text",
-    "Nested folders: folders can only be created at the top level",
+    "Nested tags: tags can only be created at the top level",
     "Smart Views: existing views can be read; use notes_query for new filters",
     "Native note links: [[wikilinks]] in note text are used instead",
     "Note history: only recent revisions are available",

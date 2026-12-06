@@ -32,7 +32,24 @@ export async function saveSession(
   session: StoredSession,
 ): Promise<void> {
   if (!email) throw new Error("email required");
-  await keytar.setPassword(KEYCHAIN_SERVICE, email, JSON.stringify(session));
+  // Save over an existing entry that differs only in case, so one account
+  // never ends up with two keychain entries.
+  await keytar.setPassword(KEYCHAIN_SERVICE, await resolveAccount(email), JSON.stringify(session));
+}
+
+/**
+ * The keychain entry name actually stored for this email. Emails are not
+ * case-sensitive, but keychain entry names are: a session saved at login as
+ * "Me@example.com" must still be found when SN_EMAIL says "me@example.com".
+ * An exact match wins; otherwise the one stored entry that differs only in
+ * case is used. The email sent to Standard Notes is never changed.
+ */
+export async function resolveAccount(email: string): Promise<string> {
+  const wanted = email.trim();
+  const accounts = await storedAccounts();
+  if (accounts.includes(wanted)) return wanted;
+  const matches = accounts.filter((a) => a.toLowerCase() === wanted.toLowerCase());
+  return matches.length === 1 && matches[0] ? matches[0] : wanted;
 }
 
 /** Read the session, moving it from the legacy service name if needed. */
@@ -50,7 +67,7 @@ export async function loadSession(
   email: string,
 ): Promise<StoredSession | null> {
   if (!email) throw new Error("email required");
-  const raw = await readRaw(email);
+  const raw = await readRaw(await resolveAccount(email));
   if (!raw) return null;
   try {
     return JSON.parse(raw) as StoredSession;
@@ -59,7 +76,8 @@ export async function loadSession(
   }
 }
 
-export async function deleteSession(email: string): Promise<boolean> {
+export async function deleteSession(rawEmail: string): Promise<boolean> {
+  const email = await resolveAccount(rawEmail);
   const deleted = await keytar.deletePassword(KEYCHAIN_SERVICE, email);
   const legacyDeleted = MIGRATE
     ? await keytar.deletePassword(LEGACY_SERVICE, email)

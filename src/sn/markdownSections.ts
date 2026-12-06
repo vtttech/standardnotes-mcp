@@ -19,6 +19,23 @@ export interface HeadingInfo {
   path: string[];
 }
 
+/** True for a markdown table line ("| a | b |" or "|---|---|"). */
+function isTableRow(line: string | undefined): boolean {
+  return line !== undefined && line.trimStart().startsWith("|");
+}
+
+/**
+ * Whether appended content continues the block that ends on `prevLine`
+ * and so must NOT be separated from it by a blank line. Today that means
+ * table rows: a blank line in the middle of a table splits it in two.
+ */
+export function continuesBlock(
+  prevLine: string | undefined,
+  content: string,
+): boolean {
+  return isTableRow(prevLine) && isTableRow(content.split(/\r?\n/)[0]);
+}
+
 interface Parsed {
   lines: string[];
   eol: string;
@@ -167,7 +184,9 @@ export function insertIntoSection(
       insertAt--;
     }
     const insertion: string[] = [];
-    if (insertAt - 1 >= heading.line + 1 && lines[insertAt - 1] !== "") {
+    if (continuesBlock(lines[insertAt - 1], content) && insertAt - 1 > heading.line) {
+      // Appending rows to a table that ends the section: no separator.
+    } else if (insertAt - 1 >= heading.line + 1 && lines[insertAt - 1] !== "") {
       insertion.push("");
     } else if (insertAt - 1 === heading.line) {
       insertion.push("");

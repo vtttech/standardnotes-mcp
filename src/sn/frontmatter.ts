@@ -160,14 +160,26 @@ export function setFrontmatterKey(
   const parsed = parseFrontmatter(text);
   const newLine = `${key}: ${serializeScalar(value)}`;
   if (parsed.blockStart === null || parsed.blockEnd === null) {
-    return ["---", newLine, "---", "", ...parsed.lines].join(parsed.eol);
+    // The blank line before the closing fence matters: without it, editors
+    // that render markdown (Standard Notes included) read "key: value"
+    // followed by "---" as a setext H2 heading.
+    return ["---", newLine, "", "---", "", ...parsed.lines].join(parsed.eol);
   }
   const lines = [...parsed.lines];
   const range = keyRange(parsed, key);
   if (range) {
     lines.splice(range.start, range.end - range.start, newLine);
   } else {
-    lines.splice(parsed.blockEnd, 0, newLine);
+    // Insert above any blank lines that sit just before the closing fence,
+    // so a block written with that blank separator keeps it.
+    let insertAt = parsed.blockEnd;
+    while (
+      insertAt - 1 > parsed.blockStart &&
+      (lines[insertAt - 1] ?? "").trim() === ""
+    ) {
+      insertAt--;
+    }
+    lines.splice(insertAt, 0, newLine);
   }
   return lines.join(parsed.eol);
 }
@@ -186,8 +198,9 @@ export function deleteFrontmatterKey(text: string, key: string): string {
     .slice(parsed.blockStart + 1, closingFence)
     .filter((l) => l.trim() !== "");
   if (remaining.length === 0) {
-    // Both fences, plus the blank separator line after the block if present.
-    let removeCount = 2;
+    // Both fences and any blank lines between them, plus the blank
+    // separator line after the block if present.
+    let removeCount = closingFence - parsed.blockStart + 1;
     if ((lines[closingFence + 1] ?? "") === "") removeCount++;
     lines.splice(parsed.blockStart, removeCount);
   }

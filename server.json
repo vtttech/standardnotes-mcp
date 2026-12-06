@@ -1,0 +1,53 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vtttech/standardnotes-mcp",
+  "title": "Standard Notes",
+  "description": "Scoped, rule-governed AI access to end-to-end encrypted Standard Notes. Works on the free plan.",
+  "repository": {
+    "url": "https://github.com/vtttech/standardnotes-mcp",
+    "source": "github",
+    "id": "1475918140"
+  },
+  "websiteUrl": "https://github.com/vtttech/standardnotes-mcp#readme",
+  "version": "3.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "standardnotes-mcp",
+      "version": "3.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SN_EMAIL",
+          "description": "Standard Notes account email. Run `npx -p standardnotes-mcp standardnotes-mcp-login` once first; the session is kept in the OS keychain, never in config.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SN_CLIENT_NAME",
+          "description": "Client identity for per-note rules such as ai-claude: no-access. Recommended; set it per client.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SN_READ_TAGS",
+          "description": "Optional folder scope: comma-separated folders the AI may see. Omit for the whole vault.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SN_READ_ONLY",
+          "description": "Set to true to register read tools only.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
