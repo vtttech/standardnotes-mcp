@@ -299,6 +299,54 @@ describe("a note keeps its editor", () => {
   });
 });
 
+describe("moving a note to a plugin editor (editor)", () => {
+  const EDITOR = "com.vtttech.frontmatter-editor";
+  const MD = uuid(80);
+  const MD2 = uuid(81);
+  const SUPER = uuid(82);
+  const notes = [
+    { uuid: MD, title: "m", text: "---\nai: ok\n\n---\n\n# Hi", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
+    { uuid: MD2, title: "m2", text: "y", noteType: "markdown" as const },
+    { uuid: SUPER, title: "s", text: "{\"root\":{}}", noteType: "super" as const },
+  ];
+
+  async function pushed(vault: { pushed: Array<Record<string, unknown>>; decryptPushed: (i: Record<string, unknown>) => Promise<{ noteType: string; text: string; extra: Record<string, unknown> }> }, id: string) {
+    const item = [...vault.pushed].reverse().find((i) => i.uuid === id);
+    if (!item) throw new Error(`nothing pushed for ${id}`);
+    return vault.decryptPushed(item);
+  }
+
+  it("sets the plugin editor and leaves the text alone", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.updateNote({ uuid: MD, editor: EDITOR });
+    const p = await pushed(vault, MD);
+    expect(p.noteType).toBe("unknown");
+    expect(p.extra.editorIdentifier).toBe(EDITOR);
+    expect(p.text).toBe(notes[0].text);
+    expect((await client.getNote(MD))?.editor).toBe(EDITOR);
+  });
+
+  it("works in a batch", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    const res = await client.updateNotesBatch([{ uuid: MD, editor: EDITOR }, { uuid: MD2, editor: EDITOR }]);
+    expect(res.failed).toEqual([]);
+    expect((await pushed(vault, MD2)).extra.editorIdentifier).toBe(EDITOR);
+  });
+
+  it("refuses Super notes and free accounts", async () => {
+    const paid = await clientFor(notes, [], {}, ["PRO_USER"]);
+    const res = await paid.client.updateNotesBatch([{ uuid: SUPER, editor: EDITOR }, { uuid: MD, editor: EDITOR }]);
+    expect(res.failed.map((f) => f.uuid)).toEqual([SUPER]);
+    const free = await clientFor(notes, [], {}, ["CORE_USER"]);
+    await expect(free.client.updateNote({ uuid: MD, editor: EDITOR })).rejects.toThrow();
+  });
+
+  it("reports a note's editor when reading it", async () => {
+    const { client } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    expect((await client.getNote(MD))?.editor).toBe("org.standardnotes.advanced-markdown-editor");
+  });
+});
+
 describe("SN_NEW_NOTE_EDITOR", () => {
   const EDITOR = "com.vtttech.frontmatter-editor";
 

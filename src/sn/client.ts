@@ -124,6 +124,7 @@ export interface SnClient {
       title?: string;
       text?: string;
       noteType?: NoteType;
+      editor?: string;
       tags?: string[];
       trashed?: boolean;
       archived?: boolean;
@@ -145,6 +146,7 @@ export interface SnClient {
     title?: string;
     text?: string;
     noteType?: NoteType;
+    editor?: string;
     tags?: string[];
     trashed?: boolean;
     archived?: boolean;
@@ -823,6 +825,9 @@ function toFullNote(
     pinned: n.pinned,
     tags: tagsForNote(n.uuid, tagsCache),
     noteType: n.noteType,
+    ...(typeof n.extra.editorIdentifier === "string" && n.extra.editorIdentifier !== ""
+      ? { editor: n.extra.editorIdentifier }
+      : {}),
   };
 }
 
@@ -1238,6 +1243,35 @@ function buildClient(state: ClientState): SnClient {
     requested === undefined || requested === existing
       ? existing
       : decideNoteType(requested, ent()).noteType;
+  // Type and extra fields after an update. `editor` moves the note to a
+  // plugin editor: SN stores that as noteType "unknown" plus the editor's
+  // identifier, and the text is left alone. Custom plugins need a paid plan,
+  // and a Super note's text isn't markdown, so both are refused.
+  const updateShape = (
+    existing: DecryptedNote,
+    noteType: NoteType | undefined,
+    editor: string | undefined,
+  ): { nextType: NoteType; extra: Record<string, unknown> } => {
+    if (editor !== undefined) {
+      if (!isPaid(ent())) {
+        throw paidFeatureError(
+          "Custom editors",
+          ent(),
+          "The note keeps its current editor; its text works the same in any editor.",
+        );
+      }
+      if (existing.noteType === "super") {
+        throw new ToolError(
+          "editor_unsupported",
+          "Super notes can't be moved to a plugin editor: their text is stored in Super's own format, not markdown.",
+          "Leave Super notes in Super, or have the user convert the note in the Standard Notes app first.",
+        );
+      }
+      return { nextType: "unknown", extra: { ...existing.extra, editorIdentifier: editor } };
+    }
+    const nextType = noteTypeForUpdate(noteType, existing.noteType);
+    return { nextType, extra: extraForType(existing, nextType) };
+  };
   // Free accounts can view Super notes in the SN app but not edit them;
   // mirror that rather than editing their content on the account's behalf.
   const assertCanEditContent = (n: DecryptedNote, textChanging: boolean): void => {
@@ -1872,9 +1906,10 @@ function buildClient(state: ClientState): SnClient {
           }
         }
         let nextType: NoteType;
+        let nextExtra: Record<string, unknown>;
         try {
           assertCanEditContent(existing, input.text !== undefined);
-          nextType = noteTypeForUpdate(input.noteType, existing.noteType);
+          ({ nextType, extra: nextExtra } = updateShape(existing, input.noteType, input.editor));
         } catch (err) {
           failed.push({
             uuid: input.uuid,
@@ -1896,7 +1931,7 @@ function buildClient(state: ClientState): SnClient {
           pinned: input.pinned ?? existing.pinned,
           noteType: nextType,
           references: existing.references,
-          extra: extraForType(existing, nextType),
+          extra: nextExtra,
         };
         const encrypted = await encryptNote(merged, {
           uuid: defaultItemsKey().uuid,
@@ -2048,7 +2083,7 @@ function buildClient(state: ClientState): SnClient {
       };
     },
 
-    async updateNote({ uuid, title, text, noteType, tags, trashed, archived, pinned }) {
+    async updateNote({ uuid, title, text, noteType, editor, tags, trashed, archived, pinned }) {
       // Sync inconditionnel avant mutation : sinon on peut écraser une
       // révision plus récente produite par une autre instance du serveur
       // (cf. intakes/mcp-standardnotes-cache-staleness.md).
@@ -2070,13 +2105,14 @@ function buildClient(state: ClientState): SnClient {
         title !== undefined ||
         text !== undefined ||
         noteType !== undefined ||
+        editor !== undefined ||
         (archived !== undefined && archived !== existing.archived) ||
         (pinned !== undefined && pinned !== existing.pinned);
       const trashChanged =
         trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
       if (contentChanged || trashChanged) {
-        const nextType: NoteType = noteTypeForUpdate(noteType, existing.noteType);
+        const { nextType, extra: nextExtra } = updateShape(existing, noteType, editor);
         const nextTextRaw = text ?? existing.text;
         nextText =
           nextType === "super" && text !== undefined
@@ -2091,7 +2127,7 @@ function buildClient(state: ClientState): SnClient {
           pinned: pinned ?? existing.pinned,
           noteType: nextType,
           references: existing.references,
-          extra: extraForType(existing, nextType),
+          extra: nextExtra,
         };
         const saved = await submitNoteUpdate(uuid, merged, 0);
         state.notesCache.set(uuid, {

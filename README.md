@@ -237,7 +237,7 @@ Install it in Standard Notes under **Preferences > Plugins > Install Custom Plug
 https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
 ```
 
-This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor`.
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor`. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update_many`, up to 50 notes at a time, and the text is not changed.
 
 ## The security model — what each layer stops
 
@@ -281,7 +281,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 |---|---|---|
 | `notes_create` / `notes_create_many` | Create one note, or up to 50 at once | Limited — plain text on free; Super refused |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `notes_update` / `notes_update_many` | Change text, title, type; add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); archive, pin, trash or restore | Limited — Super content read-only on free |
+| `notes_update` / `notes_update_many` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); archive, pin, trash or restore | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |

@@ -623,6 +623,19 @@ describe("notes_update tags", () => {
     ).rejects.toThrow(/not both/);
   });
 
+  it("editor is passed through, and can't be combined with noteType or be a bad identifier", async () => {
+    const c = withTagMocks();
+    const h = registerNoteHandlers(c);
+    await h.notes_update({ uuid, editor: "com.vtttech.frontmatter-editor" });
+    expect(c.updateNote).toHaveBeenCalledWith(
+      expect.objectContaining({ uuid, editor: "com.vtttech.frontmatter-editor" }),
+    );
+    await expect(
+      h.notes_update({ uuid, editor: "com.vtttech.frontmatter-editor", noteType: "markdown" }),
+    ).rejects.toThrow(/noteType .* or editor/);
+    await expect(h.notes_update({ uuid, editor: "not an id" })).rejects.toThrow(/editor identifier/);
+  });
+
   it("notes_update_many applies addTags per note and reports failures per note", async () => {
     const c = withTagMocks();
     (c.detachTag as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("scope_orphan"));

@@ -121,11 +121,19 @@ const confirmTokenSchema = z
   .optional()
   .describe("Only after the user said yes to a delete: the confirmToken from the previous call");
 
+const editorIdSchema = z
+  .string()
+  .max(200)
+  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/, "an editor identifier, like com.example.editor");
+
 const updateFields = z.object({
   uuid: uuidSchema,
   title: z.string().max(500).optional(),
   text: z.string().max(MAX_TEXT_BYTES).optional(),
   noteType: noteTypeSchema.optional(),
+  editor: editorIdSchema
+    .optional()
+    .describe("Open the note in this plugin editor (its identifier, e.g. com.vtttech.frontmatter-editor); the text is unchanged. Not with noteType"),
   addTags: tagsArraySchema.optional().describe("Tag uuids to add; other tags stay"),
   removeTags: tagsArraySchema.optional().describe("Tag uuids to remove; other tags stay"),
   tags: tagsArraySchema
@@ -147,6 +155,7 @@ function onlyTagChanges(v: UpdateFields): boolean {
     v.title === undefined &&
     v.text === undefined &&
     v.noteType === undefined &&
+    v.editor === undefined &&
     v.tags === undefined &&
     v.trashed === undefined &&
     v.archived === undefined &&
@@ -160,7 +169,14 @@ function checkUpdate(v: UpdateFields, ctx: z.RefinementCtx): void {
     ctx.addIssue({
       code: "custom",
       message:
-        "provide at least one of title, text, noteType, addTags, removeTags, tags, trashed, archived, or pinned",
+        "provide at least one of title, text, noteType, editor, addTags, removeTags, tags, trashed, archived, or pinned",
+    });
+  }
+  if (v.editor !== undefined && v.noteType !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["editor"],
+      message: "give either noteType (a built-in editor) or editor (a plugin editor), not both",
     });
   }
   if (v.tags !== undefined && v.replaceTags !== true) {
@@ -327,6 +343,7 @@ function clientPatch(v: UpdateFields & { confirmToken?: string }): Parameters<Sn
     title: v.title,
     text: v.text,
     noteType: v.noteType,
+    editor: v.editor,
     tags: v.tags,
     trashed: v.trashed,
     archived: v.archived,
@@ -429,6 +446,7 @@ export function registerNoteHandlers(
         title: note.title,
         text: note.text,
         noteType: note.noteType,
+        ...(note.editor ? { editor: note.editor } : {}),
       };
     },
     notes_create: async (raw: unknown) => {
