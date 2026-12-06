@@ -304,8 +304,9 @@ export interface SnClientConfig {
   clientName?: () => string | null;
   /**
    * SN_NEW_NOTE_EDITOR: editor identifier (e.g. a custom plugin) for new
-   * notes created without an explicit noteType, on any plan. The text is
-   * plain markdown either way; only the editor that opens it changes.
+   * notes created without an explicit noteType. Paid accounts only:
+   * Standard Notes doesn't let free accounts install custom plugins, so
+   * free accounts keep the plain-text default.
    */
   newNoteEditor?: string | null;
 }
@@ -1213,12 +1214,13 @@ function buildClient(state: ClientState): SnClient {
         : "plain-text"
       : decideNoteType(requested, ent()).noteType;
   // Type and editor for a new note. Without an explicit type, a configured
-  // SN_NEW_NOTE_EDITOR opens it in that editor (any plan); SN marks notes in
-  // custom editors with noteType "unknown".
+  // SN_NEW_NOTE_EDITOR opens it in that editor (paid accounts: free accounts
+  // can't install custom plugins); SN marks notes in custom editors with
+  // noteType "unknown".
   const createShape = (
     requested: NoteType | undefined,
   ): { noteType: NoteType; extra: Record<string, unknown> } =>
-    requested === undefined && state.newNoteEditor
+    requested === undefined && state.newNoteEditor && isPaid(ent())
       ? { noteType: "unknown", extra: { editorIdentifier: state.newNoteEditor } }
       : { noteType: noteTypeForCreate(requested), extra: {} };
   // A deliberate type change also drops the old editor, so the note opens in

@@ -229,7 +229,7 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 
 ### Frontmatter MD Editor plugin
 
-Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server, and works on any plan.
+Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins need a paid Standard Notes plan; on a free account, frontmatter works the same, it just shows as text at the top of the note.
 
 Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
 
@@ -317,7 +317,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
 | `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
-| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `com.vtttech.frontmatter-editor` for a custom plugin. Works on any plan; the text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
+| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `com.vtttech.frontmatter-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
 | `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
 | `SN_EXPORT_DIR` | unset | Confine exports to this directory |

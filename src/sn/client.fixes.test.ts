@@ -321,9 +321,9 @@ describe("SN_NEW_NOTE_EDITOR", () => {
     expect(n.extra.editorIdentifier).toBeUndefined();
   });
 
-  it("works on free accounts too", async () => {
+  it("free accounts keep plain text (they can't install custom plugins)", async () => {
     const n = await created(["CORE_USER"]);
-    expect(n.noteType).toBe("unknown");
-    expect(n.extra.editorIdentifier).toBe(EDITOR);
+    expect(n.noteType).toBe("plain-text");
+    expect(n.extra.editorIdentifier).toBeUndefined();
   });
 });
