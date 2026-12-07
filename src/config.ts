@@ -20,7 +20,7 @@ import type { DeleteConfirmMode } from "./confirmDelete.js";
  *                            tag, even outside SN_READ_TAGS: read-only,
  *                            through the template tools only
  *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
- *   SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor  editor new notes open
+ *   SN_NEW_NOTE_EDITOR=frontmatter-md-editor  editor new notes open
  *                            in when no type is asked for (any plan)
  */
 export interface ServerConfig {
@@ -78,12 +78,12 @@ function parseDeleteConfirm(env: NodeJS.ProcessEnv): DeleteConfirmMode {
   return "auto";
 }
 
-/** An editor identifier like com.example.editor; anything else is ignored with a warning. */
+/** An editor identifier like frontmatter-md-editor or com.example.editor; anything else is ignored with a warning. */
 function parseEditorId(raw: string | undefined): string | null {
   const v = trimmedOrNull(raw);
   if (v === null) return null;
-  if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(v)) {
-    logger.warn(`SN_NEW_NOTE_EDITOR "${v}" is not an editor identifier (like com.example.editor); ignored`);
+  if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/.test(v)) {
+    logger.warn(`SN_NEW_NOTE_EDITOR "${v}" is not an editor identifier (letters, digits, dashes and dots, like frontmatter-md-editor); ignored`);
     return null;
   }
   return v;

@@ -237,7 +237,7 @@ Install it in Standard Notes under **Preferences > Plugins > Install Custom Plug
 https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
 ```
 
-This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=com.vtttech.frontmatter-editor`.
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update_many`, up to 50 notes at a time, and the text is not changed.
 
 ## The security model — what each layer stops
 
@@ -266,7 +266,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 |---|---|---|
 | `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
 | `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; snippets and paging | Free |
-| `notes_get` | Read one note: full content, an outline of its headings, or one heading's section | Free |
+| `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
 | `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
 | `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
 | `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
@@ -279,9 +279,9 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_create` / `notes_create_many` | Create one note, or up to 50 at once | Limited — plain text on free; Super refused |
+| `notes_create` / `notes_create_many` | Create one note, or up to 50 at once. Spreadsheets from `rows`, CSV or a markdown table | Limited — plain text on free (spreadsheets become a markdown table); Super refused |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `notes_update` / `notes_update_many` | Change text, title, type; add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); archive, pin, trash or restore | Limited — Super content read-only on free |
+| `notes_update` / `notes_update_many` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
@@ -317,7 +317,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
 | `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
-| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `com.vtttech.frontmatter-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
+| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `frontmatter-md-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
 | `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
 | `SN_EXPORT_DIR` | unset | Confine exports to this directory |
@@ -335,6 +335,11 @@ Planned for the next release:
 |---|---|
 | Attachments: list names and types for everyone; open and read files on paid plans | List: Free / Open: Paid |
 | Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
+| Choose which tools each AI app gets (`SN_TOOLS`): a shorter tool list uses less of the AI's context and limits what it can do | Free and paid |
+| Link map: find notes nothing links to, and suggest related notes to link | Free and paid |
+| Create, edit and delete Smart Views (saved searches) | Paid |
+| One-click install for Claude Desktop (a desktop extension bundle), so setup doesn't need a terminal | Free and paid |
+| Use from your phone: a remote mode protected by an access token, reached through a private tunnel, for AI apps that can connect to a server by web address (such as Lumo mobile, if Proton adds support, or a model you run yourself) | Free and paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |
 
 ## Auth lifecycle

@@ -61,6 +61,8 @@ export interface Note {
   pinned: boolean;
   tags: string[];
   noteType: NoteType;
+  /** The editor the note opens in, when it names one. Plugin editors read back as noteType "unknown", so this tells them apart. */
+  editor?: string;
 }
 
 export interface SmartViewSummary {

@@ -257,7 +257,6 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
         : "Enter numbers separated by commas, e.g. 1,3, or press Enter to skip for now.\n",
     );
     let selected: ClientChoice[] = [];
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       const sel = parseSelection(await ask("Apps: "), CHOICES.length, detected);
       if (sel.kind === "error") {
@@ -275,7 +274,6 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
     }
 
     const askNameFor = async (): Promise<string> => {
-      // eslint-disable-next-line no-constant-condition
       while (true) {
         const name = await ask(
           "  Name for this app (letters, digits, dashes): ",
@@ -305,7 +303,6 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
             : "  Press Enter to let it see your whole vault.\n") +
           (folderTitles !== null ? `  Your tags: ${folderHint(folderTitles)}\n` : ""),
       );
-      // eslint-disable-next-line no-constant-condition
       while (true) {
         const ans = parseFolderAnswer(await ask("Tags: "), folderTitles, hasCurrent);
         if (ans.kind === "keep") return currentTags;

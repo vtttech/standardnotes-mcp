@@ -100,6 +100,8 @@ export async function runLogin(): Promise<string> {
     process.stdout.write("Login successful. Session saved in OS keychain.\n");
     return email;
   } catch (err) {
+    // Drop the password from memory even though nothing reads it again.
+    // eslint-disable-next-line no-useless-assignment
     password = "";
     const causes: string[] = [];
     let cur: unknown = err;

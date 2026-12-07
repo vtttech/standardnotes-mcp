@@ -265,7 +265,7 @@ describe("a note keeps its editor", () => {
   const VISUAL = uuid(71);
   const MD = uuid(72);
   const notes = [
-    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "com.vtttech.frontmatter-editor" },
+    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "frontmatter-md-editor" },
     { uuid: VISUAL, title: "v", text: "x", noteType: "markdown" as const, editorIdentifier: "com.sncommunity.markdown-visual" },
     { uuid: MD, title: "m", text: "x", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
   ];
@@ -282,7 +282,7 @@ describe("a note keeps its editor", () => {
     await client.updateNote({ uuid: VISUAL, title: "renamed" });
     const p = await lastPushed(vault, PLUGIN);
     expect(p.noteType).toBe("unknown");
-    expect(p.extra.editorIdentifier).toBe("com.vtttech.frontmatter-editor");
+    expect(p.extra.editorIdentifier).toBe("frontmatter-md-editor");
     expect((await lastPushed(vault, VISUAL)).extra.editorIdentifier).toBe("com.sncommunity.markdown-visual");
   });
 
@@ -299,8 +299,56 @@ describe("a note keeps its editor", () => {
   });
 });
 
+describe("moving a note to a plugin editor (editor)", () => {
+  const EDITOR = "frontmatter-md-editor";
+  const MD = uuid(80);
+  const MD2 = uuid(81);
+  const SUPER = uuid(82);
+  const notes = [
+    { uuid: MD, title: "m", text: "---\nai: ok\n\n---\n\n# Hi", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
+    { uuid: MD2, title: "m2", text: "y", noteType: "markdown" as const },
+    { uuid: SUPER, title: "s", text: "{\"root\":{}}", noteType: "super" as const },
+  ];
+
+  async function pushed(vault: { pushed: Array<Record<string, unknown>>; decryptPushed: (i: Record<string, unknown>) => Promise<{ noteType: string; text: string; extra: Record<string, unknown> }> }, id: string) {
+    const item = [...vault.pushed].reverse().find((i) => i.uuid === id);
+    if (!item) throw new Error(`nothing pushed for ${id}`);
+    return vault.decryptPushed(item);
+  }
+
+  it("sets the plugin editor and leaves the text alone", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await client.updateNote({ uuid: MD, editor: EDITOR });
+    const p = await pushed(vault, MD);
+    expect(p.noteType).toBe("unknown");
+    expect(p.extra.editorIdentifier).toBe(EDITOR);
+    expect(p.text).toBe(notes[0].text);
+    expect((await client.getNote(MD))?.editor).toBe(EDITOR);
+  });
+
+  it("works in a batch", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    const res = await client.updateNotesBatch([{ uuid: MD, editor: EDITOR }, { uuid: MD2, editor: EDITOR }]);
+    expect(res.failed).toEqual([]);
+    expect((await pushed(vault, MD2)).extra.editorIdentifier).toBe(EDITOR);
+  });
+
+  it("refuses Super notes and free accounts", async () => {
+    const paid = await clientFor(notes, [], {}, ["PRO_USER"]);
+    const res = await paid.client.updateNotesBatch([{ uuid: SUPER, editor: EDITOR }, { uuid: MD, editor: EDITOR }]);
+    expect(res.failed.map((f) => f.uuid)).toEqual([SUPER]);
+    const free = await clientFor(notes, [], {}, ["CORE_USER"]);
+    await expect(free.client.updateNote({ uuid: MD, editor: EDITOR })).rejects.toThrow();
+  });
+
+  it("reports a note's editor when reading it", async () => {
+    const { client } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    expect((await client.getNote(MD))?.editor).toBe("org.standardnotes.advanced-markdown-editor");
+  });
+});
+
 describe("SN_NEW_NOTE_EDITOR", () => {
-  const EDITOR = "com.vtttech.frontmatter-editor";
+  const EDITOR = "frontmatter-md-editor";
 
   async function created(roles: string[], noteType?: "plain-text") {
     const { client, vault } = await clientFor([], [], { newNoteEditor: EDITOR }, roles);
@@ -325,5 +373,19 @@ describe("SN_NEW_NOTE_EDITOR", () => {
     const n = await created(["CORE_USER"]);
     expect(n.noteType).toBe("plain-text");
     expect(n.extra.editorIdentifier).toBeUndefined();
+  });
+});
+
+describe("spreadsheet notes can't be edited as text", () => {
+  const SHEET = uuid(90);
+  const notes = [{ uuid: SHEET, title: "s", text: "{\"sheets\":[]}", noteType: "spreadsheet" as const }];
+
+  it("append and replace are refused, nothing is pushed", async () => {
+    const { client, vault } = await clientFor(notes, [], {}, ["PRO_USER"]);
+    await expect(client.appendNote({ uuid: SHEET, content: "x", position: "append" })).rejects.toThrow(/spreadsheet/);
+    await expect(
+      client.replaceInNote({ uuid: SHEET, replacements: [{ find: "sheets", replace: "x", useRegex: false, caseSensitive: true, replaceAll: true }] }),
+    ).rejects.toThrow(/spreadsheet/);
+    expect(vault.pushed.filter((i) => i.uuid === SHEET)).toEqual([]);
   });
 });
