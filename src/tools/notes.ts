@@ -152,7 +152,7 @@ const confirmTokenSchema = z
 const editorIdSchema = z
   .string()
   .max(200)
-  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/, "an editor identifier, like com.example.editor");
+  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/, "an editor identifier: letters, digits, dashes and dots, like frontmatter-md-editor");
 
 const updateFields = z.object({
   uuid: uuidSchema,
@@ -162,7 +162,7 @@ const updateFields = z.object({
   rows: rowsSchema.optional().describe("Spreadsheet notes: replaces all the cells of the active sheet (one array per row)"),
   editor: editorIdSchema
     .optional()
-    .describe("Open the note in this plugin editor (its identifier, e.g. com.vtttech.frontmatter-editor); the text is unchanged. Not with noteType"),
+    .describe("Open the note in this plugin editor (its identifier, e.g. frontmatter-md-editor); the text is unchanged. Not with noteType"),
   addTags: tagsArraySchema.optional().describe("Tag uuids to add; other tags stay"),
   removeTags: tagsArraySchema.optional().describe("Tag uuids to remove; other tags stay"),
   tags: tagsArraySchema

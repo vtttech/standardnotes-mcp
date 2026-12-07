@@ -626,12 +626,12 @@ describe("notes_update tags", () => {
   it("editor is passed through, and can't be combined with noteType or be a bad identifier", async () => {
     const c = withTagMocks();
     const h = registerNoteHandlers(c);
-    await h.notes_update({ uuid, editor: "com.vtttech.frontmatter-editor" });
+    await h.notes_update({ uuid, editor: "frontmatter-md-editor" });
     expect(c.updateNote).toHaveBeenCalledWith(
-      expect.objectContaining({ uuid, editor: "com.vtttech.frontmatter-editor" }),
+      expect.objectContaining({ uuid, editor: "frontmatter-md-editor" }),
     );
     await expect(
-      h.notes_update({ uuid, editor: "com.vtttech.frontmatter-editor", noteType: "markdown" }),
+      h.notes_update({ uuid, editor: "frontmatter-md-editor", noteType: "markdown" }),
     ).rejects.toThrow(/noteType .* or editor/);
     await expect(h.notes_update({ uuid, editor: "not an id" })).rejects.toThrow(/editor identifier/);
   });

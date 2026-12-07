@@ -265,7 +265,7 @@ describe("a note keeps its editor", () => {
   const VISUAL = uuid(71);
   const MD = uuid(72);
   const notes = [
-    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "com.vtttech.frontmatter-editor" },
+    { uuid: PLUGIN, title: "p", text: "x", noteType: "unknown" as const, editorIdentifier: "frontmatter-md-editor" },
     { uuid: VISUAL, title: "v", text: "x", noteType: "markdown" as const, editorIdentifier: "com.sncommunity.markdown-visual" },
     { uuid: MD, title: "m", text: "x", noteType: "markdown" as const, editorIdentifier: "org.standardnotes.advanced-markdown-editor" },
   ];
@@ -282,7 +282,7 @@ describe("a note keeps its editor", () => {
     await client.updateNote({ uuid: VISUAL, title: "renamed" });
     const p = await lastPushed(vault, PLUGIN);
     expect(p.noteType).toBe("unknown");
-    expect(p.extra.editorIdentifier).toBe("com.vtttech.frontmatter-editor");
+    expect(p.extra.editorIdentifier).toBe("frontmatter-md-editor");
     expect((await lastPushed(vault, VISUAL)).extra.editorIdentifier).toBe("com.sncommunity.markdown-visual");
   });
 
@@ -300,7 +300,7 @@ describe("a note keeps its editor", () => {
 });
 
 describe("moving a note to a plugin editor (editor)", () => {
-  const EDITOR = "com.vtttech.frontmatter-editor";
+  const EDITOR = "frontmatter-md-editor";
   const MD = uuid(80);
   const MD2 = uuid(81);
   const SUPER = uuid(82);
@@ -348,7 +348,7 @@ describe("moving a note to a plugin editor (editor)", () => {
 });
 
 describe("SN_NEW_NOTE_EDITOR", () => {
-  const EDITOR = "com.vtttech.frontmatter-editor";
+  const EDITOR = "frontmatter-md-editor";
 
   async function created(roles: string[], noteType?: "plain-text") {
     const { client, vault } = await clientFor([], [], { newNoteEditor: EDITOR }, roles);
