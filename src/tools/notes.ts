@@ -289,6 +289,69 @@ export const deleteManyInput = z.object({
   confirmToken: confirmTokenSchema,
 });
 
+/**
+ * The merged tools. notes_create, notes_update and notes_delete each take
+ * one note's fields, or a list for several notes at once (the batch tools
+ * they replace). The batch handlers stay, under the old names, behind them.
+ */
+// The list entries are described as "the same fields as above" instead of
+// repeating every field: the tool list is sent to the AI with every message,
+// and repeating them roughly doubled these two tools. The handlers still
+// validate every entry against the full schema (createManyInput,
+// updateManyInput) before anything is written.
+const sameFields = <T extends z.ZodRawShape>(shape: T) => z.object(shape).catchall(z.unknown());
+
+export const createToolInput = z.object({
+  ...createInput.shape,
+  title: z.string().max(500).optional().describe("Needed for one note"),
+  notes: z
+    .array(sameFields({ title: z.string().max(500) }))
+    .min(1)
+    .max(50)
+    .optional()
+    .describe("Several notes at once (up to 50), each with the same fields as above. Instead of the fields above"),
+});
+
+export const updateToolInput = z.object({
+  ...updateFields.shape,
+  uuid: uuidSchema.optional().describe("The note to change"),
+  updates: z
+    .array(sameFields({ uuid: uuidSchema }))
+    .min(1)
+    .max(50)
+    .optional()
+    .describe("Several notes at once (up to 50): one patch per note, each with its uuid and the same fields. Instead of uuid and the fields above"),
+  confirmToken: confirmTokenSchema,
+});
+
+export const deleteToolInput = z.object({
+  uuid: uuidSchema.optional().describe("The note to delete"),
+  uuids: z.array(uuidSchema).min(1).max(50).optional().describe("Several notes at once (up to 50). Instead of uuid"),
+  permanent: z.boolean().default(false),
+  confirmToken: confirmTokenSchema,
+});
+
+/**
+ * Whether a merged-tool call is for several notes (`listKey` given). Mixing
+ * the list with one note's fields is refused, so nothing is silently ignored.
+ */
+function isBatch(raw: unknown, listKey: string, singleKeys: readonly string[]): boolean {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  if (r[listKey] === undefined) return false;
+  const mixed = singleKeys.filter((k) => r[k] !== undefined);
+  if (mixed.length > 0) {
+    throw new ToolError(
+      "invalid_input",
+      `Give either \`${listKey}\` (several notes) or one note's fields, not both (also got ${mixed.join(", ")}).`,
+      `Put each note's fields inside \`${listKey}\`.`,
+    );
+  }
+  return true;
+}
+
+const CREATE_FIELDS = ["title", "text", "noteType", "rows", "tags"] as const;
+const UPDATE_FIELDS = Object.keys(updateFields.shape);
+
 export const frontmatterInput = z
   .object({
     uuid: uuidSchema,
@@ -488,7 +551,7 @@ export function registerNoteHandlers(
   client: SnClient,
   opts: NoteHandlerOptions = {},
 ) {
-  return {
+  const handlers = {
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
       const notes = await client.listNotes(args);
@@ -564,7 +627,8 @@ export function registerNoteHandlers(
         ...(note.editor ? { editor: note.editor } : {}),
       };
     },
-    notes_create: async (raw: unknown) => {
+    notes_create: async (raw: unknown): Promise<unknown> => {
+      if (isBatch(raw, "notes", CREATE_FIELDS)) return handlers.notes_create_many(raw);
       const args = createInput.parse(raw);
       const p = prepareCreate(client, args);
       const uuid = await client.createNote(p.input);
@@ -581,7 +645,8 @@ export function registerNoteHandlers(
         prepared.map((p, i) => (p.sheet ? p.sheetNotice : noteTypeNotice(client, notes[i]?.noteType))),
       );
     },
-    notes_update: async (raw: unknown) => {
+    notes_update: async (raw: unknown): Promise<unknown> => {
+      if (isBatch(raw, "updates", UPDATE_FIELDS)) return handlers.notes_update_many(raw);
       const args = updateInput.parse(raw);
       const existing = await client.getNote(args.uuid);
       if (existing && (existing.protected || existing.locked)) {
@@ -634,7 +699,7 @@ export function registerNoteHandlers(
           if (n && !n.trashed) trashing.push({ uuid: n.uuid, title: n.title });
         }
         const decision = await opts.guardDelete(
-          { tool: "notes_update_many", notes: trashing, permanent: false },
+          { tool: "notes_update", notes: trashing, permanent: false },
           confirmToken,
         );
         if (!decision.proceed) return decision.result;
@@ -681,14 +746,15 @@ export function registerNoteHandlers(
           const n = await client.getNote(u);
           notes.push({ uuid: u, title: n?.title ?? "(not found)" });
         }
-        const decision = await opts.guardDelete({ tool: "notes_delete_many", notes, permanent }, confirmToken);
+        const decision = await opts.guardDelete({ tool: "notes_delete", notes, permanent }, confirmToken);
         if (!decision.proceed) return decision.result;
       }
       const result = await client.deleteNotesBatch(uuids, permanent);
       await client.sync();
       return { ok: result.failed.length === 0, permanent, ...result };
     },
-    notes_delete: async (raw: unknown) => {
+    notes_delete: async (raw: unknown): Promise<unknown> => {
+      if (isBatch(raw, "uuids", ["uuid"])) return handlers.notes_delete_many(raw);
       const { uuid, permanent, confirmToken } = deleteInput.parse(raw);
       const existing = await client.getNote(uuid);
       if (existing && (existing.protected || existing.locked)) {
@@ -743,6 +809,7 @@ export function registerNoteHandlers(
       return { ok: true, uuid, key, ...result };
     },
   };
+  return handlers;
 }
 
 export type NoteHandlers = ReturnType<typeof registerNoteHandlers>;

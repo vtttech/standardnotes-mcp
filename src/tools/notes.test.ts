@@ -570,13 +570,82 @@ describe("batch tools", () => {
     const res = await h.notes_delete_many({
       uuids: [uuid, "22222222-2222-4222-8222-222222222222"],
     });
-    expect(guardDelete.mock.calls[0]![0]).toMatchObject({ tool: "notes_delete_many", permanent: false });
+    // The AI is told to call the merged tool again, not the old batch name.
+    expect(guardDelete.mock.calls[0]![0]).toMatchObject({ tool: "notes_delete", permanent: false });
     expect(guardDelete.mock.calls[0]![0].notes).toHaveLength(2);
     expect(res).toMatchObject({
       ok: false,
       deleted: [uuid],
       failed: [{ uuid: "22222222-2222-4222-8222-222222222222", error: "not found" }],
     });
+  });
+});
+
+describe("merged tools: one note or several", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const uuid2 = "22222222-2222-4222-8222-222222222222";
+
+  it("notes_create with `notes` creates them in one batch", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_create({ notes: [{ title: "A", text: "a" }, { title: "B" }] });
+    expect(c.createNotesBatch).toHaveBeenCalledTimes(1);
+    expect((c.createNotesBatch as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toHaveLength(2);
+    expect(c.createNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_create without `notes` creates one note, and needs a title", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_create({ title: "A", text: "a" });
+    expect(c.createNote).toHaveBeenCalledTimes(1);
+    await expect(h.notes_create({ text: "no title" })).rejects.toThrow();
+  });
+
+  it("notes_update with `updates` runs the batch", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_update({ updates: [{ uuid, archived: true }, { uuid: uuid2, pinned: true }] });
+    expect(c.updateNotesBatch).toHaveBeenCalledWith([
+      { uuid, archived: true },
+      { uuid: uuid2, pinned: true },
+    ]);
+    expect(res).toMatchObject({ ok: true });
+  });
+
+  it("notes_delete with `uuids` runs the batch, asking once", async () => {
+    const c = fakeClient();
+    const guardDelete = vi.fn(accept);
+    const h = registerNoteHandlers(c, { guardDelete });
+    await h.notes_delete({ uuids: [uuid, uuid2] });
+    expect(guardDelete).toHaveBeenCalledTimes(1);
+    expect(c.deleteNotesBatch).toHaveBeenCalledWith([uuid, uuid2], false);
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("still validates every list entry in full (the tool list only describes them briefly)", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_create({ notes: [{ title: "A", noteType: "bogus" }] })).rejects.toThrow();
+    await expect(h.notes_create({ notes: [{ text: "no title" }] })).rejects.toThrow();
+    await expect(h.notes_update({ updates: [{ uuid }] })).rejects.toThrow();
+    await expect(h.notes_update({ updates: [{ uuid, tags: [uuid2] }] })).rejects.toThrow(/replaceTags/);
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+    expect(c.updateNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a list mixed with one note's fields, so nothing is silently ignored", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(h.notes_create({ title: "A", notes: [{ title: "B" }] })).rejects.toMatchObject({ reason: "invalid_input" });
+    await expect(h.notes_update({ uuid, archived: true, updates: [{ uuid: uuid2, pinned: true }] })).rejects.toMatchObject({
+      reason: "invalid_input",
+    });
+    await expect(h.notes_delete({ uuid, uuids: [uuid2] })).rejects.toMatchObject({ reason: "invalid_input" });
+    expect(c.createNote).not.toHaveBeenCalled();
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+    expect(c.updateNotesBatch).not.toHaveBeenCalled();
+    expect(c.deleteNotesBatch).not.toHaveBeenCalled();
   });
 });
 

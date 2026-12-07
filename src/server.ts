@@ -7,14 +7,13 @@ import { makeDeleteGuard } from "./confirmDelete.js";
 import { compactResult, installSlimToolList } from "./slimTools.js";
 import { loadConfig } from "./config.js";
 import { VERSION } from "./version.js";
+import { TOOL_GROUPS, toolEnabled } from "./toolSets.js";
 import { createClientFromSession } from "./sn/client.js";
 import { degradedFeatures } from "./sn/entitlement.js";
 import {
   appendInput,
-  createInput,
-  createManyInput,
-  deleteInput,
-  deleteManyInput,
+  createToolInput,
+  deleteToolInput,
   frontmatterInput,
   getInput,
   listInput,
@@ -22,8 +21,7 @@ import {
   replaceInInput,
   searchInput,
   statsInput,
-  updateInput,
-  updateManyInput,
+  updateToolInput,
 } from "./tools/notes.js";
 import {
   registerTagHandlers,
@@ -101,6 +99,9 @@ export async function startServer(): Promise<void> {
     config.readOnly
       ? "READ-ONLY mode is active: write tools are not available."
       : null,
+    config.tools.offGroups.length > 0
+      ? `Only some tools are turned on. If the user asks for something they can't do, tell them which group to add to SN_TOOLS in this app's MCP settings (or SN_TOOLS=all), then restart the app: ${config.tools.offGroups.map((g) => `${g} (${TOOL_GROUPS[g]?.purpose ?? ""})`).join("; ")}.`
+      : null,
     scoped
       ? "A tag-based read scope is active: notes and tags outside the scope are hidden and appear as not found."
       : null,
@@ -153,13 +154,10 @@ export async function startServer(): Promise<void> {
   // appear in tools/list, so the agent never tries them.
   const WRITE_TOOLS = new Set([
     "notes_create",
-    "notes_create_many",
     "notes_update",
-    "notes_update_many",
     "notes_append",
     "notes_replace_in",
     "notes_delete",
-    "notes_delete_many",
     "notes_frontmatter",
     "periodic_append",
     "notes_task_toggle",
@@ -180,6 +178,9 @@ export async function startServer(): Promise<void> {
   ) => void;
   const registerTool: ToolRegistrar = (name, description, shape, handler) => {
     if (config.readOnly && WRITE_TOOLS.has(name)) return;
+    // SN_TOOLS: only the core set and the groups the user added. vault_export
+    // has its own opt-in (SN_ALLOW_EXPORT).
+    if (name !== "vault_export" && !toolEnabled(config.tools, name)) return;
     (server.tool as ToolRegistrar)(name, description, shape, handler);
   };
 
@@ -241,33 +242,15 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_create",
-    "Create one new note (\"make a note about X\"). title and text required (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. For several notes at once, use notes_create_many.",
-    createInput.shape,
+    "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
+    createToolInput.shape,
     wrap(h.notes_create),
   );
   registerTool(
-    "notes_create_many",
-    "Create up to 50 notes in one go (bulk import). Each entry has the same fields as notes_create.",
-    createManyInput.shape,
-    wrap(h.notes_create_many),
-  );
-  registerTool(
     "notes_update",
-    "Replace a whole note: body (`text`), `title`, type, or its tags; `editor` moves it to a plugin editor by identifier, text unchanged (notes_get shows a note's `editor`); spreadsheets: `rows` replaces all the cells (text is read as CSV); also archive, pin, trash, or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. trashed=true asks the user first, like notes_delete. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. For many notes, use notes_update_many.",
-    updateInput.shape,
+    "Replace a whole note: body (`text`), `title`, type, or its tags; `editor` moves it to a plugin editor by identifier, text unchanged (notes_get shows a note's `editor`); spreadsheets: `rows` replaces all the cells (text is read as CSV); also archive, pin, trash (asks the user first), or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. Several notes at once (\"archive all of these\", up to 50): one patch per note in `updates`, each with its uuid; failures are reported per note.",
+    updateToolInput.shape,
     wrap(h.notes_update),
-  );
-  registerTool(
-    "notes_update_many",
-    "Apply notes_update-style changes to up to 50 notes at once (\"archive all of these\"). Each entry needs a uuid; same fields as notes_update (addTags / removeTags for tags). Trashing asks the user first, like notes_delete. Failures are reported per note without stopping the rest.",
-    updateManyInput.shape,
-    wrap(h.notes_update_many),
-  );
-  registerTool(
-    "notes_delete_many",
-    "Delete several notes at once. Moves them to trash by default; permanent=true deletes forever and only when the user explicitly asks for permanent deletion. Asks the user first: see notes_delete. Failures are reported per note.",
-    deleteManyInput.shape,
-    wrap(h.notes_delete_many),
   );
   registerTool(
     "notes_append",
@@ -283,8 +266,8 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_delete",
-    "Delete one note (\"delete that note\"). Moves it to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. The user must agree first: the app may show a prompt, or the call returns confirmationRequired with a question; ask it, and only on a clear yes call again with its confirmToken. To take a note out of a tag without deleting it, use tags_detach.",
-    deleteInput.shape,
+    "Delete a note (\"delete that note\"), or several with `uuids` (up to 50). Moves to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. The user must agree first: the app may show a prompt, or the call returns confirmationRequired with a question; ask it, and only on a clear yes call again with its confirmToken. To take a note out of a tag without deleting it, use notes_update removeTags.",
+    deleteToolInput.shape,
     wrap(h.notes_delete),
   );
   registerTool(
@@ -447,6 +430,11 @@ export async function startServer(): Promise<void> {
       tagScopeStatus: client.scopeReport(),
       deleteConfirm: config.deleteConfirm,
       sharedTemplates: config.sharedTemplates,
+      // SN_TOOLS: null means every tool.
+      tools: {
+        offGroups: config.tools.offGroups,
+        unknownEntries: config.tools.unknown,
+      },
     };
     const ent = client.entitlement();
     return {

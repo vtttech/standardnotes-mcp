@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+A much shorter tool list. Every tool's name and description is sent to the AI with every message, so the full list took context away from your notes and made small models pick the wrong tool.
+
+### Changed (breaking)
+- **Each AI app gets a core set of 11 tools by default:** `notes_search`, `notes_list`, `notes_get`, `notes_create`, `notes_update`, `notes_append`, `notes_replace_in`, `notes_tasks`, `notes_task_toggle`, `tags_list` and `server_status`. That is about half the size of the full list. The other tools are in optional groups, turned on per app with `SN_TOOLS` (see Added). **To keep every tool, add `SN_TOOLS=all` to the app's MCP settings.**
+- **The batch tools are merged into the single ones.** `notes_create_many`, `notes_update_many` and `notes_delete_many` are gone: `notes_create` takes `notes` (up to 50), `notes_update` takes `updates`, and `notes_delete` takes `uuids`. Giving the list together with one note's fields is refused (`invalid_input`) instead of silently ignoring either. List entries are described briefly in the tool list but still validated in full before anything is written.
+- A delete confirmation for several notes now tells the AI to call `notes_delete` or `notes_update` again, not the removed batch tools.
+
+### Added
+- `SN_TOOLS`: tool groups added to the core set, comma-separated, or `all` for every tool. Groups: `delete` (permanent deletes), `tags` (create, rename, move, delete tags), `frontmatter`, `query` (`notes_query` and Smart Views), `periodic` (journal, weekly and monthly notes), `history` (past versions), `links`, `templates`, `vault` (`notes_stats`, `sync`). Single tool names work too. Unknown entries are logged and reported by `server_status`. `vault_export` still needs `SN_ALLOW_EXPORT=true` and isn't affected.
+- When some groups are off, the AI is told which ones and what each is for, so it can tell the user what to add instead of guessing. `server_status` lists the groups that are off.
+
 ## [3.2.0] - 2026-12-07
 
 ### Added

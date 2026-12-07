@@ -46,6 +46,13 @@
           "isRequired": false,
           "format": "boolean",
           "isSecret": false
+        },
+        {
+          "name": "SN_TOOLS",
+          "description": "Optional tool groups added to the core set, comma-separated (delete, tags, frontmatter, query, periodic, history, links, templates, vault), or all for every tool.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
         }
       ]
     }
