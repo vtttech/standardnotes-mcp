@@ -96,6 +96,9 @@ export async function startServer(): Promise<void> {
     "Standard Notes MCP: end-to-end encrypted vault. All content is decrypted locally; the server only ever sees ciphertext.",
     "How to work: (1) find the note with notes_search (or notes_list for a tag) to get its uuid; (2) read it with notes_get (format=outline first for long notes); (3) edit with notes_append to add text or notes_replace_in to change text, and use notes_update only to replace the whole note. Tools take uuids, not titles: get tag uuids from tags_list. Deletes go to trash unless the user explicitly asks for permanent deletion.",
     "Note flags (trashed, archived, pinned, locked, protected) appear in results only when true.",
+    client.ready()
+      ? null
+      : "Standard Notes wasn't reachable when this server started; it keeps retrying. If a tool fails with sn_unavailable, tell the user Standard Notes isn't responding and to try again shortly.",
     config.readOnly
       ? "READ-ONLY mode is active: write tools are not available."
       : null,

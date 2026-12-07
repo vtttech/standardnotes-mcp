@@ -53,11 +53,7 @@ standardnotes-mcp-login
 | `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
 | `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
 
-**Updating:** `npm install -g standardnotes-mcp@latest`, then fully restart your AI clients.
-
-**Upgrading from 3.x:** each AI app now gets the [core set of tools](#tools) unless you add groups with `SN_TOOLS`. To keep every tool, add `SN_TOOLS=all` to the app's MCP settings. The batch tools are merged into the single ones: `notes_create` takes `notes`, `notes_update` takes `updates`, and `notes_delete` takes `uuids` for several notes at once.
-
-**Upgrading from 2.x:** install as above and fully restart your AI clients. Your login carries over automatically (sessions saved under the old keychain name `mcp-standardnotes` are moved on first start). Re-running `standardnotes-mcp-setup` replaces the old `mcp-standardnotes` config entry with `standardnotes-mcp`.
+**Updating:** `npm install -g standardnotes-mcp@latest`, then fully restart your AI clients. What changed in each version is in [CHANGELOG.md](./CHANGELOG.md).
 
 ### From source
 
@@ -100,7 +96,7 @@ To configure a client by hand, with the package installed globally:
 - `SN_CLIENT_NAME` — the client's **governance identity**; per-note rules like `ai-claude: ...` match against it. Set it explicitly so it comes from a config *you* wrote.
 - `SN_READ_TAGS` — optional **tag scope** (see [scopes](#limiting-an-ai-to-tags-scopes)). Omit for full-vault access.
 
-**Windows:** many clients can't start npm's `.cmd` command wrappers. If `"command": "standardnotes-mcp"` doesn't start, use `"command": "node"` with `"args": ["<path>\\standardnotes-mcp\\dist\\index.js"]`, where `<path>` is the output of `npm root -g` (for a source checkout, the path to its `dist\index.js`). `standardnotes-mcp-setup` writes this form for you.
+**Windows:** `standardnotes-mcp-setup` writes the `"command": "node"` form for you. If you wrote the config by hand and the server doesn't start, see [troubleshooting](./docs/troubleshooting.md#windows-the-client-cant-start-standardnotes-mcp).
 
 Restart the client fully after changing its config.
 
@@ -119,7 +115,7 @@ Run `standardnotes-mcp-login` and pick Lumo: it prints these fields with the exa
 | **Environment** | `SN_EMAIL=you@example.com` and `SN_CLIENT_NAME=lumo`, one per line; optionally `SN_READ_TAGS=...`, `SN_DENY_TAGS=...`, `SN_READ_ONLY=true`, `SN_TOOLS=...` |
 | **Secret environment** | Leave empty. Your session is in the OS keychain. Never put your Standard Notes password anywhere. |
 
-Click **Add server**, then ask Lumo "how many notes are in my vault?" — the answer comes from `server_status` and reflects your scope. If it fails: wrong `node` path → full path in **Command**; "Cannot find module" → check **Args** (re-run `npm root -g`; in a source checkout, run `npm run build`); auth error → `standardnotes-mcp-login` and check `SN_EMAIL`.
+Click **Add server**, then ask Lumo "how many notes are in my vault?" — the answer comes from `server_status` and reflects your scope. If it fails, see [troubleshooting](./docs/troubleshooting.md#lumo-the-server-fails-to-add-or-answer).
 
 ## Free vs paid in detail
 
@@ -260,12 +256,12 @@ Enforcement bounds what a tool call can **do** — it can't stop an agent from f
 
 ## Tools
 
-Every tool's name and description is sent to the AI with every message, so each app gets a **core set** of 11 tools by default: enough to find, read, write and edit notes, and manage tasks. That keeps the list to about half the size of the full set, which leaves more room for your notes and helps smaller models (local models, Lumo) pick the right tool.
+Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 26 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and vault stats.
 
-Add more with `SN_TOOLS` in that app's MCP settings, as a comma-separated list of the groups (or single tool names) below, or `SN_TOOLS=all` for everything. Restart the app after changing it. The AI is told which groups are off, so when you ask for something it can't do, it tells you which group to add.
+Add them with `SN_TOOLS` in that app's MCP settings, as a comma-separated list of the groups (or single tool names) below, or `SN_TOOLS=all` for everything. Restart the app after changing it. The AI is told which groups are off, so when you ask for something it can't do, it tells you which group to add.
 
 ```
-SN_TOOLS=history,templates
+SN_TOOLS=history,periodic
 ```
 
 All tools validate input. Mutating note tools return size deltas so an accidental overwrite is visible without a re-read. **Plan** column: **Free** = works on free accounts; **Limited** = works on free with the restriction noted; **Paid** = needs a paid SN plan.
@@ -283,21 +279,25 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
 | `notes_task_toggle` | Check or uncheck a task | Free |
-| `tags_list` | Tag structure with note counts (other tools take tag uuids from here) | Free |
+| `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched | Free (plain-text and markdown notes) |
+| `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
+| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
+| `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
+| `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
+| `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
+| `templates_list` | List the notes tagged Templates | Free |
+| `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
+| `tags_list` / `tags_get` | Tag structure with note counts (other tools take tag uuids from here) | Free |
+| `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete tags | Limited — top-level tags on free; nesting is paid |
+| `tags_attach` / `tags_detach` | File or unfile a note | Free |
 | `server_status` | Detected plan, limited features, active policy and tool groups, note counts, sync health (same as `sn://status`, for clients without resource support) | Free |
 
 **Optional groups (`SN_TOOLS`)**
 
 | Group | Tools | What it adds | Plan |
 |---|---|---|---|
-| `delete` | `notes_delete` | Permanent deletes, one note or up to 50 (`uuids`). Trashing works without it, through `notes_update` | Free |
-| `tags` | `tags_get`, `tags_create`, `tags_update`, `tags_delete`, `tags_attach`, `tags_detach` | Create, rename, move and delete tags. Adding or removing a note's tags works without it, through `notes_update` | Limited — top-level tags on free; nesting is paid |
-| `frontmatter` | `notes_frontmatter` | Get, set or remove frontmatter keys, leaving the rest untouched | Free (plain-text and markdown notes) |
-| `query` | `notes_query`, `smartviews_list`, `smartviews_notes` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), and running your Smart Views | Free; Smart Views: free accounts only have views from a past subscription |
 | `periodic` | `periodic_list`, `periodic_append` | The daily journal, weekly and monthly notes | Free |
 | `history` | `notes_history`, `notes_revision_get`, `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
-| `links` | `notes_links`, `notes_link` | Backlinks and unresolved `[[wikilinks]]`; link a note to another (plus a native link on paid plans) | Free (native link: Paid) |
-| `templates` | `templates_list`, `notes_create_from_template` | Create notes from templates, filling placeholders | Limited — Super templates refused on free |
 | `vault` | `notes_stats`, `sync` | Vault statistics, and forcing a full re-sync | Free |
 
 `vault_export` (export decrypted notes as markdown files) isn't part of `SN_TOOLS`: it's registered only when `SN_ALLOW_EXPORT=true`.
@@ -313,7 +313,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_READ_TAGS` | unset | Allowlist of visible tag subtrees |
 | `SN_DENY_TAGS` | unset | Hidden tag subtrees; deny wins |
 | `SN_READ_ONLY` | `false` | `true` = write tools not registered |
-| `SN_TOOLS` | core set | Tool groups added to the core set, comma-separated (`history,templates`), or `all`; see [Tools](#tools) |
+| `SN_TOOLS` | core set | Tool groups added to the core set, comma-separated (`history,periodic`), or `all`; see [Tools](#tools) |
 | `SN_GOVERNANCE` | `on` | Frontmatter `ai:` enforcement; `off` disables |
 | `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
@@ -357,7 +357,7 @@ On Linux the session is stored in the **Secret Service** (usually gnome-keyring)
 sudo apt install gnome-keyring libsecret-1-0   # Debian/Ubuntu/Mint
 ```
 
-The keyring must be unlocked — a normal desktop login does this; headless/SSH sessions need `DBUS_SESSION_BUS_ADDRESS` and `gnome-keyring-daemon --unlock` (see [docs/troubleshooting.md](./docs/troubleshooting.md)). Coming from an old `keytar`-based install? Run `standardnotes-mcp-login` again or see the migration steps in [docs/troubleshooting.md](./docs/troubleshooting.md).
+The keyring must be unlocked; a normal desktop login does this. For headless or SSH sessions, see [troubleshooting](./docs/troubleshooting.md#linux-secret-store-fails-or-hangs-or-mcp-cannot-read-the-session).
 
 ## Development
 
@@ -368,7 +368,7 @@ npm run typecheck && npm run lint && npm test && npm run build   # full gate
 npm run dev       # tsx watch
 ```
 
-**Windows:** run the tests from a path with an uppercase drive letter (`C:\...`). Started from a lowercase one (`c:\...`, which some terminals and editors use), Vitest loads its own modules twice and every test file fails before running with `Cannot read properties of undefined (reading 'config')`. In PowerShell, `Set-Location C:\path\to\standardnotes-mcp` before `npm test`.
+**Windows:** run the tests from a path with an uppercase drive letter (`C:\...`); see [troubleshooting](./docs/troubleshooting.md#windows-every-test-file-fails-before-running).
 
 ## Listings
 

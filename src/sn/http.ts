@@ -168,6 +168,27 @@ export interface MfaRequiredError extends Error {
   mfaKey: string;
 }
 
+/**
+ * How long one request may take. Without a limit, a Standard Notes outage
+ * that accepts the connection but never answers would hang the AI's tool
+ * call (and server startup) indefinitely.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Whether an error means Standard Notes couldn't be reached or answered
+ * with a server-side failure (5xx, timeout, network error), as opposed to
+ * refusing the request. These are worth retrying later; nothing about the
+ * request itself was wrong.
+ */
+export function isUnavailable(err: unknown): boolean {
+  if (err instanceof SnApiError) return err.status >= 500;
+  if (!(err instanceof Error)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+  // undici reports network failures (DNS, refused, reset) as TypeError "fetch failed".
+  return err instanceof TypeError && /fetch failed/i.test(err.message);
+}
+
 export class SnApiError extends Error {
   readonly tag: string | undefined;
   readonly status: number;
@@ -225,6 +246,7 @@ async function snFetchWithMeta<T>(
     ...init,
     headers,
     dispatcher: getDispatcher(),
+    signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   };
   // Two-step cast via unknown: @types/node ≥26 makes DOM Headers extend
   // SpecIterableIterator (with .map/.filter/.take/.drop), while undici's own
@@ -256,9 +278,14 @@ async function snFetchWithMeta<T>(
     const snippet = redactString(text.slice(0, 200))
       .replace(/\s+/g, " ")
       .trim();
-    throw new Error(
+    // An SnApiError so the status travels with it: a 5xx page from a proxy
+    // (Cloudflare, the SN gateway) means Standard Notes is unavailable.
+    throw new SnApiError(
       `Non-JSON response from ${url} (status ${res.status})` +
         (snippet ? `: ${snippet}` : ""),
+      undefined,
+      res.status,
+      undefined,
     );
   }
   const data = body.data as SnEnvelope<T>["data"];

@@ -53,10 +53,10 @@ describe("createClientFromSession bootstrap", () => {
       savedAt: new Date().toISOString(),
     });
 
-    // Return at least one items_key to satisfy the bootstrap; we don't actually
-    // decrypt anything here — the call will fail to decrypt the items_key (our
-    // fake masterKey is all zeros) and createClientFromSession should throw.
-    // What we care about is the syncToken passed to http.sync on the first call.
+    // No items_key comes back, so the first sync fails ("No items_key
+    // decrypted"). The server starts anyway, without a loaded vault; tool
+    // calls sync first and report the error. What we care about here is the
+    // syncToken passed to http.sync on the first call.
     syncMock.mockResolvedValue({
       retrieved_items: [],
       saved_items: [],
@@ -64,16 +64,93 @@ describe("createClientFromSession bootstrap", () => {
       sync_token: "fresh-token",
     });
 
-    await expect(
-      createClientFromSession({
-        serverUrl: "https://example.test",
-        email: "a@b.co",
-      }),
-    ).rejects.toThrow(/No items_key decrypted/);
+    const client = await createClientFromSession({
+      serverUrl: "https://example.test",
+      email: "a@b.co",
+    });
+    expect(client.ready()).toBe(false);
+    await expect(client.listNotes({ limit: 5, offset: 0, includeTrashed: false })).rejects.toThrow(
+      /No items_key decrypted/,
+    );
 
     expect(syncMock).toHaveBeenCalled();
     const firstCallParams = syncMock.mock.calls[0]?.[1];
     expect(firstCallParams?.syncToken).toBeUndefined();
+  });
+});
+
+describe("Standard Notes unavailable", () => {
+  const session = {
+    serverUrl: "https://example.test",
+    email: "a@b.co",
+    sessionPayload: { access_token: "tok", refresh_token: "ref" },
+    masterKeyHex: "00".repeat(32),
+    keyParams: { version: "004", identifier: "a@b.co", pw_nonce: "n" },
+    savedAt: new Date().toISOString(),
+  };
+
+  afterEach(() => {
+    syncMock.mockReset();
+    loadSessionMock.mockReset();
+    vi.useRealTimers();
+  });
+
+  it("starts anyway when the first sync gets a 503, and tool calls get a clear sn_unavailable error", async () => {
+    vi.useFakeTimers();
+    loadSessionMock.mockResolvedValue(session);
+    syncMock.mockRejectedValue(new SnApiError("Non-JSON response (status 503): upstream connect error", undefined, 503, undefined));
+    const client = await createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" });
+    expect(client.ready()).toBe(false);
+    // No tags are loaded yet, so no false "SN_READ_TAGS matched no tag" warnings.
+    expect(client.scopeReport()).toBeNull();
+    await expect(client.listTags()).rejects.toMatchObject({
+      reason: "sn_unavailable",
+      message: expect.stringContaining("HTTP 503"),
+    });
+  });
+
+  it("retries in the background until Standard Notes answers", async () => {
+    vi.useFakeTimers();
+    loadSessionMock.mockResolvedValue(session);
+    syncMock.mockRejectedValue(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+    await createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" });
+    const callsAfterStart = syncMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(syncMock.mock.calls.length).toBeGreaterThan(callsAfterStart);
+    const afterFirstRetry = syncMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(syncMock.mock.calls.length).toBeGreaterThan(afterFirstRetry);
+  });
+
+  it("does not retry in the background on errors waiting won't fix", async () => {
+    vi.useFakeTimers();
+    loadSessionMock.mockResolvedValue(session);
+    syncMock.mockRejectedValue(new SnApiError("Invalid request", "invalid", 400, undefined));
+    await createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" });
+    const calls = syncMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(syncMock.mock.calls.length).toBe(calls);
+  });
+
+  it("runs one sync at a time: overlapping tool calls share it", async () => {
+    loadSessionMock.mockResolvedValue(session);
+    let release: () => void = () => {};
+    syncMock.mockRejectedValueOnce(new SnApiError("down", undefined, 503, undefined));
+    const client = await createClientFromSession({ serverUrl: "https://example.test", email: "a@b.co" });
+    syncMock.mockReset();
+    syncMock.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          release = () => reject(new SnApiError("still down", undefined, 502, undefined));
+        }),
+    );
+    const a = client.listTags();
+    const b = client.listTags();
+    await Promise.resolve();
+    expect(syncMock).toHaveBeenCalledTimes(1);
+    release();
+    await expect(a).rejects.toMatchObject({ reason: "sn_unavailable" });
+    await expect(b).rejects.toMatchObject({ reason: "sn_unavailable" });
   });
 });
 

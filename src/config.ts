@@ -23,7 +23,7 @@ import { selectTools, type ToolSelection } from "./toolSets.js";
  *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
  *   SN_NEW_NOTE_EDITOR=frontmatter-md-editor  editor new notes open
  *                            in when no type is asked for (paid plans)
- *   SN_TOOLS=history,templates  tool groups (or single tools) added to the
+ *   SN_TOOLS=history,periodic  tool groups (or single tools) added to the
  *                            core set; all = every tool. See toolSets.ts
  */
 export interface ServerConfig {
