@@ -1,6 +1,7 @@
 import { logger } from "./security/logger.js";
 import type { TagScopeConfig } from "./sn/scope.js";
 import type { DeleteConfirmMode } from "./confirmDelete.js";
+import { selectTools, type ToolSelection } from "./toolSets.js";
 
 /**
  * Startup configuration from environment variables.
@@ -21,7 +22,9 @@ import type { DeleteConfirmMode } from "./confirmDelete.js";
  *                            through the template tools only
  *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
  *   SN_NEW_NOTE_EDITOR=frontmatter-md-editor  editor new notes open
- *                            in when no type is asked for (any plan)
+ *                            in when no type is asked for (paid plans)
+ *   SN_TOOLS=history,periodic  tool groups (or single tools) added to the
+ *                            core set; all = every tool. See toolSets.ts
  */
 export interface ServerConfig {
   readOnly: boolean;
@@ -55,6 +58,8 @@ export interface ServerConfig {
   periodicTag: string | null;
   /** SN_NEW_NOTE_EDITOR: editor identifier for new notes, or null for the type's default. */
   newNoteEditor: string | null;
+  /** SN_TOOLS: which tools are registered. */
+  tools: ToolSelection;
 }
 
 function trimmedOrNull(raw: string | undefined): string | null {
@@ -122,7 +127,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sharedTemplates: parseBool(env.SN_SHARED_TEMPLATES),
     periodicTag: trimmedOrNull(env.SN_PERIODIC_TAG),
     newNoteEditor: parseEditorId(env.SN_NEW_NOTE_EDITOR),
+    tools: selectTools(env.SN_TOOLS),
   };
+  if (config.tools.unknown.length > 0) {
+    logger.warn(`SN_TOOLS: no tool group or tool named ${config.tools.unknown.join(", ")}; ignored`);
+  }
   const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   logger.info("Server policy", {
     readOnly: config.readOnly,
@@ -141,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sharedTemplates: config.sharedTemplates,
     periodicTag: config.periodicTag,
     newNoteEditor: config.newNoteEditor,
+    tools: config.tools.enabled === null ? "all" : [...config.tools.enabled],
   });
   return config;
 }

@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-07
+
+A shorter tool list. Every tool's name and description is sent to the AI with every message, so a long list takes context away from your notes and makes small models pick the wrong tool.
+
+### Changed (breaking)
+- **Three less-used tool groups are off by default:** `periodic` (`periodic_list`, `periodic_append`), `history` (`notes_history`, `notes_revision_get`, `notes_revision_restore`) and `vault` (`notes_stats`, `sync`). Every other tool is in the core set, which each AI app gets by default (26 tools). Turn the groups on per app with `SN_TOOLS` (see Added). **To keep every tool, add `SN_TOOLS=all` to the app's MCP settings.**
+- **The batch tools are merged into the single ones.** `notes_create_many`, `notes_update_many` and `notes_delete_many` are gone: `notes_create` takes `notes` (up to 50), `notes_update` takes `updates`, and `notes_delete` takes `uuids`. Giving the list together with one note's fields is refused (`invalid_input`) instead of silently ignoring either. List entries are described briefly in the tool list but still validated in full before anything is written.
+- A delete confirmation for several notes now tells the AI to call `notes_delete` or `notes_update` again, not the removed batch tools.
+
+### Added
+- `SN_TOOLS`: tool groups added to the core set, comma-separated, or `all` for every tool. Groups: `periodic` (journal, weekly and monthly notes), `history` (past versions), `vault` (`notes_stats`, `sync`). Single tool names work too. Unknown entries are logged and reported by `server_status`. `vault_export` still needs `SN_ALLOW_EXPORT=true` and isn't affected.
+- When some groups are off, the AI is told which ones and what each is for, so it can tell the user what to add instead of guessing. `server_status` lists the groups that are off.
+
+### Fixed
+- The server no longer exits when Standard Notes can't be reached at startup. An outage (a 5xx error, a timeout or a network failure) used to end the process, so the AI app dropped the server until it was restarted. Now the server starts, retries the sync in the background (after 5 s, 15 s, 30 s, 1 min, then every 2 min), and tool calls return `sn_unavailable` ("Standard Notes isn't responding right now") until it answers. Other first-sync failures also no longer stop the server; tool calls report them.
+- Requests to Standard Notes time out after 30 seconds instead of waiting forever.
+- An outage during a token refresh no longer says to log in again.
+- Overlapping tool calls share one sync instead of running several over the same data.
+- Before the first sync, `server_status` no longer warns that every `SN_READ_TAGS` entry matches no tag.
+
 ## [3.2.0] - 2026-12-07
 
 ### Added

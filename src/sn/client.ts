@@ -43,7 +43,7 @@ import type {
   TagSummary,
   VaultStats,
 } from "./types.js";
-import { ToolError } from "../security/errors.js";
+import { isToolError, ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { continuesBlock, getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
@@ -278,6 +278,8 @@ export interface SnClient {
   scopeRootUuids(): string[] | null;
   /** How each SN_READ_TAGS / SN_DENY_TAGS entry resolved against the vault. */
   scopeReport(): ScopeReport | null;
+  /** Whether the vault has been loaded (false while Standard Notes was unreachable at startup). */
+  ready(): boolean;
   /** Outgoing links, backlinks and unresolved [[wikilinks]] of one note. */
   getLinks(uuid: string): Promise<NoteLinks>;
   /**
@@ -496,7 +498,22 @@ export async function createClientFromSession(
     newNoteEditor: config.newNoteEditor ?? null,
     roles: null,
   };
-  await fullSync(state);
+  // A failed first sync doesn't stop the server: an AI app that can't start
+  // it just drops it, and the user has to restart the app. Instead the
+  // server starts, every tool call syncs first (and reports sn_unavailable
+  // or the real error), and an outage is retried in the background.
+  try {
+    await fullSync(state);
+  } catch (err) {
+    const unavailable = isToolError(err) && err.reason === "sn_unavailable";
+    logger.warn(
+      unavailable
+        ? "Standard Notes isn't responding; starting anyway and retrying in the background"
+        : "First sync failed; starting anyway (tool calls will report the error)",
+      { message: err instanceof Error ? err.message : String(err) },
+    );
+    if (unavailable) retryFirstSync(state);
+  }
   return buildClient(state);
 }
 
@@ -525,6 +542,9 @@ async function refreshTokens(state: ClientState): Promise<void> {
       state.refreshToken,
     );
   } catch (refreshErr) {
+    // An outage during the refresh says nothing about the session: don't
+    // send the user off to log in again for it.
+    if (http.isUnavailable(refreshErr)) throw refreshErr;
     throw new Error(
       "Session refresh failed; run `standardnotes-mcp-login` to re-authenticate. " +
         (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
@@ -535,7 +555,41 @@ async function refreshTokens(state: ClientState): Promise<void> {
   await persistSession(state);
 }
 
-async function callSync(
+/**
+ * Standard Notes is down or not answering: a clear, retryable error for the
+ * AI instead of a raw 503 page or a timeout stack.
+ */
+function unavailableError(err: unknown): ToolError {
+  const detail =
+    err instanceof http.SnApiError
+      ? `HTTP ${err.status}`
+      : err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")
+        ? "no answer within 30 seconds"
+        : "network error";
+  return new ToolError(
+    "sn_unavailable",
+    `Standard Notes isn't responding right now (${detail}).`,
+    "Tell the user, and try again in a minute or two. The problem is on Standard Notes' side or the network; nothing needs to be set up again.",
+  );
+}
+
+async function withAvailability<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (http.isUnavailable(err)) throw unavailableError(err);
+    throw err;
+  }
+}
+
+function callSync(
+  state: ClientState,
+  params: Parameters<typeof http.sync>[1],
+): Promise<http.SyncResponse> {
+  return withAvailability(() => callSyncOnce(state, params));
+}
+
+async function callSyncOnce(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
@@ -570,7 +624,14 @@ async function callSync(
 }
 
 /** Authenticated GET with the same 401-refresh-retry behavior as callSync. */
-async function authedCall<T>(
+function authedCall<T>(
+  state: ClientState,
+  fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
+): Promise<T> {
+  return withAvailability(() => authedCallOnce(state, fn));
+}
+
+async function authedCallOnce<T>(
   state: ClientState,
   fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
 ): Promise<T> {
@@ -639,7 +700,58 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
   }
 }
 
-async function fullSync(state: ClientState): Promise<void> {
+/** States that have completed at least one sync (their vault is loaded). */
+const firstSyncDone = new WeakSet<ClientState>();
+/** The sync running for a state, so concurrent callers share it. */
+const syncInFlight = new WeakMap<ClientState, Promise<void>>();
+
+/**
+ * Syncs with the server. One sync per state at a time: a caller that
+ * arrives while one is running waits for it instead of starting a second
+ * one over the same caches (tool calls can overlap, and so can the
+ * background retry after a failed first sync).
+ */
+function fullSync(state: ClientState): Promise<void> {
+  const running = syncInFlight.get(state);
+  if (running) return running;
+  const run = fullSyncOnce(state).finally(() => syncInFlight.delete(state));
+  syncInFlight.set(state, run);
+  return run;
+}
+
+/** Retry delays after a failed first sync; the last one repeats. */
+const FIRST_SYNC_RETRY_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
+
+/**
+ * Keeps trying the first sync in the background while Standard Notes is
+ * unavailable, so the vault is loaded by the time the user asks something.
+ * Stops once any sync succeeds (a tool call's own sync counts), or on an
+ * error that waiting won't fix (that one reaches the AI on the next call).
+ */
+function retryFirstSync(state: ClientState, delays = FIRST_SYNC_RETRY_MS): void {
+  let attempt = 0;
+  const schedule = (): void => {
+    const delay = delays[Math.min(attempt, delays.length - 1)] ?? 120_000;
+    attempt++;
+    setTimeout(run, delay).unref();
+  };
+  const run = (): void => {
+    if (firstSyncDone.has(state)) return;
+    fullSync(state).then(
+      () => logger.info("Connected to Standard Notes after a failed start"),
+      (err: unknown) => {
+        if (isToolError(err) && err.reason === "sn_unavailable") {
+          schedule();
+          return;
+        }
+        logger.warn("Background sync stopped", { message: err instanceof Error ? err.message : String(err) });
+      },
+    );
+  };
+  schedule();
+}
+
+async function fullSyncOnce(state: ClientState): Promise<void> {
   let cursorToken: string | undefined;
   let syncToken: string | undefined = state.syncToken ?? undefined;
   while (true) {
@@ -756,6 +868,7 @@ async function fullSync(state: ClientState): Promise<void> {
   pending.uuids.clear();
 
   state.lastSyncAt = Date.now();
+  firstSyncDone.add(state);
 
   logger.info("Sync complete", {
     decrypted: full ? "all" : toDecrypt.length,
@@ -2772,7 +2885,14 @@ function buildClient(state: ClientState): SnClient {
     },
 
     scopeReport() {
+      // Before the first sync no tags are loaded, so every entry would
+      // look unmatched.
+      if (!firstSyncDone.has(state)) return null;
       return scopeReport(state.tagsCache, state.scope);
+    },
+
+    ready() {
+      return firstSyncDone.has(state);
     },
 
     async getLinks(uuid) {

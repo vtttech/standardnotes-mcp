@@ -34,6 +34,20 @@ The `args` path is the server inside your global npm folder (`npm root -g` print
 
 Logs go to stderr; MCP clients capture and display them.
 
+### Windows: the client can't start `standardnotes-mcp`
+
+Many clients can't start npm's `.cmd` command wrappers, so `"command": "standardnotes-mcp"` fails silently. Use `"command": "node"` with `"args": ["<path>\\standardnotes-mcp\\dist\\index.js"]`, where `<path>` is the output of `npm root -g` (for a source checkout, the path to its `dist\index.js`). `standardnotes-mcp-setup` writes this form for you. Restart the client fully afterwards.
+
+### Lumo: the server fails to add or answer
+
+- **Lumo can't find `node`:** put the full path from `where node` / `which node` in **Command**.
+- **"Cannot find module":** check **Args**. Re-run `npm root -g` and append `\standardnotes-mcp\dist\index.js`; in a source checkout, run `npm run build` first.
+- **Auth error:** run `standardnotes-mcp-login` and check `SN_EMAIL` matches the email you logged in with.
+
+### Tools fail with `sn_unavailable`
+
+Standard Notes isn't responding (a 5xx error or a timeout). The server keeps running and retries in the background; try again in a minute or two. If it lasts, check whether the Standard Notes web app can sync.
+
 ### Rate limited (429) after repeated logins
 
 Standard Notes caps auth at ~5/min. Wait a minute before retrying. Do **not** retry in a loop.
@@ -72,6 +86,10 @@ Wipe the current session from the keychain, then re-login:
 standardnotes-mcp-logout old@example.com
 SN_EMAIL=new@example.com standardnotes-mcp-login
 ```
+
+### Windows: every test file fails before running
+
+Running `npm test` from a path with a lowercase drive letter (`c:\...`, which some terminals and editors use) makes Vitest load its own modules twice, and every test file fails with `Cannot read properties of undefined (reading 'config')`. Start from an uppercase one: in PowerShell, `Set-Location C:\path\to\standardnotes-mcp` before `npm test`.
 
 ### Migrating a keytar-era session (Linux)
 
