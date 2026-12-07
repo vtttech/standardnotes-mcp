@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.2.0] - 2026-12-07
 
 ### Added
 - `notes_update` / `notes_update_many` take `editor`: move a note to a plugin editor by its identifier (such as `frontmatter-md-editor`) without touching its text, so existing notes can be switched in bulk. Paid accounts only, since free accounts can't install custom plugins. Super notes are refused (their text isn't markdown). To go back to a built-in editor, set `noteType`.
