@@ -70,7 +70,7 @@ describe("claudeCodeAddArgs", () => {
   it("puts options first, then the name, then -- and the command, for every project", () => {
     const args = claudeCodeAddArgs(
       { node: "/usr/bin/node", server: "/opt/sn/dist/index.js" },
-      { SN_EMAIL: "a@b.co", SN_CLIENT_NAME: "claude", SN_READ_TAGS: "WSD,Client Work" },
+      { SN_EMAIL: "a@b.co", SN_CLIENT_NAME: "claude", SN_READ_TAGS: "Work,Client Work" },
     );
     expect(args).toEqual([
       "mcp",
@@ -82,7 +82,7 @@ describe("claudeCodeAddArgs", () => {
       "--env",
       "SN_CLIENT_NAME=claude",
       "--env",
-      "SN_READ_TAGS=WSD,Client Work",
+      "SN_READ_TAGS=Work,Client Work",
       "standardnotes-mcp",
       "--",
       "/usr/bin/node",
@@ -96,14 +96,14 @@ describe("lumoFormText", () => {
     const text = lumoFormText({
       command: "C:\\Program Files\\nodejs\\node.exe",
       args: ["C:\\sn\\dist\\index.js"],
-      env: { SN_EMAIL: "a@b.co", SN_CLIENT_NAME: "lumo", SN_READ_TAGS: "WSD" },
+      env: { SN_EMAIL: "a@b.co", SN_CLIENT_NAME: "lumo", SN_READ_TAGS: "Work" },
     });
     const lines = text.split("\n");
     const after = (label: string): string => lines[lines.indexOf(label) + 1] ?? "";
     expect(after("Command")).toBe("C:\\Program Files\\nodejs\\node.exe");
     expect(after("Args (one per line)")).toBe("C:\\sn\\dist\\index.js");
     expect(after("Environment (one per line)")).toBe("SN_EMAIL=a@b.co");
-    expect(text).toContain("SN_EMAIL=a@b.co\nSN_CLIENT_NAME=lumo\nSN_READ_TAGS=WSD\n");
+    expect(text).toContain("SN_EMAIL=a@b.co\nSN_CLIENT_NAME=lumo\nSN_READ_TAGS=Work\n");
     // No value line is indented.
     for (const v of ["standardnotes-mcp", "Standard Notes", "Local (command)"]) {
       expect(lines).toContain(v);

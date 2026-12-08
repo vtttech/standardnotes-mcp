@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.1] - 2026-12-08
+
+### Changed
+- Docs: example tag names in the README, troubleshooting guide and changelog now use `Work`.
+
 ## [3.3.0] - 2026-12-07
 
 A shorter tool list. Every tool's name and description is sent to the AI with every message, so a long list takes context away from your notes and makes small models pick the wrong tool.
@@ -144,13 +149,13 @@ Built for free Standard Notes accounts: Obsidian-style links, search, templates 
 ## [2.1.2] - 2026-12-04
 
 ### Security
-- Closed a scope-write gap found in live testing: `notes_create` / `notes_create_many` performed no scope checks, so a tag-scoped client (e.g. `SN_READ_TAGS=WSD`) could create notes outside its scope — notes it could then neither see nor clean up. Under an allowlist scope, creates must now file the note under at least one in-scope tag (`scope_create_denied` otherwise), and denied tags are rejected.
+- Closed a scope-write gap found in live testing: `notes_create` / `notes_create_many` performed no scope checks, so a tag-scoped client (e.g. `SN_READ_TAGS=Work`) could create notes outside its scope — notes it could then neither see nor clean up. Under an allowlist scope, creates must now file the note under at least one in-scope tag (`scope_create_denied` otherwise), and denied tags are rejected.
 - Same protection for retags: `notes_update` / `notes_update_many` with a `tags` patch must keep at least one in-scope tag, so a scoped client cannot untag an existing note out of its own scope (same orphaning vector).
 
 ## [2.1.1] - 2026-12-04
 
 ### Security
-- Closed a tag-scope escape: `tags_attach` / `tags_detach` performed no scope or governance checks, so a tag-scoped client (e.g. `SN_READ_TAGS=WSD`) could attach an out-of-scope note to an allowed tag and then read it. Both tools now reject out-of-scope and `ai: no-access` notes as not-found, refuse `ai: read-only` notes, and reject denied (hidden) tags.
+- Closed a tag-scope escape: `tags_attach` / `tags_detach` performed no scope or governance checks, so a tag-scoped client (e.g. `SN_READ_TAGS=Work`) could attach an out-of-scope note to an allowed tag and then read it. Both tools now reject out-of-scope and `ai: no-access` notes as not-found, refuse `ai: read-only` notes, and reject denied (hidden) tags.
 
 ## [2.1.0] - 2026-12-04
 

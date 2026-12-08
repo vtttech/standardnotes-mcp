@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { folderHint, parseFolderAnswer } from "./folders.js";
 
-const KNOWN = ["WSD", "Personal", "Client Work", "Templates"];
+const KNOWN = ["Work", "Personal", "Client Work", "Templates"];
 
 describe("parseFolderAnswer", () => {
   it("Enter means whole vault when there is no current scope", () => {
@@ -18,21 +18,21 @@ describe("parseFolderAnswer", () => {
   });
 
   it("matches case-insensitively and writes the vault's own spelling", () => {
-    expect(parseFolderAnswer("wsd, client work", KNOWN, false)).toEqual({
+    expect(parseFolderAnswer("work, client work", KNOWN, false)).toEqual({
       kind: "folders",
-      folders: ["WSD", "Client Work"],
+      folders: ["Work", "Client Work"],
     });
   });
 
   it("drops duplicates", () => {
-    expect(parseFolderAnswer("WSD, wsd", KNOWN, false)).toEqual({
+    expect(parseFolderAnswer("Work, work", KNOWN, false)).toEqual({
       kind: "folders",
-      folders: ["WSD"],
+      folders: ["Work"],
     });
   });
 
   it("reports names that match no folder", () => {
-    expect(parseFolderAnswer("WSD, Wrok, Clients", KNOWN, false)).toEqual({
+    expect(parseFolderAnswer("Work, Wrok, Clients", KNOWN, false)).toEqual({
       kind: "unknown",
       names: ["Wrok", "Clients"],
     });

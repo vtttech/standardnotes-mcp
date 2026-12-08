@@ -166,7 +166,7 @@ On a free plan, tags can't be nested, so a Templates tag usually sits outside an
 
 | | How | Best for |
 |---|---|---|
-| **Also give each template the AI's tag** (default) | Tag the template with Templates *and* the AI's tag, e.g. Templates + WSD. | One scoped AI, or templates only one AI should use. |
+| **Also give each template the AI's tag** (default) | Tag the template with Templates *and* the AI's tag, e.g. Templates + Work. | One scoped AI, or templates only one AI should use. |
 | **Shared templates** | Add `SN_SHARED_TEMPLATES=true` to that AI's config. It can use every template in Templates, whatever its tag scope. | Several AIs with different scopes sharing one set of templates. |
 
 Shared templates are deliberately narrow:
@@ -189,7 +189,7 @@ Shared templates are deliberately narrow:
 
 | Variable | Effect |
 |---|---|
-| `SN_READ_TAGS=wsd` | **Allowlist.** The client sees only notes under the `wsd` tag *and its child tags*. Everything else behaves as if it doesn't exist. Creates must file under an in-scope tag; retags must keep one; tag changes only work inside the subtree; the scope root itself can't be changed by the client. |
+| `SN_READ_TAGS=work` | **Allowlist.** The client sees only notes under the `work` tag *and its child tags*. Everything else behaves as if it doesn't exist. Creates must file under an in-scope tag; retags must keep one; tag changes only work inside the subtree; the scope root itself can't be changed by the client. |
 | `SN_DENY_TAGS=journal,private` | **Blocklist.** Everything is visible *except* these tag subtrees. Deny wins over allow. |
 | `SN_READ_ONLY=true` | Write tools are not registered at all — the AI only sees read tools. |
 

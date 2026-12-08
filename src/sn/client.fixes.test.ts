@@ -62,27 +62,27 @@ describe("whole-note append onto a trailing table", () => {
 });
 
 describe("templates under a scoped free account (Templates folder outside SN_READ_TAGS)", () => {
-  const WSD = uuid(50);
+  const WORK = uuid(50);
   const TEMPLATES = uuid(51);
   const PRIVATE = uuid(52);
-  const T_VISIBLE = uuid(60); // WSD + Templates
+  const T_VISIBLE = uuid(60); // Work + Templates
   const T_UNSCOPED = uuid(61); // Templates only: not visible to this client
-  const T_DENIED = uuid(62); // WSD + Templates + denied folder
-  const T_NOACCESS = uuid(63); // WSD + Templates, but ai: no-access
-  const PLAIN = uuid(64); // WSD only, not a template
+  const T_DENIED = uuid(62); // Work + Templates + denied folder
+  const T_NOACCESS = uuid(63); // Work + Templates, but ai: no-access
+  const PLAIN = uuid(64); // Work only, not a template
   const notes: FixtureNote[] = [
     { uuid: T_VISIBLE, title: "Standup", text: "# {{date}}" },
     { uuid: T_UNSCOPED, title: "Personal template", text: "x" },
     { uuid: T_DENIED, title: "Denied template", text: "x" },
     { uuid: T_NOACCESS, title: "Locked template", text: "---\nai: no-access\n\n---\nx" },
-    { uuid: PLAIN, title: "Plain WSD note", text: "x" },
+    { uuid: PLAIN, title: "Plain Work note", text: "x" },
   ];
   const tags: FixtureTag[] = [
-    { uuid: WSD, title: "WSD", notes: [T_VISIBLE, T_DENIED, T_NOACCESS, PLAIN] },
+    { uuid: WORK, title: "Work", notes: [T_VISIBLE, T_DENIED, T_NOACCESS, PLAIN] },
     { uuid: TEMPLATES, title: "Templates", notes: [T_VISIBLE, T_UNSCOPED, T_DENIED, T_NOACCESS] },
     { uuid: PRIVATE, title: "Private", notes: [T_DENIED] },
   ];
-  const scope = { scope: { readTags: ["WSD"], denyTags: ["Private"] } };
+  const scope = { scope: { readTags: ["Work"], denyTags: ["Private"] } };
 
   it("lists only templates this client can already see", async () => {
     const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
@@ -110,8 +110,8 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
   it("does not expose the out-of-scope Templates folder as a tag", async () => {
     const { client } = await clientFor(notes, tags, scope, ["CORE_USER"]);
     expect((await client.listTags()).map((t) => t.uuid)).not.toContain(TEMPLATES);
-    // So a note created from the template is filed in WSD, not Templates.
-    expect(await client.getNoteTagUuids(T_VISIBLE)).toEqual([WSD]);
+    // So a note created from the template is filed in Work, not Templates.
+    expect(await client.getNoteTagUuids(T_VISIBLE)).toEqual([WORK]);
   });
 
   it("an unscoped client sees every non-hidden template", async () => {
@@ -122,12 +122,12 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
 });
 
 describe("SN_SHARED_TEMPLATES: templates outside the folder scope", () => {
-  const WSD = uuid(80);
+  const WORK = uuid(80);
   const TEMPLATES = uuid(81);
   const PRIVATE = uuid(82);
   const PERSONAL = uuid(83);
-  const SHARED = uuid(90); // Templates only: outside the WSD scope
-  const IN_SCOPE = uuid(91); // Templates + WSD
+  const SHARED = uuid(90); // Templates only: outside the Work scope
+  const IN_SCOPE = uuid(91); // Templates + Work
   const DENIED = uuid(92); // Templates + denied folder
   const LOCKED = uuid(93); // Templates, ai: no-access
   const LOCKED_FOR_CLAUDE = uuid(94); // Templates, ai-claude: no-access
@@ -141,13 +141,13 @@ describe("SN_SHARED_TEMPLATES: templates outside the folder scope", () => {
     { uuid: PERSONAL_NOTE, title: "Diary", text: "private" },
   ];
   const tags: FixtureTag[] = [
-    { uuid: WSD, title: "WSD", notes: [IN_SCOPE] },
+    { uuid: WORK, title: "Work", notes: [IN_SCOPE] },
     { uuid: TEMPLATES, title: "Templates", notes: [SHARED, IN_SCOPE, DENIED, LOCKED, LOCKED_FOR_CLAUDE] },
     { uuid: PRIVATE, title: "Private", notes: [DENIED] },
     { uuid: PERSONAL, title: "Personal", notes: [SHARED, PERSONAL_NOTE] },
   ];
   const config: Partial<SnClientConfig> = {
-    scope: { readTags: ["WSD"], denyTags: ["Private"] },
+    scope: { readTags: ["Work"], denyTags: ["Private"] },
     clientName: () => "claude",
   };
 
@@ -198,14 +198,14 @@ describe("SN_SHARED_TEMPLATES: templates outside the folder scope", () => {
     const res = await h.notes_create_from_template({ template: "Meeting", vars: { who: "Ana" } });
     const created = await client.getNote(res.uuid);
     expect(created?.text).toContain("Attendees: Ana");
-    expect(await client.getNoteTagUuids(res.uuid)).toEqual([WSD]);
+    expect(await client.getNoteTagUuids(res.uuid)).toEqual([WORK]);
   });
 
   it("with several scope folders and no usable folder, asks for one", async () => {
     const { client } = await clientFor(
       notes,
       [...tags, { uuid: uuid(84), title: "Clients", notes: [] }],
-      { ...config, scope: { readTags: ["WSD", "Clients"], denyTags: ["Private"] } },
+      { ...config, scope: { readTags: ["Work", "Clients"], denyTags: ["Private"] } },
       ["CORE_USER"],
     );
     const { registerTemplateHandlers } = await import("../tools/templates.js");
@@ -238,7 +238,7 @@ describe("scopeReport through the client (issue #18)", () => {
 
 describe("replacing tags under a tag scope", () => {
   const NOTE = uuid(60);
-  const WSD_TAG = uuid(61);
+  const WORK_TAG = uuid(61);
   const CLIENTS = uuid(62);
   const PERSONAL = uuid(63);
 
@@ -246,16 +246,16 @@ describe("replacing tags under a tag scope", () => {
     const { client, vault } = await clientFor(
       [{ uuid: NOTE, title: "n", text: "x" }],
       [
-        { uuid: WSD_TAG, title: "WSD", notes: [NOTE] },
+        { uuid: WORK_TAG, title: "Work", notes: [NOTE] },
         { uuid: CLIENTS, title: "Clients", notes: [] },
         { uuid: PERSONAL, title: "Personal", notes: [NOTE] },
       ],
-      { scope: { readTags: ["WSD", "Clients"], denyTags: [] } },
+      { scope: { readTags: ["Work", "Clients"], denyTags: [] } },
     );
     await client.updateNote({ uuid: NOTE, tags: [CLIENTS] });
     const pushedTags = vault.pushed.filter((i) => i.content_type === "Tag").map((i) => i.uuid);
     expect(pushedTags).toContain(CLIENTS); // attached
-    expect(pushedTags).toContain(WSD_TAG); // detached: visible, not in the new list
+    expect(pushedTags).toContain(WORK_TAG); // detached: visible, not in the new list
     expect(pushedTags).not.toContain(PERSONAL); // outside the scope: untouched
   });
 });
