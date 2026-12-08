@@ -107,14 +107,14 @@ describe("install — installDesktop (against a tmpdir)", () => {
       email: "a@b.co",
       paths: fakePaths,
       clientName: "claude",
-      readTags: ["WSD", "Client Work"],
+      readTags: ["Work", "Client Work"],
       configPath,
     });
     const written = JSON.parse(await readFile(configPath, "utf8"));
     expect(written.mcpServers["standardnotes-mcp"].env).toEqual({
       SN_EMAIL: "a@b.co",
       SN_CLIENT_NAME: "claude",
-      SN_READ_TAGS: "WSD,Client Work",
+      SN_READ_TAGS: "Work,Client Work",
     });
   });
 
@@ -164,10 +164,10 @@ describe("install — installDesktop (against a tmpdir)", () => {
     await writeFile(
       configPath,
       JSON.stringify({
-        mcpServers: { "standardnotes-mcp": { env: { SN_READ_TAGS: "WSD" } } },
+        mcpServers: { "standardnotes-mcp": { env: { SN_READ_TAGS: "Work" } } },
       }),
     );
-    expect(await existingServerEnv(configPath)).toEqual({ SN_READ_TAGS: "WSD" });
+    expect(await existingServerEnv(configPath)).toEqual({ SN_READ_TAGS: "Work" });
     expect(await existingServerEnv(join(dir, "missing.json"))).toBeNull();
   });
 
