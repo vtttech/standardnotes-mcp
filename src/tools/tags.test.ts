@@ -57,13 +57,6 @@ describe("tag tool input validation", () => {
     ).rejects.toThrow();
   });
 
-  it("tags_attach rejects malformed uuids", async () => {
-    const h = registerTagHandlers(fakeClient());
-    await expect(
-      h.tags_attach({ noteUuid: "nope", tagUuid: "nope" }),
-    ).rejects.toThrow();
-  });
-
   it("tags_create triggers a post-create sync", async () => {
     const c = fakeClient();
     const h = registerTagHandlers(c);

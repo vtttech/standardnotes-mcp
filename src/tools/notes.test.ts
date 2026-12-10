@@ -108,7 +108,15 @@ describe("tool input validation", () => {
       offset: 0,
       includeTrashed: false,
       includeDescendants: false,
+      preview: true,
     });
+  });
+
+  it("notes_list can drop previews for a bulk listing", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_list({ limit: 150, preview: false });
+    expect(c.listNotes).toHaveBeenCalledWith(expect.objectContaining({ limit: 150, preview: false }));
   });
 
   it("notes_list rejects limit > 200", async () => {
@@ -124,6 +132,7 @@ describe("tool input validation", () => {
       limit: 25,
       offset: 0,
       includeTrashed: false,
+      preview: true,
       tag: "Knowledge Base",
       includeDescendants: true,
     });
@@ -184,6 +193,67 @@ describe("tool input validation", () => {
     ).rejects.toThrow();
   });
 
+  it("notes_create opens the new note in a plugin editor, without a follow-up update", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_create({ title: "t", text: "body", editor: "frontmatter-md-editor" });
+    expect(c.createNote).toHaveBeenCalledWith({
+      title: "t",
+      text: "body",
+      editor: "frontmatter-md-editor",
+    });
+    expect(res).toMatchObject({ editor: "frontmatter-md-editor" });
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_create refuses editor with noteType, with rows, or a bad identifier", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_create({ title: "t", editor: "frontmatter-md-editor", noteType: "markdown" }),
+    ).rejects.toThrow(/noteType .* or editor/);
+    await expect(
+      h.notes_create({ title: "t", editor: "frontmatter-md-editor", rows: [["x"]] }),
+    ).rejects.toThrow(/spreadsheet/);
+    await expect(h.notes_create({ title: "t", editor: "not an id" })).rejects.toThrow(/editor identifier/);
+    expect(c.createNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_create passes each editor through in a batch, and can't mix the list with one", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_create({
+      notes: [
+        { title: "A", editor: "frontmatter-md-editor" },
+        { title: "B", noteType: "markdown" },
+      ],
+    });
+    const inputs = (c.createNotesBatch as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(inputs[0]).toMatchObject({ title: "A", editor: "frontmatter-md-editor" });
+    expect(inputs[1]).toMatchObject({ title: "B", noteType: "markdown" });
+    await expect(
+      h.notes_create({ editor: "frontmatter-md-editor", notes: [{ title: "C" }] }),
+    ).rejects.toMatchObject({ reason: "invalid_input" });
+  });
+
+  it("notes_search forwards titleOnly and exactTitle", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_search({ query: "Journal 2026-12-09", titleOnly: true, exactTitle: true });
+    expect(c.searchNotes).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "Journal 2026-12-09", titleOnly: true, exactTitle: true }),
+    );
+  });
+
+  it("notes_search asks for a single snippet unless told otherwise", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_search({ query: "x" });
+    expect(c.searchNotes).toHaveBeenCalledWith(expect.objectContaining({ maxMatchesPerHit: 1 }));
+    await h.notes_search({ query: "x", maxMatchesPerHit: 5 });
+    expect(c.searchNotes).toHaveBeenLastCalledWith(expect.objectContaining({ maxMatchesPerHit: 5 }));
+  });
+
   it("notes_list forwards tag filter", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
@@ -218,14 +288,6 @@ describe("tool input validation", () => {
     });
   });
 
-  it("notes_stats calls client.stats", async () => {
-    const c = fakeClient();
-    const h = registerNoteHandlers(c);
-    const res = await h.notes_stats({});
-    expect(c.stats).toHaveBeenCalled();
-    expect(res).toMatchObject({ notes: { total: 0 } });
-  });
-
   it("notes_update accepts a tags-only replace when replaceTags=true", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
@@ -244,6 +306,115 @@ describe("tool input validation", () => {
 // placeholder that confirms it exists), locked = edit-lock only (reads pass
 // through, writes refused). The client already hides protected notes; these
 // pin the tool layer's second line of defence.
+describe("notes_frontmatter", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const uuid2 = "22222222-2222-4222-8222-222222222222";
+  const uuid3 = "33333333-3333-4333-8333-333333333333";
+
+  /** Notes whose text is the given frontmatter block; null = missing note. */
+  function withNotes(texts: Record<string, string | null>, failing: string[] = []) {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+      const text = texts[id];
+      if (text === null || text === undefined) return null;
+      return fullNote({ uuid: id, title: id, text });
+    });
+    const updateFrontmatter = vi.fn(async ({ uuid: id }: { uuid: string }) => {
+      if (failing.includes(id)) throw new Error("boom");
+      return { previousSizeInBytes: 1, currentSizeInBytes: 1, frontmatter: { status: "done" } };
+    });
+    (c as unknown as Record<string, unknown>).updateFrontmatter = updateFrontmatter;
+    return { c, updateFrontmatter };
+  }
+
+  const doc = "---\nstatus: draft\n---\n\nbody";
+
+  it("sets the same key and value on several notes in one call", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: doc });
+    const h = registerNoteHandlers(c);
+    const res = (await h.notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "set",
+      key: "status",
+      value: "done",
+    })) as { ok: boolean; count: number; results: Array<{ uuid: string; ok: boolean }> };
+    expect(updateFrontmatter).toHaveBeenCalledTimes(2);
+    expect(updateFrontmatter).toHaveBeenCalledWith({ uuid, operation: "set", key: "status", value: "done" });
+    expect(c.sync).toHaveBeenCalledTimes(1);
+    expect(res.ok).toBe(true);
+    expect(res.count).toBe(2);
+    expect(res.results.map((r) => r.ok)).toEqual([true, true]);
+  });
+
+  it("reports a failing note without stopping the rest", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: doc, [uuid3]: doc }, [uuid3]);
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid3, uuid2],
+      operation: "set",
+      key: "focus",
+      value: "deep work",
+    })) as { ok: boolean; results: Array<{ uuid: string; ok: boolean; error?: string }> };
+    expect(updateFrontmatter).toHaveBeenCalledTimes(3);
+    expect(res.ok).toBe(false);
+    expect(res.results).toEqual([
+      { uuid, ok: true },
+      { uuid: uuid3, ok: false, error: "boom" },
+      { uuid: uuid2, ok: true },
+    ]);
+  });
+
+  it("treats a missing note as one failed entry", async () => {
+    const { c } = withNotes({ [uuid]: doc, [uuid2]: null });
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "delete",
+      key: "status",
+    })) as { ok: boolean; results: Array<{ ok: boolean; error?: string }> };
+    expect(res.ok).toBe(false);
+    expect(res.results[0]).toEqual({ uuid, ok: true });
+    expect(res.results[1]?.error).toMatch(/not found/);
+  });
+
+  it("reads one key from several notes without syncing", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: "---\nstatus: active\n---\n\nx" });
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "get",
+      key: "status",
+    })) as { ok: boolean; results: Array<{ uuid: string; value: unknown; exists: boolean }> };
+    expect(res.ok).toBe(true);
+    expect(res.results.map((r) => r.value)).toEqual(["draft", "active"]);
+    expect(res.results.map((r) => r.exists)).toEqual([true, true]);
+    expect(updateFrontmatter).not.toHaveBeenCalled();
+    expect(c.sync).not.toHaveBeenCalled();
+  });
+
+  it("keeps the single-note shapes unchanged", async () => {
+    const { c } = withNotes({ [uuid]: doc });
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_frontmatter({ uuid, operation: "get", key: "status" }),
+    ).resolves.toEqual({ uuid, key: "status", exists: true, value: "draft" });
+    await expect(h.notes_frontmatter({ uuid, operation: "get" })).resolves.toEqual({
+      uuid,
+      frontmatter: { status: "draft" },
+    });
+    await expect(
+      h.notes_frontmatter({ uuid, operation: "set", key: "status", value: "done" }),
+    ).resolves.toMatchObject({ ok: true, uuid, key: "status" });
+  });
+
+  it("refuses a list mixed with one note, and needs a note at all", async () => {
+    const { c } = withNotes({ [uuid]: doc });
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_frontmatter({ uuid, uuids: [uuid2], operation: "get" }),
+    ).rejects.toMatchObject({ reason: "invalid_input" });
+    await expect(h.notes_frontmatter({ operation: "get" })).rejects.toThrow(/uuid/);
+    await expect(h.notes_frontmatter({ uuids: [], operation: "get" })).rejects.toThrow();
+  });
+});
+
 describe("protected/locked enforcement", () => {
   const uuid = "11111111-1111-4111-8111-111111111111";
 
@@ -281,8 +452,6 @@ describe("protected/locked enforcement", () => {
             protected: true,
           }),
           matches: [{ snippet: "very sensitive context", index: 0 }],
-          totalMatches: 1,
-          truncated: false,
         },
       ],
       totalCount: 1,

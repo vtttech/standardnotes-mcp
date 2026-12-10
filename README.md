@@ -18,7 +18,6 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 | Tag scopes and per-note AI rules | Yes | Yes |
 | Tasks, export | Yes | Yes |
 | Native Standard Notes note links | Read only | Read and create |
-| Smart Views | Only views your account already has | Yes |
 | Note history | Recent revisions only | Longer history, by plan |
 | Nested tags, Super notes | No — paid SN features ([details](#free-vs-paid-in-detail)) | Yes |
 | Attachments | Not supported yet ([Roadmap](#roadmap)) | Not supported yet |
@@ -129,7 +128,7 @@ Standard Notes reserves some features for its paid plans. This server reads your
 | Tags | Yes | Yes | Full support |
 | Nested tags | No | Yes | Existing ones work. Creating or moving a tag under another is refused; top-level tags are fine. |
 | Note-to-note links | No | Yes | `[[Wikilinks]]` in note text work on every plan. Native links made in the app are read; new ones are created only on paid plans. |
-| Smart Views | No | Yes | Views from a past subscription can be read and run. `notes_query` offers the same kind of filtering on demand. |
+| Smart Views | Not supported | Not supported | Saved searches aren't read or run on any plan; `notes_query` builds the same filter on demand. |
 | Note history | Recent revisions only | Longer, by plan | Only revisions your plan may view are listed or opened — the same window the app shows. |
 | Daily Notebook view | No | Yes | Daily, weekly and monthly notes are ordinary notes and work on every plan; the app's Daily Notebook view itself stays a paid feature. |
 | Files / attachments | No (SN's server refuses them) | Yes | Not supported yet on any plan |
@@ -138,15 +137,31 @@ Check what was detected with the `server_status` tool or the `sn://status` resou
 
 ## Links and backlinks
 
-*Every plan.* Write `[[Note Title]]` in any plain-text or markdown note (also `[[Note Title|alias]]` and `[[Note Title#Heading]]`). `notes_links` shows a note's outgoing links, its backlinks, links that point nowhere, and titles shared by several notes; `notes_link` adds a link for you. Matching is by title, case-insensitive, and ignores links inside code.
+*Every plan.* Write `[[Note Title]]` in any plain-text or markdown note (also `[[Note Title|alias]]` and `[[Note Title#Heading]]`). `notes_links` shows a note's outgoing links, its backlinks, links that point nowhere, and titles shared by several notes; `operation=add` links it to another note for you. Matching is by title, case-insensitive, and ignores links inside code.
 
-Native Standard Notes links (made in the app, or Super note `@` mentions) are included too. On paid plans `notes_link` also creates a native link so it shows in the app's linked items.
+Native Standard Notes links (made in the app, or Super note `@` mentions) are included too. On paid plans `operation=add` also creates a native link so it shows in the app's linked items.
 
 A note the AI isn't allowed to see never appears as a backlink, and a link to it looks exactly like a link to a note that doesn't exist.
 
 ## Search
 
 *Every plan.* `notes_search` ranks results by relevance — notes where your words appear in the title or more often come first — and tolerates small typos ("resturant" finds "restaurant", "meeting notse" finds "Meeting Notes"). Hits found only approximately are marked `fuzzy`. Use `sort: "updated"` for newest first or `fuzzy: false` for exact words only; `mode: "regex"` is still available.
+
+When you already know the title, ask for it exactly: `exactTitle: true` keeps only notes whose title *is* the query (case and extra spaces ignored), so `"Journal 2026-12-09"` returns that one note instead of every note that mentions those words. `titleOnly: true` matches titles alone, ignoring bodies. Ranking also puts an exact title above any note that merely repeats the words.
+
+Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for more), taken from the note body: the title is already a field of the hit, so it isn't echoed again, and YAML frontmatter isn't searched at all — `org:`, `type:` or `ai:` lines never match a query or fill a snippet. Use `notes_query` with `frontmatter.<key>` when you actually want to filter on metadata.
+
+**Previews.** A list row or search hit carries a one-line body `preview` — frontmatter skipped, whitespace collapsed — and, when the note has a frontmatter block, its keys as short fields: `{"status": "active", "focus": "deep work", "type": "daily", "client": "wsd", "date": "2026-12-10", "jira": "SMARTMEET, PINE369 +8"}`.
+
+- **`status`, `focus`, `type`, `client`, `date` come first** and are never dropped for budget, so a long `jira` or `series` value can't hide the keys the status and focus systems run on.
+- **Long lists read as their first two entries plus a count** (`SMARTMEET, PINE369 +8`); long scalar values are cut at 60 characters and end in `…`.
+- **Keys that don't fit are counted** in `frontmatterMore` (say, `"frontmatterMore": 2`), so nothing disappears silently — read them with `notes_frontmatter`. At most 10 keys / about 160 characters are shown per note.
+- A note with **no** frontmatter block has no `frontmatter` field — the quickest way to spot notes that still need one. A block with nothing displayable comes back as `{}`.
+- `noteType` is left out when it is `unknown`, which only means the note opens in a custom editor (frontmatter-md-editor and friends); `notes_get` reports that `editor`.
+
+`ai:` keys are operator rules, not note metadata, so they stay out of the fields; instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
+
+**Bulk scans.** Pass `preview: false` to `notes_list`, `notes_search` or `notes_query` to leave the preview out of every row — the biggest saving when you're scanning 150 notes. Exact frontmatter values are always available from `notes_frontmatter`.
 
 Ranking uses only the notes the AI may see, so scores never reveal anything about hidden notes. Nothing is indexed to disk.
 
@@ -181,7 +196,15 @@ Shared templates are deliberately narrow:
 
 ## Daily, weekly and monthly notes
 
-*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_list` shows everything created in a day, week or month. Without a period, both use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
+*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_get` reads the period's note by date — `periodic_get` with no arguments is today's journal, `{"period": "week", "date": "2026-12-05"}` is that week's — and reports `found: false` instead of creating anything when the note doesn't exist yet, so no title pattern is needed. `periodic_list` shows everything created in a day, week or month. Without a period, all three use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
+
+**Your own title format.** If your daily notes aren't called `Journal 2026-12-05`, set `SN_PERIODIC_TITLE` to the format you use and the server works out the title itself — no more regex on titles in your prompts:
+
+```
+SN_PERIODIC_TITLE=Today - {weekdayShort} {monthShort} {day}
+```
+
+That resolves to `Today - Thu Dec 10`, and the same format is used to find the note *and* to create it, so the two can never disagree. Placeholders: `{date}` `{year}` `{month}` `{monthShort}` `{monthLong}` `{day}` `{weekdayShort}` `{weekdayLong}` `{label}` `{isoWeek}` `{week}` (English names; see the [configuration table](#configuration)). Weekly and monthly notes keep their `Week …` / `Month …` titles, so a day-style format can't clash with them. An unknown placeholder is logged and the default format kept.
 
 ## Limiting an AI to tags (scopes)
 
@@ -235,7 +258,7 @@ Install it in Standard Notes under **Preferences > Plugins > Install Custom Plug
 https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
 ```
 
-This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` — one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
 
 ## The security model — what each layer stops
 
@@ -256,7 +279,7 @@ Enforcement bounds what a tool call can **do** — it can't stop an agent from f
 
 ## Tools
 
-Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 26 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and vault stats.
+Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 21 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and forcing a re-sync.
 
 Add them with `SN_TOOLS` in that app's MCP settings, as a comma-separated list of the groups (or single tool names) below, or `SN_TOOLS=all` for everything. Restart the app after changing it. The AI is told which groups are off, so when you ask for something it can't do, it tells you which group to add.
 
@@ -270,35 +293,32 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; snippets and paging | Free |
-| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
+| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; `titleOnly` / `exactTitle` for "I know the title"; snippets and paging; `preview: false` for bulk scans | Free |
+| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags). Each note: uuid, title, updatedAt, body preview and its frontmatter as short fields (`readOnly: true` when the note's own rules make it read-only); `preview: false` for bulk scans | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
-| `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table | Limited — plain text on free (spreadsheets become a markdown table); Super refused |
-| `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
+| `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table. `editor` opens it straight in a plugin editor, with no follow-up update | Limited — plain text on free (spreadsheets become a markdown table); Super refused; plugin editors paid |
+| `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); file or unfile a note with `addTags` / `removeTags` (or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
 | `notes_task_toggle` | Check or uncheck a task | Free |
-| `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched | Free (plain-text and markdown notes) |
+| `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched — one note (`uuid`) or up to 50 at once (`uuids`, same key and value) | Free (plain-text and markdown notes) |
 | `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
-| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
-| `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
-| `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
-| `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
+| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format; `preview: false` for bulk scans | Free |
+| `notes_links` | `operation=list` (default): outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]`; `operation=add`: link it to another note (`target`), plus a native link on paid plans | Free (native link: Paid) |
 | `templates_list` | List the notes tagged Templates | Free |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `tags_list` / `tags_get` | Tag structure with note counts (other tools take tag uuids from here) | Free |
+| `tags_list` / `tags_get` | Tag lookup with note counts: `tags_list` returns uuid, title, note count and parent per tag (other tools take tag uuids from here); `tags_get` adds the note uuids for one tag | Free |
 | `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete tags | Limited — top-level tags on free; nesting is paid |
-| `tags_attach` / `tags_detach` | File or unfile a note | Free |
-| `server_status` | Detected plan, limited features, active policy and tool groups, note counts, sync health (same as `sn://status`, for clients without resource support) | Free |
+| `server_status` | Detected plan, limited features, active policy and tool groups, note counts, largest/oldest/newest note, sync health (same as `sn://status`, for clients without resource support) | Free |
 
 **Optional groups (`SN_TOOLS`)**
 
 | Group | Tools | What it adds | Plan |
 |---|---|---|---|
-| `periodic` | `periodic_list`, `periodic_append` | The daily journal, weekly and monthly notes | Free |
-| `history` | `notes_history`, `notes_revision_get`, `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
-| `vault` | `notes_stats`, `sync` | Vault statistics, and forcing a full re-sync | Free |
+| `periodic` | `periodic_get`, `periodic_list`, `periodic_append` | Read, list or extend the daily journal, weekly and monthly notes | Free |
+| `history` | `notes_revisions` | `operation=list` / `get` / `restore` past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
+| `vault` | `sync` | Force a full re-sync when results look out of date | Free |
 
 `vault_export` (export decrypted notes as markdown files) isn't part of `SN_TOOLS`: it's registered only when `SN_ALLOW_EXPORT=true`.
 
@@ -318,6 +338,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
 | `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
+| `SN_PERIODIC_TITLE` | unset | Title format for the **daily** journal note, e.g. `Today - {weekdayShort} {monthShort} {day}` for daily notes named `Today - Thu Dec 10`; the same format finds *and* creates the note. Placeholders: `{label}` (2026-12-10), `{date}`, `{year}`, `{month}`, `{monthShort}`, `{monthLong}`, `{day}`, `{weekdayShort}`, `{weekdayLong}`, `{isoWeek}`, `{week}` (English names). Unset: `Journal {label}`. Weekly and monthly notes keep `Week {label}` / `Month {label}`. Unknown placeholders are logged and ignored |
 | `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `frontmatter-md-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
 | `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
@@ -337,7 +358,6 @@ Planned for the next release:
 | Attachments: list names and types for everyone; open and read files on paid plans | List: Free / Open: Paid |
 | Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
 | Link map: find notes nothing links to, and suggest related notes to link | Free and paid |
-| Create, edit and delete Smart Views (saved searches) | Paid |
 | One-click install for Claude Desktop (a desktop extension bundle), so setup doesn't need a terminal | Free and paid |
 | Use from your phone: a remote mode protected by an access token, reached through a private tunnel, for AI apps that can connect to a server by web address (such as Lumo mobile, if Proton adds support, or a model you run yourself) | Free and paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |

@@ -61,7 +61,7 @@ beforeEach(() => {
   loadSessionMock.mockReset();
 });
 
-describe("notes_stats never describes hidden notes", () => {
+describe("stats never describe hidden notes", () => {
   it("excludes ai: no-access notes from counts and largest/oldest/newest", async () => {
     const { client } = await clientFor(NOTES.slice(0, 2), TAGS.slice(0, 1));
     const s = await client.stats();

@@ -114,6 +114,88 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     expect(await client.getNoteTagUuids(T_VISIBLE)).toEqual([WORK]);
   });
 
+  it("lists tags as uuid, title, noteCount and parent only (no timestamps)", async () => {
+    const { client } = await clientFor(notes, tags, {}, ["PRO_USER"]);
+    const list = await client.listTags();
+    expect(list.length).toBeGreaterThan(0);
+    for (const tag of list) {
+      expect(Object.keys(tag).sort()).toEqual(["noteCount", "parentUuid", "title", "uuid"]);
+    }
+  });
+
+  it("summarises a note with a body preview, frontmatter fields and its read-only flag", async () => {
+    const N = uuid(70);
+    const { client } = await clientFor([
+      {
+        uuid: N,
+        title: "Today - Thu Dec 10",
+        text: [
+          "---",
+          "org: wsd",
+          "type: daily",
+          "client: wsd",
+          "ai: read-only",
+          "---",
+          "",
+          "Wrote the release notes.",
+        ].join("\n"),
+      },
+    ]);
+    const [n] = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false });
+    expect(n?.preview).toBe("Wrote the release notes.");
+    expect(n?.preview).not.toContain("---");
+    // Governance keys are operator rules, not note metadata...
+    expect(n?.frontmatter).toEqual({ org: "wsd", type: "daily", client: "wsd" });
+    // ...but their effect is reported, so a listing shows why an edit would fail.
+    expect(n?.readOnly).toBe(true);
+    expect(n?.noteType).toBe("plain-text");
+    expect(n).not.toHaveProperty("frontmatterMore");
+  });
+
+  it("leaves noteType out for custom-editor notes, and counts the keys the budget dropped", async () => {
+    const CUSTOM = uuid(73);
+    const MANY = uuid(74);
+    const { client } = await clientFor([
+      {
+        uuid: CUSTOM,
+        title: "custom editor",
+        text: "---\nstatus: active\n---\n\nbody",
+        noteType: "unknown" as const,
+        editorIdentifier: "frontmatter-md-editor",
+      },
+      {
+        uuid: MANY,
+        title: "many keys",
+        text: `---\n${Array.from({ length: 20 }, (_, i) => `k${i}: value-${i}`).join("\n")}\n---\n\nbody`,
+      },
+    ]);
+    const rows = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false });
+    const custom = rows.find((r) => r.uuid === CUSTOM);
+    const many = rows.find((r) => r.uuid === MANY);
+    // "unknown" says nothing a listing can use: the editor is reported by notes_get.
+    expect(custom).not.toHaveProperty("noteType");
+    expect(custom?.frontmatter).toEqual({ status: "active" });
+    // Keys that didn't fit are counted so the caller knows to ask for them.
+    expect(many?.frontmatterMore).toBeGreaterThan(0);
+  });
+
+  it("leaves the frontmatter field out and drops previews when asked", async () => {
+    const WITH = uuid(71);
+    const WITHOUT = uuid(72);
+    const { client } = await clientFor([
+      { uuid: WITH, title: "with", text: "---\nstatus: active\n---\n\nbody text" },
+      { uuid: WITHOUT, title: "without", text: "no frontmatter here" },
+    ]);
+    const rows = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false, preview: false });
+    const withFm = rows.find((r) => r.uuid === WITH);
+    const withoutFm = rows.find((r) => r.uuid === WITHOUT);
+    expect(withFm?.frontmatter).toEqual({ status: "active" });
+    expect(withFm).not.toHaveProperty("preview");
+    expect(withoutFm).not.toHaveProperty("frontmatter");
+    expect(withoutFm).not.toHaveProperty("preview");
+    expect(withoutFm?.readOnly).toBeUndefined();
+  });
+
   it("an unscoped client sees every non-hidden template", async () => {
     const { client } = await clientFor(notes, tags, {}, ["CORE_USER"]);
     const list = await client.listTemplateNotes("Templates");
@@ -344,6 +426,40 @@ describe("moving a note to a plugin editor (editor)", () => {
   it("reports a note's editor when reading it", async () => {
     const { client } = await clientFor(notes, [], {}, ["PRO_USER"]);
     expect((await client.getNote(MD))?.editor).toBe("org.standardnotes.advanced-markdown-editor");
+  });
+});
+
+describe("creating a note in a plugin editor (editor)", () => {
+  const EDITOR = "frontmatter-md-editor";
+
+  it("sets the plugin editor on the new note and keeps its text", async () => {
+    const { client, vault } = await clientFor([], [], {}, ["PRO_USER"]);
+    const text = "---\nai: ok\n\n---\n\n# Hi";
+    const id = await client.createNote({ title: "new", text, editor: EDITOR });
+    const n = await vault.decryptPushed(vault.pushed.find((i) => i.uuid === id)!);
+    expect(n.noteType).toBe("unknown");
+    expect(n.extra.editorIdentifier).toBe(EDITOR);
+    expect(n.text).toBe(text);
+    expect((await client.getNote(id))?.editor).toBe(EDITOR);
+  });
+
+  it("works in a batch, and beats SN_NEW_NOTE_EDITOR when both apply", async () => {
+    const { client, vault } = await clientFor([], [], { newNoteEditor: "other-editor" }, ["PRO_USER"]);
+    const created = await client.createNotesBatch([
+      { title: "a", text: "x", editor: EDITOR },
+      { title: "b", text: "y" },
+    ]);
+    const pushed = async (id: string) => vault.decryptPushed(vault.pushed.find((i) => i.uuid === id)!);
+    expect((await pushed(created[0]!.uuid)).extra.editorIdentifier).toBe(EDITOR);
+    expect((await pushed(created[1]!.uuid)).extra.editorIdentifier).toBe("other-editor");
+  });
+
+  it("refuses on free accounts, which can't install plugins", async () => {
+    const { client } = await clientFor([], [], {}, ["CORE_USER"]);
+    await expect(client.createNote({ title: "new", text: "x", editor: EDITOR })).rejects.toThrow();
+    await expect(
+      client.createNotesBatch([{ title: "new", text: "x", editor: EDITOR }]),
+    ).rejects.toThrow();
   });
 });
 

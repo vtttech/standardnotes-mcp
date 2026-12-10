@@ -189,3 +189,86 @@ export function timeInZone(timeZone: string): string {
 export function snTimestampToMs(ts: number): number {
   return ts > 1e14 ? Math.floor(ts / 1000) : ts;
 }
+
+// ---------- periodic note title templates (SN_PERIODIC_TITLE) ----------
+
+/**
+ * Placeholders a periodic note title may use, e.g.
+ * "Today - {weekdayShort} {monthShort} {day}". English names, so a title
+ * doesn't change with the machine's locale.
+ */
+export const PERIODIC_TITLE_PLACEHOLDERS = [
+  "label",
+  "date",
+  "year",
+  "month",
+  "monthShort",
+  "monthLong",
+  "day",
+  "weekdayShort",
+  "weekdayLong",
+  "isoWeek",
+  "week",
+] as const;
+
+const MONTH_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTH_LONG = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+/** Indexed by Date.getUTCDay(): 0 = Sunday. */
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAY_LONG = [
+  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+];
+
+/**
+ * Values a title template can use for `day` (YYYY-MM-DD) and the period's
+ * `label` (2026-12-10 day, 2026-W50 week, 2026-12 month).
+ */
+export function periodicTitleValues(
+  day: string,
+  label: string,
+): Record<string, string> {
+  const { y, m, d } = ymd(day);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const week = isoWeek(day);
+  return {
+    label,
+    date: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+    year: String(y),
+    month: String(m).padStart(2, "0"),
+    monthShort: MONTH_SHORT[m - 1] ?? "",
+    monthLong: MONTH_LONG[m - 1] ?? "",
+    day: String(d),
+    weekdayShort: WEEKDAY_SHORT[dow] ?? "",
+    weekdayLong: WEEKDAY_LONG[dow] ?? "",
+    isoWeek: week.label,
+    week: String(week.week).padStart(2, "0"),
+  };
+}
+
+/** Placeholders in `template` that aren't in PERIODIC_TITLE_PLACEHOLDERS. */
+export function unknownTitlePlaceholders(template: string): string[] {
+  const known = new Set<string>(PERIODIC_TITLE_PLACEHOLDERS);
+  const found = [...template.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!);
+  return [...new Set(found)].filter((p) => !known.has(p));
+}
+
+/**
+ * Fill a title template. Unknown placeholders and literal text are kept
+ * as written, so a typo shows up in the title instead of vanishing; config
+ * load warns about them.
+ */
+export function renderTitleTemplate(
+  template: string,
+  values: Record<string, string>,
+): string {
+  return template
+    .replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => values[name] ?? whole)
+    .trim();
+}
+
