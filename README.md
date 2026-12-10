@@ -151,7 +151,11 @@ When you already know the title, ask for it exactly: `exactTitle: true` keeps on
 
 Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for more), taken from the note body: the title is already a field of the hit, so it isn't echoed again, and YAML frontmatter isn't searched at all — `org:`, `type:` or `ai:` lines never match a query or fill a snippet. Use `notes_query` with `frontmatter.<key>` when you actually want to filter on metadata.
 
-**Previews.** A list row or search hit carries a one-line body `preview` — frontmatter skipped, whitespace collapsed — and, when the note has frontmatter, its keys as short fields: `{"type": "daily", "client": "wsd", "status": "active"}`. Values are flattened and cut at 60 characters, at most 10 keys (about 160 characters) come back, and `ai:` / `ai-<client>` governance keys stay out, so a 150-note list doesn't spend its budget on YAML. Exact values are always available from `notes_frontmatter`.
+**Previews.** A list row or search hit carries a one-line body `preview` — frontmatter skipped, whitespace collapsed — and, when the note has a frontmatter block, its keys as short fields: `{"type": "daily", "client": "wsd", "status": "active"}`. Values are flattened and cut at 60 characters (a cut value ends in `…`), at most 10 keys (about 160 characters) come back, and a note with no frontmatter block has **no** `frontmatter` field — the quickest way to spot notes that still need one.
+
+`ai:` keys are operator rules, not note metadata, so they stay out of the fields; instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
+
+**Bulk scans.** Pass `preview: false` to `notes_list`, `notes_search` or `notes_query` to leave the preview out of every row — the biggest saving when you're scanning 150 notes. Exact frontmatter values are always available from `notes_frontmatter`.
 
 Ranking uses only the notes the AI may see, so scores never reveal anything about hidden notes. Nothing is indexed to disk.
 
@@ -283,8 +287,8 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; `titleOnly` / `exactTitle` for "I know the title"; snippets and paging | Free |
-| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags). Each note: uuid, title, updatedAt, body preview and its frontmatter as short fields | Free |
+| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; `titleOnly` / `exactTitle` for "I know the title"; snippets and paging; `preview: false` for bulk scans | Free |
+| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags). Each note: uuid, title, updatedAt, body preview and its frontmatter as short fields (`readOnly: true` when the note's own rules make it read-only); `preview: false` for bulk scans | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
 | `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table. `editor` opens it straight in a plugin editor, with no follow-up update | Limited — plain text on free (spreadsheets become a markdown table); Super refused; plugin editors paid |
 | `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); file or unfile a note with `addTags` / `removeTags` (or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
@@ -294,7 +298,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_task_toggle` | Check or uncheck a task | Free |
 | `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched — one note (`uuid`) or up to 50 at once (`uuids`, same key and value) | Free (plain-text and markdown notes) |
 | `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
-| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format | Free |
+| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format; `preview: false` for bulk scans | Free |
 | `notes_links` | `operation=list` (default): outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]`; `operation=add`: link it to another note (`target`), plus a native link on paid plans | Free (native link: Paid) |
 | `templates_list` | List the notes tagged Templates | Free |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |

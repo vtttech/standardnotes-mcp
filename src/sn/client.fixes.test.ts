@@ -123,7 +123,7 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     }
   });
 
-  it("summarises a note with a body preview and its frontmatter as fields", async () => {
+  it("summarises a note with a body preview, frontmatter fields and its read-only flag", async () => {
     const N = uuid(70);
     const { client } = await clientFor([
       {
@@ -144,8 +144,27 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     const [n] = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false });
     expect(n?.preview).toBe("Wrote the release notes.");
     expect(n?.preview).not.toContain("---");
-    // Governance keys are operator rules, not note metadata.
+    // Governance keys are operator rules, not note metadata...
     expect(n?.frontmatter).toEqual({ org: "wsd", type: "daily", client: "wsd" });
+    // ...but their effect is reported, so a listing shows why an edit would fail.
+    expect(n?.readOnly).toBe(true);
+  });
+
+  it("leaves the frontmatter field out and drops previews when asked", async () => {
+    const WITH = uuid(71);
+    const WITHOUT = uuid(72);
+    const { client } = await clientFor([
+      { uuid: WITH, title: "with", text: "---\nstatus: active\n---\n\nbody text" },
+      { uuid: WITHOUT, title: "without", text: "no frontmatter here" },
+    ]);
+    const rows = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false, preview: false });
+    const withFm = rows.find((r) => r.uuid === WITH);
+    const withoutFm = rows.find((r) => r.uuid === WITHOUT);
+    expect(withFm?.frontmatter).toEqual({ status: "active" });
+    expect(withFm).not.toHaveProperty("preview");
+    expect(withoutFm).not.toHaveProperty("frontmatter");
+    expect(withoutFm).not.toHaveProperty("preview");
+    expect(withoutFm?.readOnly).toBeUndefined();
   });
 
   it("an unscoped client sees every non-hidden template", async () => {

@@ -108,7 +108,15 @@ describe("tool input validation", () => {
       offset: 0,
       includeTrashed: false,
       includeDescendants: false,
+      preview: true,
     });
+  });
+
+  it("notes_list can drop previews for a bulk listing", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_list({ limit: 150, preview: false });
+    expect(c.listNotes).toHaveBeenCalledWith(expect.objectContaining({ limit: 150, preview: false }));
   });
 
   it("notes_list rejects limit > 200", async () => {
@@ -124,6 +132,7 @@ describe("tool input validation", () => {
       limit: 25,
       offset: 0,
       includeTrashed: false,
+      preview: true,
       tag: "Knowledge Base",
       includeDescendants: true,
     });

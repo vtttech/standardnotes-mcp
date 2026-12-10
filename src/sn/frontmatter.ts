@@ -52,21 +52,28 @@ function displayValue(raw: unknown, max: number): string {
 /**
  * Frontmatter as short displayable fields ({"type": "daily", "client": "wsd"})
  * for list and search summaries: a raw YAML block is wasted preview space, the
- * values are not. `ai` / `ai-<client>` keys are operator rules rather than note
- * metadata, so they stay out; values are collapsed to one line and cut at 60
- * characters, and at most 10 keys / ~160 characters come back, so a 150-note
- * list stays affordable. Everything is still available through
- * notes_frontmatter, and notes_query filters on `frontmatter.<key>`.
+ * values are not. Returns null when the note has no frontmatter block at all
+ * (so a caller can tell "no frontmatter" from "frontmatter with nothing
+ * displayable", which comes back as {}).
+ *
+ * `ai` / `ai-<client>` keys are operator rules rather than note metadata, so
+ * they stay out of the fields: the effect that matters for a listing is the
+ * note being read-only, which the client reports as `readOnly: true`. Values
+ * are collapsed to one line and cut at 60 characters (with a trailing "…"),
+ * and at most 10 keys / ~160 characters come back, so a 150-note list stays
+ * affordable. Everything is still available through notes_frontmatter, and
+ * notes_query filters on `frontmatter.<key>`.
  */
 export function compactFrontmatter(
   text: string,
   opts: { maxKeys?: number; maxValueChars?: number; budget?: number } = {},
-): Record<string, string> {
+): Record<string, string> | null {
   const { maxKeys = 10, maxValueChars = 60, budget = 160 } = opts;
-  const { data } = parseFrontmatter(text);
+  const fm = parseFrontmatter(text);
+  if (fm.blockStart === null || fm.blockEnd === null) return null;
   const out: Record<string, string> = {};
   let used = 0;
-  for (const [key, raw] of Object.entries(data)) {
+  for (const [key, raw] of Object.entries(fm.data)) {
     if (Object.keys(out).length >= maxKeys || used >= budget) break;
     if (/^ai(-|$)/i.test(key)) continue;
     const value = displayValue(raw, maxValueChars);

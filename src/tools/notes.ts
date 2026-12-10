@@ -42,6 +42,12 @@ export const listInput = z.object({
     .describe(
       "Also include notes under child tags",
     ),
+  preview: z
+    .boolean()
+    .default(true)
+    .describe(
+      "false = leave out each note's body preview (smaller result when scanning many notes)",
+    ),
 });
 
 export const searchInput = z.object({
@@ -106,6 +112,12 @@ export const searchInput = z.object({
     ),
   updatedBefore: z.string().optional(),
   includeTrashed: z.boolean().default(false),
+  preview: z
+    .boolean()
+    .default(true)
+    .describe(
+      "false = leave out each hit's body preview (smaller result when scanning many hits)",
+    ),
 });
 
 export const getInput = z.object({
@@ -639,6 +651,7 @@ export function registerNoteHandlers(
             ? parseDateInput(args.updatedBefore, tz, true)
             : undefined,
         includeTrashed: args.includeTrashed,
+        preview: args.preview,
       });
       return {
         ...result,

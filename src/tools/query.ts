@@ -19,6 +19,12 @@ export const notesQueryInput = z.object({
     ),
   limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
+  preview: z
+    .boolean()
+    .default(true)
+    .describe(
+      "false = leave out each note's body preview (smaller result when scanning many notes)",
+    ),
 });
 
 // Second line of defence: the client never returns protected notes.
@@ -27,10 +33,11 @@ const notProtected = (n: NoteSummary): boolean => !n.protected;
 export function registerQueryHandlers(client: SnClient) {
   return {
     notes_query: async (raw: unknown) => {
-      const { predicate, limit, offset } = notesQueryInput.parse(raw);
+      const { predicate, limit, offset, preview } = notesQueryInput.parse(raw);
       const result = await client.runPredicateQuery(predicate, {
         limit,
         offset,
+        preview,
       });
       return { ...result, notes: result.notes.filter(notProtected) };
     },

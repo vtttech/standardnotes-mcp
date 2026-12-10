@@ -98,6 +98,8 @@ export interface SnClient {
     // (SN sidebar "folder" behavior). Off by default so existing callers
     // keep the strict direct-tag semantics.
     includeDescendants?: boolean;
+    /** false = leave `preview` out of each row (bulk listings). Default true. */
+    preview?: boolean;
   }): Promise<NoteSummary[]>;
   stats(): Promise<VaultStats>;
   searchNotes(opts: SearchOptions): Promise<SearchResult>;
@@ -237,7 +239,7 @@ export interface SnClient {
   ): Promise<SizeDelta>;
   runPredicateQuery(
     predicate: unknown,
-    opts: { limit: number; offset: number },
+    opts: { limit: number; offset: number; preview?: boolean },
   ): Promise<NoteQueryResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
   /** The account's SN plan, from the roles SN reports. Never overridable. */
@@ -875,6 +877,8 @@ function toSummary(n: DecryptedNote): NoteSummary {
   // A YAML frontmatter block would fill the whole preview for the notes that
   // have one ("--- org: wsd type: daily ...", 150 times in one list). The body
   // is what a reader wants there; the metadata comes back as short fields.
+  // No frontmatter block at all means no `frontmatter` field, so a listing
+  // shows which notes still need one.
   const frontmatter = compactFrontmatter(n.text);
   const body = stripFrontmatter(n.text).replace(/\s+/g, " ").trim();
   return {
@@ -882,7 +886,7 @@ function toSummary(n: DecryptedNote): NoteSummary {
     title: n.title,
     updatedAt: n.updatedAt,
     preview: body.slice(0, PREVIEW_CHARS),
-    ...(Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
+    ...(frontmatter !== null ? { frontmatter } : {}),
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
@@ -1461,6 +1465,18 @@ function buildClient(state: ClientState): SnClient {
   const aiPolicy = (n: DecryptedNote): AiPolicy =>
     state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
 
+  /**
+   * A list/search row. Adds the governance flag (a read-only note says so,
+   * instead of the caller finding out by being refused) and drops the preview
+   * when the caller asked for a bulk listing without it.
+   */
+  const summaryOf = (n: DecryptedNote, preview = true): NoteSummary => {
+    const summary = toSummary(n);
+    if (!preview) delete summary.preview;
+    if (aiPolicy(n) === "read-only") summary.readOnly = true;
+    return summary;
+  };
+
   // A note the user protected in the SN app (re-auth required to open it)
   // is invisible to the AI, exactly like `ai: no-access`: no title, body,
   // dates, tags, counts, search ranking or "it's protected" error — it is
@@ -1567,7 +1583,7 @@ function buildClient(state: ClientState): SnClient {
   // sorted by recency, paginated.
   const runPredicate = (
     predicate: Parameters<typeof evaluatePredicate>[0],
-    { limit, offset }: { limit: number; offset: number },
+    { limit, offset, preview }: { limit: number; offset: number; preview?: boolean },
   ): { notes: NoteSummary[]; totalCount: number } => {
     const sc = currentScope();
     const matched = [...state.notesCache.values()]
@@ -1578,7 +1594,9 @@ function buildClient(state: ClientState): SnClient {
       )
       .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
     return {
-      notes: matched.slice(offset, offset + limit).map(toSummary),
+      notes: matched
+        .slice(offset, offset + limit)
+        .map((n) => summaryOf(n, preview ?? true)),
       totalCount: matched.length,
     };
   };
@@ -1664,7 +1682,7 @@ function buildClient(state: ClientState): SnClient {
   };
 
   return {
-    async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
+    async listNotes({ limit, offset, includeTrashed, tag, includeDescendants, preview }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       let allowedNoteUuids: Set<string> | null = null;
@@ -1681,7 +1699,7 @@ function buildClient(state: ClientState): SnClient {
         .filter((n) => aiReadable(n))
         .filter((n) => !allowedNoteUuids || allowedNoteUuids.has(n.uuid))
         .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
-      return all.slice(offset, offset + limit).map(toSummary);
+      return all.slice(offset, offset + limit).map((n) => summaryOf(n, preview ?? true));
     },
 
     async stats() {
@@ -1785,7 +1803,7 @@ function buildClient(state: ClientState): SnClient {
       const nextOffset = offset + page.length;
       return {
         hits: page.map((h) => ({
-          ...toSummary(h.note),
+          ...summaryOf(h.note, opts.preview ?? true),
           matches: h.matches,
           fuzzy: h.fuzzy,
         })),
@@ -2652,7 +2670,7 @@ function buildClient(state: ClientState): SnClient {
           return ts >= startMs && ts <= endMs;
         })
         .sort((a, b) => createdTs(a) - createdTs(b))
-        .map(toSummary);
+        .map((n) => summaryOf(n));
     },
 
     async listTasks({ includeDone, tag, noteUuid, limit }) {
@@ -2762,7 +2780,7 @@ function buildClient(state: ClientState): SnClient {
       };
     },
 
-    async runPredicateQuery(predicate, { limit, offset }) {
+    async runPredicateQuery(predicate, { limit, offset, preview }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!isPredicateJson(predicate)) {
         throw new ToolError(
@@ -2771,7 +2789,7 @@ function buildClient(state: ClientState): SnClient {
           'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
         );
       }
-      return runPredicate(predicate, { limit, offset });
+      return runPredicate(predicate, { limit, offset, preview });
     },
 
     async sync() {
@@ -2817,7 +2835,7 @@ function buildClient(state: ClientState): SnClient {
       return set
         .sort((a, b) => a.title.localeCompare(b.title))
         .slice(0, 200)
-        .map(toSummary);
+        .map((n) => summaryOf(n));
     },
 
     async getTemplate(tag, uuid, opts) {

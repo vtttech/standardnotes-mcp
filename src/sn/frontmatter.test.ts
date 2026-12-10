@@ -49,8 +49,9 @@ describe("compactFrontmatter", () => {
     expect(total).toBeLessThan(200);
   });
 
-  it("is empty for a note without frontmatter", () => {
-    expect(compactFrontmatter("just text")).toEqual({});
+  it("is null for a note without frontmatter, {} when it has a block with nothing to show", () => {
+    expect(compactFrontmatter("just text")).toBeNull();
+    expect(compactFrontmatter("---\nai: ok\n---\n\nbody")).toEqual({});
   });
 });
 

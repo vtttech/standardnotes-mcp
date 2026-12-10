@@ -16,14 +16,23 @@ export interface NoteSummary {
   uuid: string;
   title: string;
   updatedAt: string;
-  /** Body text with the YAML frontmatter block skipped (see frontmatter). */
-  preview: string;
   /**
-   * The note's frontmatter as short fields ({"type": "daily"}), when it has
-   * any. Governance keys (`ai`, `ai-<client>`) are left out; use
-   * notes_frontmatter for the full, exact values.
+   * Body text with the YAML frontmatter block skipped (see frontmatter).
+   * Absent when the caller asked for `preview: false` (bulk listings).
+   */
+  preview?: string;
+  /**
+   * The note's frontmatter as short fields ({"type": "daily"}) when it has a
+   * frontmatter block; absent when it has none. Governance keys (`ai`,
+   * `ai-<client>`) are left out - `readOnly` reports the effect that matters.
    */
   frontmatter?: Record<string, string>;
+  /**
+   * True when this note's `ai:` frontmatter makes it read-only for this
+   * client (SN_GOVERNANCE), so a listing shows why an edit would be refused.
+   * Absent otherwise: notes are writable unless this says otherwise.
+   */
+  readOnly?: boolean;
   trashed: boolean;
   // Standard Notes' note-level "protected" flag (requires re-auth in the app
   // to view). When true, listing tools mask `title`/`preview` and the read
@@ -138,6 +147,8 @@ export interface SearchOptions {
   sort?: "relevance" | "updated";
   /** Typo-tolerant text matching. Default true. */
   fuzzy?: boolean;
+  /** false = leave `preview` out of each hit (bulk searches). Default true. */
+  preview?: boolean;
   /** Match against note titles only; the body is ignored. */
   titleOnly?: boolean;
   /**
