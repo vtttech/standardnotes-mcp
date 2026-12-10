@@ -39,14 +39,37 @@ export function stripFrontmatter(text: string): string {
     .replace(/^(?:\r?\n)+/, "");
 }
 
+/**
+ * Keys a listing is read for: they are placed first and are never dropped for
+ * budget, so a long `jira`/`series` value can't hide `status` or `focus`.
+ */
+export const FRONTMATTER_PRIORITY_KEYS: readonly string[] = [
+  "status",
+  "focus",
+  "type",
+  "client",
+  "date",
+];
+
 function displayValue(raw: unknown, max: number): string {
-  const text = Array.isArray(raw)
-    ? raw.map((v) => String(v)).join(", ")
-    : typeof raw === "object" && raw !== null
-      ? JSON.stringify(raw)
-      : String(raw);
+  if (Array.isArray(raw)) {
+    const items = raw.map((v) => String(v).trim()).filter((v) => v !== "");
+    if (items.length === 0) return "";
+    if (items.length <= 2) return items.join(", ");
+    // A long list reads as its first two entries plus a count:
+    // "SMARTMEET, PINE369 +8" instead of 60 characters of comma-separated keys.
+    return `${items.slice(0, 2).join(", ")} +${items.length - 2}`;
+  }
+  const text =
+    typeof raw === "object" && raw !== null ? JSON.stringify(raw) : String(raw);
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+}
+
+export interface CompactFrontmatter {
+  fields: Record<string, string>;
+  /** Keys left out by the key/size budget. Read them with notes_frontmatter. */
+  more: number;
 }
 
 /**
@@ -54,34 +77,47 @@ function displayValue(raw: unknown, max: number): string {
  * for list and search summaries: a raw YAML block is wasted preview space, the
  * values are not. Returns null when the note has no frontmatter block at all
  * (so a caller can tell "no frontmatter" from "frontmatter with nothing
- * displayable", which comes back as {}).
+ * displayable", which comes back as empty `fields`).
  *
- * `ai` / `ai-<client>` keys are operator rules rather than note metadata, so
- * they stay out of the fields: the effect that matters for a listing is the
- * note being read-only, which the client reports as `readOnly: true`. Values
- * are collapsed to one line and cut at 60 characters (with a trailing "…"),
- * and at most 10 keys / ~160 characters come back, so a 150-note list stays
- * affordable. Everything is still available through notes_frontmatter, and
- * notes_query filters on `frontmatter.<key>`.
+ * Ordering and budget: FRONTMATTER_PRIORITY_KEYS first, then the rest in
+ * document order. Values are one line, scalars cut at 60 characters (with a
+ * trailing "…") and lists shown as "first, second +N". At most 10 keys / ~160
+ * characters come back; every key that doesn't fit is counted in `more`, so a
+ * caller can say "+2 more" instead of silently hiding it. Everything is still
+ * available through notes_frontmatter, and notes_query filters on
+ * `frontmatter.<key>`.
  */
 export function compactFrontmatter(
   text: string,
   opts: { maxKeys?: number; maxValueChars?: number; budget?: number } = {},
-): Record<string, string> | null {
+): CompactFrontmatter | null {
   const { maxKeys = 10, maxValueChars = 60, budget = 160 } = opts;
   const fm = parseFrontmatter(text);
   if (fm.blockStart === null || fm.blockEnd === null) return null;
-  const out: Record<string, string> = {};
+  const rank = (key: string): number => {
+    const i = FRONTMATTER_PRIORITY_KEYS.indexOf(key.toLowerCase());
+    return i === -1 ? FRONTMATTER_PRIORITY_KEYS.length : i;
+  };
+  // Array.prototype.sort is stable, so keys of equal rank keep document order.
+  const entries = Object.entries(fm.data)
+    .filter(([key]) => !/^ai(-|$)/i.test(key))
+    .sort((a, b) => rank(a[0]) - rank(b[0]));
+  const fields: Record<string, string> = {};
   let used = 0;
-  for (const [key, raw] of Object.entries(fm.data)) {
-    if (Object.keys(out).length >= maxKeys || used >= budget) break;
-    if (/^ai(-|$)/i.test(key)) continue;
+  let more = 0;
+  for (const [key, raw] of entries) {
     const value = displayValue(raw, maxValueChars);
     if (value === "") continue;
-    out[key] = value;
-    used += key.length + value.length + 4;
+    const cost = key.length + value.length + 4;
+    const essential = rank(key) < FRONTMATTER_PRIORITY_KEYS.length;
+    if (Object.keys(fields).length >= maxKeys || (used + cost > budget && !essential)) {
+      more++;
+      continue;
+    }
+    fields[key] = value;
+    used += cost;
   }
-  return out;
+  return { fields, more };
 }
 
 export function parseFrontmatter(text: string): ParsedFrontmatter {

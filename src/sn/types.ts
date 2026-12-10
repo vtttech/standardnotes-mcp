@@ -23,10 +23,16 @@ export interface NoteSummary {
   preview?: string;
   /**
    * The note's frontmatter as short fields ({"type": "daily"}) when it has a
-   * frontmatter block; absent when it has none. Governance keys (`ai`,
-   * `ai-<client>`) are left out - `readOnly` reports the effect that matters.
+   * frontmatter block; absent when it has none. Priority keys first; governance
+   * keys (`ai`, `ai-<client>`) are left out - `readOnly` reports the effect
+   * that matters.
    */
   frontmatter?: Record<string, string>;
+  /**
+   * How many frontmatter keys the size budget left out of `frontmatter`
+   * (absent when none were). Read them with notes_frontmatter.
+   */
+  frontmatterMore?: number;
   /**
    * True when this note's `ai:` frontmatter makes it read-only for this
    * client (SN_GOVERNANCE), so a listing shows why an edit would be refused.
@@ -43,7 +49,12 @@ export interface NoteSummary {
   locked: boolean;
   archived: boolean;
   pinned: boolean;
-  noteType: NoteType;
+  /**
+   * SN's note type. Omitted when it is "unknown", which only means the note
+   * opens in a custom editor (its `editorIdentifier`): "unknown" on every row
+   * of a frontmatter-md-editor vault says nothing.
+   */
+  noteType?: NoteType;
 }
 
 export interface SizeDelta {

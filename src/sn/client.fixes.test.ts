@@ -148,6 +148,35 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     expect(n?.frontmatter).toEqual({ org: "wsd", type: "daily", client: "wsd" });
     // ...but their effect is reported, so a listing shows why an edit would fail.
     expect(n?.readOnly).toBe(true);
+    expect(n?.noteType).toBe("plain-text");
+    expect(n).not.toHaveProperty("frontmatterMore");
+  });
+
+  it("leaves noteType out for custom-editor notes, and counts the keys the budget dropped", async () => {
+    const CUSTOM = uuid(73);
+    const MANY = uuid(74);
+    const { client } = await clientFor([
+      {
+        uuid: CUSTOM,
+        title: "custom editor",
+        text: "---\nstatus: active\n---\n\nbody",
+        noteType: "unknown" as const,
+        editorIdentifier: "frontmatter-md-editor",
+      },
+      {
+        uuid: MANY,
+        title: "many keys",
+        text: `---\n${Array.from({ length: 20 }, (_, i) => `k${i}: value-${i}`).join("\n")}\n---\n\nbody`,
+      },
+    ]);
+    const rows = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false });
+    const custom = rows.find((r) => r.uuid === CUSTOM);
+    const many = rows.find((r) => r.uuid === MANY);
+    // "unknown" says nothing a listing can use: the editor is reported by notes_get.
+    expect(custom).not.toHaveProperty("noteType");
+    expect(custom?.frontmatter).toEqual({ status: "active" });
+    // Keys that didn't fit are counted so the caller knows to ask for them.
+    expect(many?.frontmatterMore).toBeGreaterThan(0);
   });
 
   it("leaves the frontmatter field out and drops previews when asked", async () => {

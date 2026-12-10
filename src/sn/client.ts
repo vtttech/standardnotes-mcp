@@ -879,20 +879,23 @@ function toSummary(n: DecryptedNote): NoteSummary {
   // is what a reader wants there; the metadata comes back as short fields.
   // No frontmatter block at all means no `frontmatter` field, so a listing
   // shows which notes still need one.
-  const frontmatter = compactFrontmatter(n.text);
+  const meta = compactFrontmatter(n.text);
   const body = stripFrontmatter(n.text).replace(/\s+/g, " ").trim();
   return {
     uuid: n.uuid,
     title: n.title,
     updatedAt: n.updatedAt,
     preview: body.slice(0, PREVIEW_CHARS),
-    ...(frontmatter !== null ? { frontmatter } : {}),
+    ...(meta !== null ? { frontmatter: meta.fields } : {}),
+    ...(meta !== null && meta.more > 0 ? { frontmatterMore: meta.more } : {}),
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
     archived: n.archived,
     pinned: n.pinned,
-    noteType: n.noteType,
+    // "unknown" only says the note opens in a custom editor, which every row of
+    // such a vault would repeat; notes_get reports the editor itself.
+    ...(n.noteType !== "unknown" ? { noteType: n.noteType } : {}),
   };
 }
 

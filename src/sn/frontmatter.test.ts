@@ -26,32 +26,70 @@ describe("compactFrontmatter", () => {
 
   it("returns the note's metadata as short fields, without governance keys", () => {
     expect(compactFrontmatter(DOC)).toEqual({
-      org: "wsd",
-      type: "daily",
-      client: "wsd",
-      date: "2026-12-10",
-      status: "active",
-      tags: "focus, deep",
+      fields: {
+        status: "active",
+        type: "daily",
+        client: "wsd",
+        date: "2026-12-10",
+        org: "wsd",
+        tags: "focus, deep",
+      },
+      more: 0,
     });
   });
 
-  it("flattens and cuts long values", () => {
-    const fm = compactFrontmatter(`---\nnote: ${"x".repeat(200)}\n---\n\nbody`);
-    expect(fm.note).toHaveLength(60);
-    expect(fm.note?.endsWith("…")).toBe(true);
+  it("puts the keys a listing is read for first, whatever the document order", () => {
+    const fm = compactFrontmatter(DOC);
+    expect(Object.keys(fm?.fields ?? {}).slice(0, 5)).toEqual([
+      "status",
+      "type",
+      "client",
+      "date",
+      "org",
+    ]);
   });
 
-  it("caps the keys and the total size so a big list stays affordable", () => {
+  it("keeps status and focus even when a long jira list would eat the budget", () => {
+    const note = [
+      "---",
+      "jira: [SMARTMEET, PINE369, A, B, C, D, E, F, G, H]",
+      `series: ${"x".repeat(120)}`,
+      "org: wsd",
+      "type: daily",
+      "client: wsd",
+      "date: 2026-12-10",
+      "status: active",
+      "focus: deep work",
+      "---",
+      "",
+      "body",
+    ].join("\n");
+    const fm = compactFrontmatter(note);
+    expect(fm?.fields.status).toBe("active");
+    expect(fm?.fields.focus).toBe("deep work");
+    // long lists read as their first two entries plus a count
+    expect(fm?.fields.jira).toBe("SMARTMEET, PINE369 +8");
+    // the key that didn't fit is counted, not silently dropped
+    expect(fm?.fields.series).toBeUndefined();
+    expect(fm?.more).toBeGreaterThan(0);
+  });
+
+  it("flattens and cuts long scalar values", () => {
+    const fm = compactFrontmatter(`---\nnote: ${"x".repeat(200)}\n---\n\nbody`);
+    expect(fm?.fields.note).toHaveLength(60);
+    expect(fm?.fields.note?.endsWith("…")).toBe(true);
+  });
+
+  it("caps the keys and reports how many were left out", () => {
     const many = `---\n${Array.from({ length: 30 }, (_, i) => `k${i}: value-${i}`).join("\n")}\n---\n\nbody`;
     const fm = compactFrontmatter(many);
-    expect(Object.keys(fm).length).toBeLessThanOrEqual(10);
-    const total = Object.entries(fm).reduce((n, [k, v]) => n + k.length + v.length, 0);
-    expect(total).toBeLessThan(200);
+    expect(Object.keys(fm?.fields ?? {}).length).toBeLessThanOrEqual(10);
+    expect(fm?.more).toBe(30 - Object.keys(fm?.fields ?? {}).length);
   });
 
-  it("is null for a note without frontmatter, {} when it has a block with nothing to show", () => {
+  it("is null for a note without frontmatter, empty fields when it has nothing to show", () => {
     expect(compactFrontmatter("just text")).toBeNull();
-    expect(compactFrontmatter("---\nai: ok\n---\n\nbody")).toEqual({});
+    expect(compactFrontmatter("---\nai: ok\n---\n\nbody")).toEqual({ fields: {}, more: 0 });
   });
 });
 
