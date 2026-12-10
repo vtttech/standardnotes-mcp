@@ -236,6 +236,15 @@ describe("tool input validation", () => {
     );
   });
 
+  it("notes_search asks for a single snippet unless told otherwise", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_search({ query: "x" });
+    expect(c.searchNotes).toHaveBeenCalledWith(expect.objectContaining({ maxMatchesPerHit: 1 }));
+    await h.notes_search({ query: "x", maxMatchesPerHit: 5 });
+    expect(c.searchNotes).toHaveBeenLastCalledWith(expect.objectContaining({ maxMatchesPerHit: 5 }));
+  });
+
   it("notes_list forwards tag filter", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
@@ -333,8 +342,6 @@ describe("protected/locked enforcement", () => {
             protected: true,
           }),
           matches: [{ snippet: "very sensitive context", index: 0 }],
-          totalMatches: 1,
-          truncated: false,
         },
       ],
       totalCount: 1,

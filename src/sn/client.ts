@@ -1779,8 +1779,6 @@ function buildClient(state: ClientState): SnClient {
         hits: page.map((h) => ({
           ...toSummary(h.note),
           matches: h.matches,
-          totalMatches: h.totalMatches,
-          truncated: h.truncated,
           fuzzy: h.fuzzy,
         })),
         totalCount,

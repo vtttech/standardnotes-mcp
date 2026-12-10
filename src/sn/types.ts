@@ -97,9 +97,12 @@ export interface Tag {
 }
 
 export interface SearchHit extends NoteSummary {
+  /**
+   * Body snippets around the match (one by default). Title and frontmatter
+   * matches produce no snippet: the title is already a field, and
+   * frontmatter isn't searched.
+   */
   matches: Array<{ snippet: string; index: number }>;
-  totalMatches: number;
-  truncated: boolean;
   /** Matched only through typo tolerance or title similarity. */
   fuzzy: boolean;
 }
@@ -116,6 +119,7 @@ export interface SearchOptions {
   limit: number;
   cursor?: string;
   contextLength: number;
+  /** Snippets per hit. Default 1: more than one repeats the same body text. */
   maxMatchesPerHit: number;
   tag?: string;
   includeDescendants: boolean;

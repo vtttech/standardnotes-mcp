@@ -23,6 +23,22 @@ export interface ParsedFrontmatter {
 const FENCE = /^---\s*$/;
 const KEY_LINE = /^([A-Za-z0-9_-]+):(.*)$/;
 
+/**
+ * The note's text without its YAML frontmatter block. Full-text search uses
+ * this so a query matches what the note says, not its metadata: `org: wsd`,
+ * `type: daily` and `ai:` rules would otherwise flood results and snippets.
+ * Frontmatter stays reachable through notes_query (`frontmatter.<key>`) and
+ * notes_frontmatter.
+ */
+export function stripFrontmatter(text: string): string {
+  const fm = parseFrontmatter(text);
+  if (fm.blockStart === null || fm.blockEnd === null) return text;
+  return fm.lines
+    .slice(fm.blockEnd + 1)
+    .join(fm.eol)
+    .replace(/^(?:\r?\n)+/, "");
+}
+
 export function parseFrontmatter(text: string): ParsedFrontmatter {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);

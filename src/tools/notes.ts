@@ -85,7 +85,13 @@ export const searchInput = z.object({
     .max(500)
     .default(100)
     .describe("Approximate characters of context around each match snippet"),
-  maxMatchesPerHit: z.number().int().min(1).max(50).default(3),
+  maxMatchesPerHit: z
+    .number()
+    .int()
+    .min(1)
+    .max(50)
+    .default(1)
+    .describe("Snippets per hit; raise it only when you need several spots in one note"),
   tag: z
     .string()
     .min(1)

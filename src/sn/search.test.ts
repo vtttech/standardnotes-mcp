@@ -66,15 +66,37 @@ describe("searchDecryptedNotes text mode", () => {
     expect(snippet.startsWith("…")).toBe(true);
   });
 
-  it("caps matches per hit and reports truncation", () => {
-    const a = note({ text: "a ".repeat(50) });
-    const { hits } = searchDecryptedNotes(
-      [a],
-      opts({ query: "a", maxMatchesPerHit: 3 }),
-    );
-    expect(hits[0]?.matches).toHaveLength(3);
-    expect(hits[0]?.totalMatches).toBe(50);
-    expect(hits[0]?.truncated).toBe(true);
+  it("returns one snippet per hit by default, and caps them when asked", () => {
+    const a = note({ text: "a ".repeat(50) + "needle" });
+    const one = searchDecryptedNotes([a], opts({ query: "needle", maxMatchesPerHit: 1 }));
+    expect(one.hits[0]?.matches).toHaveLength(1);
+    const many = note({ text: "needle one ... needle two ... needle three" });
+    expect(
+      searchDecryptedNotes([many], opts({ query: "needle", maxMatchesPerHit: 2 })).hits[0]?.matches,
+    ).toHaveLength(2);
+  });
+
+  it("doesn't spend a snippet repeating the title", () => {
+    const n = note({ title: "Today - Thu Dec 10", text: "nothing relevant here" });
+    const r = searchDecryptedNotes([n], opts({ query: "Today" }));
+    expect(r.totalCount).toBe(1);
+    expect(r.hits[0]?.matches).toEqual([]);
+  });
+
+  it("ignores YAML frontmatter, both for matching and for snippets", () => {
+    const n = note({
+      title: "Today - Thu Dec 10",
+      text: "---\norg: wsd\ntype: daily\n---\n\ncoffee and standup notes",
+    });
+    expect(searchDecryptedNotes([n], opts({ query: "wsd" })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "daily" })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "type: daily", mode: "regex" })).totalCount).toBe(0);
+    const coffee = searchDecryptedNotes([n], opts({ query: "coffee" }));
+    expect(coffee.totalCount).toBe(1);
+    const snippet = coffee.hits[0]?.matches[0]?.snippet ?? "";
+    expect(snippet).toContain("coffee");
+    expect(snippet).not.toContain("---");
+    expect(snippet).not.toContain("org: wsd");
   });
 });
 
@@ -243,6 +265,13 @@ describe("title-only and exact-title search", () => {
     expect(searchDecryptedNotes([n], opts({ query: "groceries", titleOnly: true })).totalCount).toBe(1);
     expect(searchDecryptedNotes([n], opts({ query: "milk", mode: "regex", titleOnly: true })).totalCount).toBe(0);
     expect(searchDecryptedNotes([n], opts({ query: "groc", mode: "regex", titleOnly: true })).totalCount).toBe(1);
+  });
+
+  it("exactTitle hits carry no snippet (the title IS the query)", () => {
+    const n = note({ title: "Today - Thu Dec 10", text: "body without the title" });
+    const r = searchDecryptedNotes([n], opts({ query: "Today - Thu Dec 10", exactTitle: true }));
+    expect(r.totalCount).toBe(1);
+    expect(r.hits[0]?.matches).toEqual([]);
   });
 
   it("titleOnly still reports snippets from the title", () => {

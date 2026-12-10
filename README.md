@@ -149,6 +149,8 @@ A note the AI isn't allowed to see never appears as a backlink, and a link to it
 
 When you already know the title, ask for it exactly: `exactTitle: true` keeps only notes whose title *is* the query (case and extra spaces ignored), so `"Journal 2026-12-09"` returns that one note instead of every note that mentions those words. `titleOnly: true` matches titles alone, ignoring bodies. Ranking also puts an exact title above any note that merely repeats the words.
 
+Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for more), taken from the note body: the title is already a field of the hit, so it isn't echoed again, and YAML frontmatter isn't searched at all — `org:`, `type:` or `ai:` lines never match a query or fill a snippet. Use `notes_query` with `frontmatter.<key>` when you actually want to filter on metadata.
+
 Ranking uses only the notes the AI may see, so scores never reveal anything about hidden notes. Nothing is indexed to disk.
 
 `notes_query` filters structurally, including on frontmatter properties: `{"keypath": "frontmatter.status", "operator": "=", "value": "active"}`, or `includes` for list fields like `frontmatter.tags`.

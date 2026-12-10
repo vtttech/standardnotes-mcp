@@ -3,8 +3,24 @@ import {
   deleteFrontmatterKey,
   parseFrontmatter,
   setFrontmatterKey,
+  stripFrontmatter,
 } from "./frontmatter.js";
 import { aiPolicyOf } from "./governance.js";
+
+describe("stripFrontmatter", () => {
+  it("returns the body without the YAML block", () => {
+    expect(stripFrontmatter("---\norg: wsd\ntype: daily\n---\n\ncoffee")).toBe("coffee");
+  });
+
+  it("handles CRLF notes", () => {
+    expect(stripFrontmatter("---\r\norg: wsd\r\n---\r\n\r\ncoffee")).toBe("coffee");
+  });
+
+  it("leaves text without a complete block alone", () => {
+    expect(stripFrontmatter("just text")).toBe("just text");
+    expect(stripFrontmatter("---\nno closing fence")).toBe("---\nno closing fence");
+  });
+});
 
 const DOC = [
   "---",

@@ -2,6 +2,7 @@ import type { DecryptedNote } from "./protocol004.js";
 import { ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { snTimestampToMs } from "./dates.js";
+import { stripFrontmatter } from "./frontmatter.js";
 
 /**
  * Pure full-text search over decrypted notes. Extracted from the client so
@@ -44,9 +45,8 @@ export interface SearchCoreOptions {
 
 export interface RawSearchHit {
   note: DecryptedNote;
+  /** Body snippets around the match (title and frontmatter never snippet). */
   matches: Array<{ snippet: string; index: number }>;
-  totalMatches: number;
-  truncated: boolean;
   /** True when the note only matched via typo tolerance / title similarity. */
   fuzzy: boolean;
 }
@@ -70,9 +70,9 @@ function collectMatches(
   matcher: RegExp,
   contextLength: number,
   maxMatches: number,
-): { matches: Array<{ snippet: string; index: number }>; totalMatches: number; truncated: boolean } {
+): { matches: Array<{ snippet: string; index: number }>; count: number } {
   const matches: Array<{ snippet: string; index: number }> = [];
-  let totalMatches = 0;
+  let count = 0;
   matcher.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = matcher.exec(text)) !== null) {
@@ -81,7 +81,7 @@ function collectMatches(
       matcher.lastIndex++;
       continue;
     }
-    totalMatches++;
+    count++;
     if (matches.length < maxMatches) {
       matches.push({
         snippet: snippetAround(text, m.index, m[0].length, contextLength),
@@ -89,7 +89,7 @@ function collectMatches(
       });
     }
   }
-  return { matches, totalMatches, truncated: totalMatches > matches.length };
+  return { matches, count };
 }
 
 function escapeRegExp(s: string): string {
@@ -216,10 +216,15 @@ function searchRegex(
   const probe = new RegExp(opts.query, "i");
   const hits: Array<RawSearchHit & { score: number }> = [];
   for (const n of candidates) {
-    const haystack = opts.titleOnly === true ? n.title : `${n.title}\n${n.text}`;
-    if (!probe.test(haystack)) continue;
-    const r = collectMatches(haystack, re, opts.contextLength, opts.maxMatchesPerHit);
-    hits.push({ note: n, ...r, fuzzy: false, score: r.totalMatches });
+    // Snippets come from the body (or the title in titleOnly mode): a title
+    // match is already the `title` field, and frontmatter is metadata.
+    const source =
+      opts.titleOnly === true ? n.title : stripFrontmatter(n.text);
+    const probeHaystack =
+      opts.titleOnly === true ? n.title : `${n.title}\n${source}`;
+    if (!probe.test(probeHaystack)) continue;
+    const r = collectMatches(source, re, opts.contextLength, opts.maxMatchesPerHit);
+    hits.push({ note: n, matches: r.matches, fuzzy: false, score: r.count });
   }
   sortHits(hits, opts.sort ?? "updated");
   return { hits: hits.map(stripScore), totalCount: hits.length };
@@ -273,13 +278,16 @@ export function searchDecryptedNotes(
   let totalTitleLen = 0;
   const lowered = candidates.map((n) => {
     const title = n.title.toLowerCase();
-    const body = n.text.toLowerCase();
+    // Frontmatter is metadata, not note content: excluding it keeps `org:`,
+    // `type:` and `ai:` lines from matching and from filling snippets.
+    const bodyText = stripFrontmatter(n.text);
+    const body = bodyText.toLowerCase();
     totalBodyLen += body.length;
     totalTitleLen += title.length;
     for (const t of tokens) {
       if (title.includes(t) || (!titleOnly && body.includes(t))) df.set(t, (df.get(t) ?? 0) + 1);
     }
-    return { title, body };
+    return { title, body, bodyText };
   });
   const avgBody = N > 0 ? totalBodyLen / N : 0;
   const avgTitle = N > 0 ? totalTitleLen / N : 0;
@@ -290,7 +298,7 @@ export function searchDecryptedNotes(
 
   const hits: Array<RawSearchHit & { score: number }> = [];
   candidates.forEach((n, i) => {
-    const { title, body } = lowered[i]!;
+    const { title, body, bodyText } = lowered[i]!;
     let noteWords: Set<string> | null = null;
     const fuzzyWordsFound = new Set<string>();
     let allTokensMatch = true;
@@ -330,27 +338,27 @@ export function searchDecryptedNotes(
       score += 1; // exact phrase bonus
     }
 
-    const haystack = titleOnly ? n.title : `${n.title}\n${n.text}`;
+    // Snippets come from the body only: the title is already a field of every
+    // hit, so repeating it as a snippet just costs the same text twice. The
+    // exception is titleOnly, where the title is the only thing searched; and
+    // with exactTitle every hit's title *is* the query, so there is nothing to
+    // show at all.
+    const snippetSource = titleOnly && opts.exactTitle !== true ? n.title : bodyText;
     const needles = [...tokens, ...fuzzyWordsFound];
     const all: Array<{ snippet: string; index: number }> = [];
-    let total = 0;
     for (const needle of needles) {
       const r = collectMatches(
-        haystack,
+        snippetSource,
         new RegExp(escapeRegExp(needle), "gi"),
         opts.contextLength,
         opts.maxMatchesPerHit,
       );
       all.push(...r.matches);
-      total += r.totalMatches;
     }
     all.sort((a, b) => a.index - b.index);
-    const matches = all.slice(0, opts.maxMatchesPerHit);
     hits.push({
       note: n,
-      matches,
-      totalMatches: total,
-      truncated: total > matches.length,
+      matches: all.slice(0, opts.maxMatchesPerHit),
       fuzzy: usedFuzzy || !allTokensMatch,
       score,
     });

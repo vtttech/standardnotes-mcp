@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The Smart View tools are gone:** `smartviews_list` and `smartviews_notes` are no longer registered. Standard Notes' saved searches are also no longer decrypted during sync (less work on every sync, a smaller cache), since nothing exposed them any more. `notes_query` runs the same kind of filter on demand and is the tool to reach for ("archived markdown notes", "notes where frontmatter status is active"). Its result is now just `{ notes, totalCount }`: the `view` field was always `null` for ad-hoc queries.
 
 ### Changed
+- `notes_search` returns **one** snippet per hit by default (was 3 — three near-identical windows of the same text). `maxMatchesPerHit` still takes up to 50 for the rare note you want several spots from.
+- Search snippets are taken from the note body: the title is already a field of every hit, so it is no longer repeated as a snippet. YAML frontmatter is no longer searched either, so `org: wsd` / `type: daily` / `ai:` lines stop matching queries and stop filling snippets; use `notes_query` with `frontmatter.<key>` for metadata.
+- Search hits no longer carry `totalMatches` (it counted every word occurrence — "totalMatches: 185" said nothing useful) or `truncated`, which only reported that the count was bigger than the snippets shown.
 - `tags_list` no longer returns each tag's `updatedAt`: a vault with 69 tags was sending 69 timestamps the AI never used, on every call. A tag in that list is now exactly `uuid`, `title`, `noteCount` and `parentUuid` — what the tool description already promised. `tags_get` still returns the full item, dates included, for the one tag it is asked about.
 - Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
 
