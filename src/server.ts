@@ -34,12 +34,7 @@ import {
   tagsListInput,
   tagsUpdateInput,
 } from "./tools/tags.js";
-import {
-  notesQueryInput,
-  registerSmartViewHandlers,
-  smartviewsListInput,
-  smartviewsNotesInput,
-} from "./tools/smartviews.js";
+import { notesQueryInput, registerQueryHandlers } from "./tools/query.js";
 import {
   periodicAppendInput,
   periodicGetInput,
@@ -144,7 +139,7 @@ export async function startServer(): Promise<void> {
 
   const h = registerNoteHandlers(client, { guardDelete });
   const t = registerTagHandlers(client);
-  const sv = registerSmartViewHandlers(client);
+  const q = registerQueryHandlers(client);
   const d = registerDailyHandlers(client, config.periodicTag);
   const tk = registerTaskHandlers(client);
   const hist = registerHistoryHandlers(client);
@@ -329,22 +324,10 @@ export async function startServer(): Promise<void> {
     wrap(h.notes_frontmatter),
   );
   registerTool(
-    "smartviews_list",
-    "List the user's Smart Views (saved searches, \"what views do I have\") with a summary of each filter. Free accounts usually have none. For a one-off filter, use notes_query.",
-    smartviewsListInput.shape,
-    wrap(sv.smartviews_list),
-  );
-  registerTool(
-    "smartviews_notes",
-    "Notes in one Smart View (\"show my Action items view\"). `view`: uuid or title. Returns notes and totalCount; page with limit/offset.",
-    smartviewsNotesInput.shape,
-    wrap(sv.smartviews_notes),
-  );
-  registerTool(
     "notes_query",
-    "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a Standard Notes predicate (syntax under `predicate`). Not for finding words in notes: use notes_search.",
+    "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a predicate (syntax under `predicate`). Not for finding words in notes: use notes_search.",
     notesQueryInput.shape,
-    wrap(sv.notes_query),
+    wrap(q.notes_query),
   );
   registerTool(
     "periodic_get",

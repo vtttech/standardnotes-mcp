@@ -22,8 +22,6 @@ export const CORE_TOOLS = [
   "notes_frontmatter",
   "notes_delete",
   "notes_query",
-  "smartviews_list",
-  "smartviews_notes",
   "notes_links",
   "notes_link",
   "templates_list",

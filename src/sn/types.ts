@@ -65,17 +65,8 @@ export interface Note {
   editor?: string;
 }
 
-export interface SmartViewSummary {
-  uuid: string;
-  title: string;
-  /** One-line human-readable rendering of the predicate tree. */
-  predicateSummary: string;
-  updatedAt: string;
-}
-
-export interface SmartViewResult {
-  /** null for ad-hoc predicate queries (notes_query). */
-  view: { uuid: string; title: string } | null;
+/** Result of an ad-hoc predicate query (notes_query). */
+export interface NoteQueryResult {
   notes: NoteSummary[];
   totalCount: number;
 }

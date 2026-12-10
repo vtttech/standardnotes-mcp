@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `notes_search` takes `titleOnly`: match titles alone, in text and regex mode.
 - `periodic_get` (in the `periodic` group): read the period's note by date — today's journal, a week's, a month's — so the AI no longer has to build a title pattern out of `notes_search`/`notes_list`. Returns `found` plus the note's uuid, title and text, or `found: false` with what to do next; it never creates or appends anything.
 
+### Removed (breaking)
+- **The Smart View tools are gone:** `smartviews_list` and `smartviews_notes` are no longer registered. Standard Notes' saved searches are also no longer decrypted during sync (less work on every sync, a smaller cache), since nothing exposed them any more. `notes_query` runs the same kind of filter on demand and is the tool to reach for ("archived markdown notes", "notes where frontmatter status is active"). Its result is now just `{ notes, totalCount }`: the `view` field was always `null` for ad-hoc queries.
+
 ### Changed
 - Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
 

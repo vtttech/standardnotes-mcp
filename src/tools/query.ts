@@ -1,19 +1,13 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
 import type { NoteSummary } from "../sn/types.js";
-import { isPaid } from "../sn/entitlement.js";
 
-export const smartviewsListInput = z.object({});
-
-export const smartviewsNotesInput = z.object({
-  view: z
-    .string()
-    .min(1)
-    .max(256)
-    .describe("Smart View uuid or title"),
-  limit: z.number().int().min(1).max(200).default(25),
-  offset: z.number().int().min(0).default(0),
-});
+/**
+ * Ad-hoc structured note queries. Standard Notes' saved searches (Smart
+ * Views) are not exposed: this server only runs a predicate the AI builds
+ * for the question at hand, evaluated locally against the notes the client
+ * may see.
+ */
 
 // Predicate trees are validated structurally in the client (isPredicateJson);
 // zod just guarantees "some JSON object".
@@ -30,25 +24,8 @@ export const notesQueryInput = z.object({
 // Second line of defence: the client never returns protected notes.
 const notProtected = (n: NoteSummary): boolean => !n.protected;
 
-export function registerSmartViewHandlers(client: SnClient) {
+export function registerQueryHandlers(client: SnClient) {
   return {
-    smartviews_list: async (raw: unknown) => {
-      smartviewsListInput.parse(raw ?? {});
-      const smartViews = await client.listSmartViews();
-      if (smartViews.length === 0 && !isPaid(client.entitlement())) {
-        return {
-          smartViews,
-          notice:
-            "This account has no Smart Views. notes_query can run the same kind of filter on demand.",
-        };
-      }
-      return { smartViews };
-    },
-    smartviews_notes: async (raw: unknown) => {
-      const { view, limit, offset } = smartviewsNotesInput.parse(raw);
-      const result = await client.runSmartView(view, { limit, offset });
-      return { ...result, notes: result.notes.filter(notProtected) };
-    },
     notes_query: async (raw: unknown) => {
       const { predicate, limit, offset } = notesQueryInput.parse(raw);
       const result = await client.runPredicateQuery(predicate, {
@@ -60,4 +37,4 @@ export function registerSmartViewHandlers(client: SnClient) {
   };
 }
 
-export type SmartViewHandlers = ReturnType<typeof registerSmartViewHandlers>;
+export type QueryHandlers = ReturnType<typeof registerQueryHandlers>;

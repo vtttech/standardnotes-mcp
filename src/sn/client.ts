@@ -3,7 +3,6 @@ import * as http from "./http.js";
 import {
   decryptItemsKey,
   decryptNote,
-  decryptSmartView,
   decryptTag,
   deriveRootKey,
   encryptNote,
@@ -11,7 +10,6 @@ import {
   normalizeSuperText,
   type DecryptedItemsKey,
   type DecryptedNote,
-  type DecryptedSmartView,
   type DecryptedTag,
   type KeyParams004,
   type RootKey,
@@ -30,6 +28,7 @@ import type {
   LinkedNote,
   Note,
   NoteLinks,
+  NoteQueryResult,
   NoteSummary,
   NoteType,
   ReplaceInResult,
@@ -37,8 +36,6 @@ import type {
   SearchOptions,
   SearchResult,
   SizeDelta,
-  SmartViewResult,
-  SmartViewSummary,
   Tag,
   TagSummary,
   VaultStats,
@@ -51,7 +48,6 @@ import {
   evaluatePredicate,
   isPredicateJson,
   notePredicateTarget,
-  summarizePredicate,
 } from "./predicates.js";
 import {
   resolveScope,
@@ -191,7 +187,6 @@ export interface SnClient {
   deleteTag(uuid: string): Promise<void>;
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
-  listSmartViews(): Promise<SmartViewSummary[]>;
   listNoteRevisions(noteUuid: string): Promise<
     Array<{
       uuid: string;
@@ -238,14 +233,10 @@ export interface SnClient {
     line: number,
     done: boolean,
   ): Promise<SizeDelta>;
-  runSmartView(
-    idOrTitle: string,
-    opts: { limit: number; offset: number },
-  ): Promise<SmartViewResult>;
   runPredicateQuery(
     predicate: unknown,
     opts: { limit: number; offset: number },
-  ): Promise<SmartViewResult>;
+  ): Promise<NoteQueryResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
   /** The account's SN plan, from the roles SN reports. Never overridable. */
   entitlement(): Entitlement;
@@ -329,7 +320,6 @@ interface ClientState {
   defaultItemsKeyUuid: string | null;
   notesCache: Map<string, DecryptedNote>;
   tagsCache: Map<string, DecryptedTag>;
-  smartViewsCache: Map<string, DecryptedSmartView>;
   encryptedItemsRaw: Map<string, http.RawItem>;
   syncToken: string | null;
   // Timestamp (ms) of the last successful fullSync — drives ensureFresh's
@@ -426,7 +416,6 @@ export async function createClientFromLogin(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
-    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     syncToken: null,
     lastSyncAt: 0,
@@ -485,7 +474,6 @@ export async function createClientFromSession(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
-    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     // Always start with a null syncToken on cold boot — incremental sync
     // skips items_keys (they rarely change), and we have nothing in
@@ -696,7 +684,6 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
       state.encryptedItemsRaw.delete(item.uuid);
       state.notesCache.delete(item.uuid);
       state.tagsCache.delete(item.uuid);
-      state.smartViewsCache.delete(item.uuid);
       state.itemsKeys.delete(item.uuid);
       continue;
     }
@@ -849,20 +836,6 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
     } catch (err) {
       state.decryptFailedTags.add(item.uuid);
       logger.warn(`Failed to decrypt tag ${item.uuid}`, {
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  // Fourth pass: decrypt smart views (saved searches). Non-fatal on failure —
-  // a broken view shouldn't block vault access.
-  for (const item of toDecrypt) {
-    if (item.content_type !== "SN|SmartView") continue;
-    try {
-      const view = await decryptSmartView(item, itemsKeyBytesByUuid);
-      state.smartViewsCache.set(view.uuid, view);
-    } catch (err) {
-      logger.warn(`Failed to decrypt smart view ${item.uuid}`, {
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -1583,8 +1556,8 @@ function buildClient(state: ClientState): SnClient {
     return count;
   };
 
-  // Shared evaluation for smart views and ad-hoc predicate queries:
-  // scope-filtered, predicate-matched, sorted by recency, paginated.
+  // Ad-hoc predicate queries (notes_query): scope-filtered, predicate-matched,
+  // sorted by recency, paginated.
   const runPredicate = (
     predicate: Parameters<typeof evaluatePredicate>[0],
     { limit, offset }: { limit: number; offset: number },
@@ -2784,47 +2757,6 @@ function buildClient(state: ClientState): SnClient {
       };
     },
 
-    async listSmartViews() {
-      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      return [...state.smartViewsCache.values()]
-        .sort((a, b) => a.title.localeCompare(b.title))
-        .map((v) => ({
-          uuid: v.uuid,
-          title: v.title,
-          predicateSummary: summarizePredicate(v.predicate),
-          updatedAt: v.updatedAt,
-        }));
-    },
-
-    async runSmartView(idOrTitle, { limit, offset }) {
-      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      const view =
-        state.smartViewsCache.get(idOrTitle) ??
-        [...state.smartViewsCache.values()].find(
-          (v) => v.title.toLowerCase() === idOrTitle.toLowerCase(),
-        );
-      if (!view) {
-        const available = [...state.smartViewsCache.values()]
-          .map((v) => v.title)
-          .join(", ");
-        throw new ToolError(
-          "smartview_not_found",
-          `No smart view matches "${idOrTitle}".` +
-            (available ? ` Available: ${available}.` : " No smart views exist."),
-          "Run smartviews_list to see the saved views, or use notes_query for an ad-hoc predicate.",
-        );
-      }
-      if (!isPredicateJson(view.predicate)) {
-        throw new ToolError(
-          "predicate_invalid",
-          `Smart view "${view.title}" has no usable predicate.`,
-          "The view may have been created by an unsupported client. Use notes_query with an explicit predicate instead.",
-        );
-      }
-      const result = runPredicate(view.predicate, { limit, offset });
-      return { view: { uuid: view.uuid, title: view.title }, ...result };
-    },
-
     async runPredicateQuery(predicate, { limit, offset }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!isPredicateJson(predicate)) {
@@ -2834,7 +2766,7 @@ function buildClient(state: ClientState): SnClient {
           'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
         );
       }
-      return { view: null, ...runPredicate(predicate, { limit, offset }) };
+      return runPredicate(predicate, { limit, offset });
     },
 
     async sync() {

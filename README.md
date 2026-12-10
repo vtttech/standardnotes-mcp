@@ -18,7 +18,6 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 | Tag scopes and per-note AI rules | Yes | Yes |
 | Tasks, export | Yes | Yes |
 | Native Standard Notes note links | Read only | Read and create |
-| Smart Views | Only views your account already has | Yes |
 | Note history | Recent revisions only | Longer history, by plan |
 | Nested tags, Super notes | No — paid SN features ([details](#free-vs-paid-in-detail)) | Yes |
 | Attachments | Not supported yet ([Roadmap](#roadmap)) | Not supported yet |
@@ -129,7 +128,7 @@ Standard Notes reserves some features for its paid plans. This server reads your
 | Tags | Yes | Yes | Full support |
 | Nested tags | No | Yes | Existing ones work. Creating or moving a tag under another is refused; top-level tags are fine. |
 | Note-to-note links | No | Yes | `[[Wikilinks]]` in note text work on every plan. Native links made in the app are read; new ones are created only on paid plans. |
-| Smart Views | No | Yes | Views from a past subscription can be read and run. `notes_query` offers the same kind of filtering on demand. |
+| Smart Views | Not supported | Not supported | Saved searches aren't read or run on any plan; `notes_query` builds the same filter on demand. |
 | Note history | Recent revisions only | Longer, by plan | Only revisions your plan may view are listed or opened — the same window the app shows. |
 | Daily Notebook view | No | Yes | Daily, weekly and monthly notes are ordinary notes and work on every plan; the app's Daily Notebook view itself stays a paid feature. |
 | Files / attachments | No (SN's server refuses them) | Yes | Not supported yet on any plan |
@@ -258,7 +257,7 @@ Enforcement bounds what a tool call can **do** — it can't stop an agent from f
 
 ## Tools
 
-Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 26 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and vault stats.
+Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 24 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and vault stats.
 
 Add them with `SN_TOOLS` in that app's MCP settings, as a comma-separated list of the groups (or single tool names) below, or `SN_TOOLS=all` for everything. Restart the app after changing it. The AI is told which groups are off, so when you ask for something it can't do, it tells you which group to add.
 
@@ -283,8 +282,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_task_toggle` | Check or uncheck a task | Free |
 | `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched | Free (plain-text and markdown notes) |
 | `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
-| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' Smart View format | Free |
-| `smartviews_list` / `smartviews_notes` | List your Smart Views and run one, evaluated locally | Limited — free accounts only have views from a past subscription |
+| `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format | Free |
 | `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
 | `templates_list` | List the notes tagged Templates | Free |
@@ -339,7 +337,6 @@ Planned for the next release:
 | Attachments: list names and types for everyone; open and read files on paid plans | List: Free / Open: Paid |
 | Optional semantic search with a local model or Ollama (`SN_SEMANTIC`) — never a cloud service | Free |
 | Link map: find notes nothing links to, and suggest related notes to link | Free and paid |
-| Create, edit and delete Smart Views (saved searches) | Paid |
 | One-click install for Claude Desktop (a desktop extension bundle), so setup doesn't need a terminal | Free and paid |
 | Use from your phone: a remote mode protected by an access token, reached through a private tunnel, for AI apps that can connect to a server by web address (such as Lumo mobile, if Proton adds support, or a model you run yourself) | Free and paid |
 | Early warning when Standard Notes changes its API requirements | Free and paid |

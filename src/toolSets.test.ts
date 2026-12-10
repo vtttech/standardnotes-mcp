@@ -33,6 +33,13 @@ describe("SN_TOOLS", () => {
     expect(selectTools("history,histroy,notes_create_many").unknown).toEqual(["histroy", "notes_create_many"]);
   });
 
+  it("no longer offers Smart View tools (notes_query covers ad-hoc filters)", () => {
+    expect([...knownTools()].filter((t) => t.startsWith("smartviews_"))).toEqual([]);
+    expect(CORE_TOOLS).not.toContain("smartviews_list");
+    expect(CORE_TOOLS).not.toContain("smartviews_notes");
+    expect(toolEnabled(selectTools(undefined), "notes_query")).toBe(true);
+  });
+
   it("every tool the server registers is in the core set or a group (vault_export has its own switch)", () => {
     const source = readFileSync(fileURLToPath(new URL("./server.ts", import.meta.url)), "utf8");
     const registered = [...source.matchAll(/registerTool\(\s*"([a-z_]+)"/g)].map((m) => m[1]!);
