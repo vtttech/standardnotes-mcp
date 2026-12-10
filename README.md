@@ -290,7 +290,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
 | `notes_task_toggle` | Check or uncheck a task | Free |
-| `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched | Free (plain-text and markdown notes) |
+| `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched — one note (`uuid`) or up to 50 at once (`uuids`, same key and value) | Free (plain-text and markdown notes) |
 | `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
 | `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format | Free |
 | `notes_links` | `operation=list` (default): outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]`; `operation=add`: link it to another note (`target`), plus a native link on paid plans | Free (native link: Paid) |

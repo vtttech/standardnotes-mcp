@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [3.4.0] - 2026-12-10
 
 ### Added
+- `notes_frontmatter` works on several notes at once: `uuids` (up to 50) applies the same key and value to every one, so a day's status updates or focus markers are one call instead of one per note. Each note's result carries its own `ok`/`error` (a missing, locked or protected note fails only for itself), the batch syncs once at the end, and `operation=get` returns each note's value. Mixing `uuid` with `uuids` is refused; the single-note shapes are unchanged.
 - `notes_create` takes `editor`: the new note opens straight in a plugin editor (e.g. `frontmatter-md-editor`) instead of being created in one editor and moved in a second call. One call means no window in which the note exists in the wrong editor, and batch creates (`notes`) can set it per note. Paid accounts only (free accounts can't install plugins); refused together with `noteType` or with spreadsheet `rows`, and the identifier is validated the same way as `notes_update`. `notes_create` echoes the `editor` it applied.
 - `notes_search` takes `exactTitle`: keep only notes whose title *is* the query (case and extra spaces ignored), so searching a known title such as "Journal 2026-12-09" returns that note instead of every note that mentions the words. Text mode only; combining it with `mode: "regex"` is refused with `invalid_input`.
 - `notes_search` takes `titleOnly`: match titles alone, in text and regex mode.

@@ -297,6 +297,115 @@ describe("tool input validation", () => {
 // placeholder that confirms it exists), locked = edit-lock only (reads pass
 // through, writes refused). The client already hides protected notes; these
 // pin the tool layer's second line of defence.
+describe("notes_frontmatter", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const uuid2 = "22222222-2222-4222-8222-222222222222";
+  const uuid3 = "33333333-3333-4333-8333-333333333333";
+
+  /** Notes whose text is the given frontmatter block; null = missing note. */
+  function withNotes(texts: Record<string, string | null>, failing: string[] = []) {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+      const text = texts[id];
+      if (text === null || text === undefined) return null;
+      return fullNote({ uuid: id, title: id, text });
+    });
+    const updateFrontmatter = vi.fn(async ({ uuid: id }: { uuid: string }) => {
+      if (failing.includes(id)) throw new Error("boom");
+      return { previousSizeInBytes: 1, currentSizeInBytes: 1, frontmatter: { status: "done" } };
+    });
+    (c as unknown as Record<string, unknown>).updateFrontmatter = updateFrontmatter;
+    return { c, updateFrontmatter };
+  }
+
+  const doc = "---\nstatus: draft\n---\n\nbody";
+
+  it("sets the same key and value on several notes in one call", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: doc });
+    const h = registerNoteHandlers(c);
+    const res = (await h.notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "set",
+      key: "status",
+      value: "done",
+    })) as { ok: boolean; count: number; results: Array<{ uuid: string; ok: boolean }> };
+    expect(updateFrontmatter).toHaveBeenCalledTimes(2);
+    expect(updateFrontmatter).toHaveBeenCalledWith({ uuid, operation: "set", key: "status", value: "done" });
+    expect(c.sync).toHaveBeenCalledTimes(1);
+    expect(res.ok).toBe(true);
+    expect(res.count).toBe(2);
+    expect(res.results.map((r) => r.ok)).toEqual([true, true]);
+  });
+
+  it("reports a failing note without stopping the rest", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: doc, [uuid3]: doc }, [uuid3]);
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid3, uuid2],
+      operation: "set",
+      key: "focus",
+      value: "deep work",
+    })) as { ok: boolean; results: Array<{ uuid: string; ok: boolean; error?: string }> };
+    expect(updateFrontmatter).toHaveBeenCalledTimes(3);
+    expect(res.ok).toBe(false);
+    expect(res.results).toEqual([
+      { uuid, ok: true },
+      { uuid: uuid3, ok: false, error: "boom" },
+      { uuid: uuid2, ok: true },
+    ]);
+  });
+
+  it("treats a missing note as one failed entry", async () => {
+    const { c } = withNotes({ [uuid]: doc, [uuid2]: null });
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "delete",
+      key: "status",
+    })) as { ok: boolean; results: Array<{ ok: boolean; error?: string }> };
+    expect(res.ok).toBe(false);
+    expect(res.results[0]).toEqual({ uuid, ok: true });
+    expect(res.results[1]?.error).toMatch(/not found/);
+  });
+
+  it("reads one key from several notes without syncing", async () => {
+    const { c, updateFrontmatter } = withNotes({ [uuid]: doc, [uuid2]: "---\nstatus: active\n---\n\nx" });
+    const res = (await registerNoteHandlers(c).notes_frontmatter({
+      uuids: [uuid, uuid2],
+      operation: "get",
+      key: "status",
+    })) as { ok: boolean; results: Array<{ uuid: string; value: unknown; exists: boolean }> };
+    expect(res.ok).toBe(true);
+    expect(res.results.map((r) => r.value)).toEqual(["draft", "active"]);
+    expect(res.results.map((r) => r.exists)).toEqual([true, true]);
+    expect(updateFrontmatter).not.toHaveBeenCalled();
+    expect(c.sync).not.toHaveBeenCalled();
+  });
+
+  it("keeps the single-note shapes unchanged", async () => {
+    const { c } = withNotes({ [uuid]: doc });
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_frontmatter({ uuid, operation: "get", key: "status" }),
+    ).resolves.toEqual({ uuid, key: "status", exists: true, value: "draft" });
+    await expect(h.notes_frontmatter({ uuid, operation: "get" })).resolves.toEqual({
+      uuid,
+      frontmatter: { status: "draft" },
+    });
+    await expect(
+      h.notes_frontmatter({ uuid, operation: "set", key: "status", value: "done" }),
+    ).resolves.toMatchObject({ ok: true, uuid, key: "status" });
+  });
+
+  it("refuses a list mixed with one note, and needs a note at all", async () => {
+    const { c } = withNotes({ [uuid]: doc });
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_frontmatter({ uuid, uuids: [uuid2], operation: "get" }),
+    ).rejects.toMatchObject({ reason: "invalid_input" });
+    await expect(h.notes_frontmatter({ operation: "get" })).rejects.toThrow(/uuid/);
+    await expect(h.notes_frontmatter({ uuids: [], operation: "get" })).rejects.toThrow();
+  });
+});
+
 describe("protected/locked enforcement", () => {
   const uuid = "11111111-1111-4111-8111-111111111111";
 

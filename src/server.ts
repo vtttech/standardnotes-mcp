@@ -291,7 +291,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_frontmatter",
-    "Read or change a note's YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
+    "Read or change YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). One note: `uuid`. Several notes at once, all with the same key and value (e.g. \"mark these four done\"): `uuids` (up to 50) - the result reports each note's ok/error, and failures don't stop the rest. Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
     frontmatterInput.shape,
     wrap(h.notes_frontmatter),
   );
