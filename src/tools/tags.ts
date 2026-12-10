@@ -35,13 +35,6 @@ export const tagsUpdateInput = z
 
 export const tagsDeleteInput = z.object({ uuid: uuidSchema });
 
-export const tagsAttachInput = z.object({
-  noteUuid: uuidSchema,
-  tagUuid: uuidSchema,
-});
-
-export const tagsDetachInput = tagsAttachInput;
-
 export const syncInput = z.object({});
 
 export function registerTagHandlers(client: SnClient) {
@@ -71,18 +64,6 @@ export function registerTagHandlers(client: SnClient) {
     tags_delete: async (raw: unknown) => {
       const { uuid } = tagsDeleteInput.parse(raw);
       await client.deleteTag(uuid);
-      await client.sync();
-      return { ok: true };
-    },
-    tags_attach: async (raw: unknown) => {
-      const { noteUuid, tagUuid } = tagsAttachInput.parse(raw);
-      await client.attachTag(noteUuid, tagUuid);
-      await client.sync();
-      return { ok: true };
-    },
-    tags_detach: async (raw: unknown) => {
-      const { noteUuid, tagUuid } = tagsDetachInput.parse(raw);
-      await client.detachTag(noteUuid, tagUuid);
       await client.sync();
       return { ok: true };
     },

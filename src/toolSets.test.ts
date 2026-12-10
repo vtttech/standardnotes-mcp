@@ -13,13 +13,16 @@ describe("SN_TOOLS", () => {
   });
 
   it("adds groups and single tools to the core set", () => {
-    const s = selectTools(" History , notes_stats ");
-    expect(toolEnabled(s, "notes_revision_restore")).toBe(true);
-    expect(toolEnabled(s, "notes_stats")).toBe(true);
+    const s = selectTools(" History ");
+    expect(toolEnabled(s, "notes_revisions")).toBe(true);
     expect(toolEnabled(s, "sync")).toBe(false);
     expect(toolEnabled(s, "notes_get")).toBe(true);
     expect(s.offGroups).not.toContain("history");
     expect(s.offGroups).toContain("vault");
+    // A single tool name works too, and turns on just that one.
+    const single = selectTools(" sync ");
+    expect(toolEnabled(single, "sync")).toBe(true);
+    expect(toolEnabled(single, "notes_revisions")).toBe(false);
   });
 
   it("all turns on every tool", () => {

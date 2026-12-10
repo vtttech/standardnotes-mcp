@@ -44,8 +44,6 @@ export const listInput = z.object({
     ),
 });
 
-export const statsInput = z.object({});
-
 export const searchInput = z.object({
   query: z
     .string()
@@ -819,10 +817,6 @@ export function registerNoteHandlers(
       await client.deleteNote(uuid, permanent);
       await client.sync();
       return { ok: true, permanent };
-    },
-    notes_stats: async (raw: unknown) => {
-      statsInput.parse(raw ?? {});
-      return client.stats();
     },
     notes_frontmatter: async (raw: unknown) => {
       const { uuid, operation, key, value } = frontmatterInput.parse(raw);

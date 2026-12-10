@@ -15,6 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed (breaking)
 - **The Smart View tools are gone:** `smartviews_list` and `smartviews_notes` are no longer registered. Standard Notes' saved searches are also no longer decrypted during sync (less work on every sync, a smaller cache), since nothing exposed them any more. `notes_query` runs the same kind of filter on demand and is the tool to reach for ("archived markdown notes", "notes where frontmatter status is active"). Its result is now just `{ notes, totalCount }`: the `view` field was always `null` for ad-hoc queries.
+- **Duplicate tools are gone; the surviving tool takes an `operation`.** The core set drops from 24 to 21 tools and the `history` group from three tools to one:
+  - `tags_attach` / `tags_detach` → `notes_update` with `addTags` / `removeTags` (one way to file a note; same scope and governance checks).
+  - `notes_stats` → `server_status`, which already returned the same counts, note types, largest/oldest/newest note and sync health.
+  - `notes_history` / `notes_revision_get` / `notes_revision_restore` → `notes_revisions` with `operation=list` / `get` / `restore` (in the `history` group). In read-only mode `list` and `get` still work and `restore` is refused, where before the whole tool was hidden.
+  - `notes_link` → `notes_links` with `operation=list` (default) or `operation=add` (needs `target`); read-only mode keeps `list` and refuses `add`.
 
 ### Changed
 - `notes_search` returns **one** snippet per hit by default (was 3 — three near-identical windows of the same text). `maxMatchesPerHit` still takes up to 50 for the rare note you want several spots from.

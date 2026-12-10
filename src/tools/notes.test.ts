@@ -279,14 +279,6 @@ describe("tool input validation", () => {
     });
   });
 
-  it("notes_stats calls client.stats", async () => {
-    const c = fakeClient();
-    const h = registerNoteHandlers(c);
-    const res = await h.notes_stats({});
-    expect(c.stats).toHaveBeenCalled();
-    expect(res).toMatchObject({ notes: { total: 0 } });
-  });
-
   it("notes_update accepts a tags-only replace when replaceTags=true", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);

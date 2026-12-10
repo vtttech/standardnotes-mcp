@@ -20,16 +20,13 @@ import {
   registerNoteHandlers,
   replaceInInput,
   searchInput,
-  statsInput,
   updateToolInput,
 } from "./tools/notes.js";
 import {
   registerTagHandlers,
   syncInput,
-  tagsAttachInput,
   tagsCreateInput,
   tagsDeleteInput,
-  tagsDetachInput,
   tagsGetInput,
   tagsListInput,
   tagsUpdateInput,
@@ -47,13 +44,8 @@ import {
   taskToggleInput,
 } from "./tools/tasks.js";
 import { exportInput, registerExportHandlers } from "./tools/export.js";
-import {
-  historyInput,
-  registerHistoryHandlers,
-  revisionGetInput,
-  revisionRestoreInput,
-} from "./tools/history.js";
-import { linkInput, linksInput, registerLinkHandlers } from "./tools/links.js";
+import { registerHistoryHandlers, revisionsInput } from "./tools/history.js";
+import { linksInput, registerLinkHandlers } from "./tools/links.js";
 import {
   createFromTemplateInput,
   registerTemplateHandlers,
@@ -142,15 +134,17 @@ export async function startServer(): Promise<void> {
   const q = registerQueryHandlers(client);
   const d = registerDailyHandlers(client, config.periodicTag, config.periodicTitle);
   const tk = registerTaskHandlers(client);
-  const hist = registerHistoryHandlers(client);
-  const lk = registerLinkHandlers(client);
+  const hist = registerHistoryHandlers(client, { readOnly: config.readOnly });
+  const lk = registerLinkHandlers(client, { readOnly: config.readOnly });
   const tpl = registerTemplateHandlers(client, {
     templatesTag: config.templatesTag,
     shared: config.sharedTemplates,
   });
 
   // In read-only mode, write tools are not registered at all — they don't
-  // appear in tools/list, so the agent never tries them.
+  // appear in tools/list, so the agent never tries them. notes_revisions and
+  // notes_links are both read and write, so they stay registered and refuse
+  // their write operation instead (see readOnly in their handlers).
   const WRITE_TOOLS = new Set([
     "notes_create",
     "notes_update",
@@ -160,14 +154,10 @@ export async function startServer(): Promise<void> {
     "notes_frontmatter",
     "periodic_append",
     "notes_task_toggle",
-    "notes_revision_restore",
-    "notes_link",
     "notes_create_from_template",
     "tags_create",
     "tags_update",
     "tags_delete",
-    "tags_attach",
-    "tags_detach",
   ]);
   type ToolRegistrar = (
     name: string,
@@ -220,12 +210,6 @@ export async function startServer(): Promise<void> {
     "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, preview. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags. To find notes by words in them, use notes_search instead.",
     listInput.shape,
     wrap(h.notes_list),
-  );
-  registerTool(
-    "notes_stats",
-    "Counts and size of the vault (\"how many notes do I have\"), note types, and sync health (cache age, decrypt failures).",
-    statsInput.shape,
-    wrap(h.notes_stats),
   );
   registerTool(
     "notes_search",
@@ -283,7 +267,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "tags_create",
-    "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note; use tags_attach for that.",
+    "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note: use notes_update with addTags for that.",
     tagsCreateInput.shape,
     wrap(t.tags_create),
   );
@@ -298,18 +282,6 @@ export async function startServer(): Promise<void> {
     "Delete a tag permanently (tags have no trash). Only when the user explicitly asks to delete the tag. Its notes are not deleted.",
     tagsDeleteInput.shape,
     wrap(t.tags_delete),
-  );
-  registerTool(
-    "tags_attach",
-    "Add a tag to a note (\"tag this as work\", \"file this under Projects\"). Needs the note uuid (notes_search) and the tag uuid (tags_list).",
-    tagsAttachInput.shape,
-    wrap(t.tags_attach),
-  );
-  registerTool(
-    "tags_detach",
-    "Remove a tag from a note (\"take this out of Projects\"). The note itself is kept.",
-    tagsDetachInput.shape,
-    wrap(t.tags_detach),
   );
   registerTool(
     "sync",
@@ -348,22 +320,10 @@ export async function startServer(): Promise<void> {
     wrap(d.periodic_append),
   );
   registerTool(
-    "notes_history",
-    "List a note's past versions, newest first (\"what did this say last week\", \"undo my last edit\"). Free plans keep recent versions only.",
-    historyInput.shape,
-    wrap(hist.notes_history),
-  );
-  registerTool(
-    "notes_revision_get",
-    "Read one past version of a note (revisionUuid from notes_history). Read-only; to bring it back, use notes_revision_restore.",
-    revisionGetInput.shape,
-    wrap(hist.notes_revision_get),
-  );
-  registerTool(
-    "notes_revision_restore",
-    "Restore a note to a past version (revisionUuid from notes_history). The current text is saved as a version first, so this can be undone.",
-    revisionRestoreInput.shape,
-    wrap(hist.notes_revision_restore),
+    "notes_revisions",
+    "Past versions of a note (\"what did this say last week\", \"undo my last edit\"). operation=list: the versions, newest first (free plans keep recent ones only); get: read one, needs `revisionUuid`; restore: bring one back, needs `revisionUuid` - the current text is saved as a version first, so it can be undone.",
+    revisionsInput.shape,
+    wrap(hist.notes_revisions),
   );
   registerTool(
     "notes_tasks",
@@ -380,15 +340,9 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_links",
-    "How a note connects to others (\"what links to this note\"): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links.",
+    "How a note connects to others. operation=list (default): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links. operation=add: link this note to `target` (a [[Target Title]] wikilink at the end or under `section`, plus a native link on paid plans); needs both uuids, skips links that already exist.",
     linksInput.shape,
     wrap(lk.notes_links),
-  );
-  registerTool(
-    "notes_link",
-    "Link one note to another (\"link this to my Project X note\"): adds a [[Target Title]] wikilink to the source note (at the end, or under `section`), plus a native link on paid plans. Needs both uuids. Skips links that already exist.",
-    linkInput.shape,
-    wrap(lk.notes_link),
   );
 
   registerTool(
@@ -586,7 +540,7 @@ export async function startServer(): Promise<void> {
             role: "user" as const,
             content: {
               type: "text" as const,
-              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling tags_attach for anything.`,
+              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling notes_update with addTags for anything.`,
             },
           },
         ],

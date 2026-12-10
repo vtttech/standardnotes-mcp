@@ -1609,14 +1609,14 @@ function buildClient(state: ClientState): SnClient {
       throw new ToolError(
         "revision_not_found",
         `Revision ${revisionUuid} not found for this note.`,
-        "List the available revisions with notes_history.",
+        "Use notes_revisions with operation=list to see the available revisions.",
       );
     }
     if (!canViewRevision(meta.required_role, ent())) {
       throw paidFeatureError(
         "Older note history",
         ent(),
-        "Pick a more recent revision from notes_history.",
+        "Pick a more recent revision from notes_revisions operation=list.",
       );
     }
     const rev = await authedCall(state, (cfg) =>
@@ -1626,7 +1626,7 @@ function buildClient(state: ClientState): SnClient {
       throw new ToolError(
         "revision_empty",
         `Revision ${revisionUuid} has no content payload.`,
-        "Pick another revision from notes_history.",
+        "Pick another revision from notes_revisions operation=list.",
       );
     }
     const itemsKeyBytes = new Map<string, Uint8Array>();
@@ -2549,7 +2549,7 @@ function buildClient(state: ClientState): SnClient {
           throw new ToolError(
             "scope_orphan",
             `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag — they would immediately fall outside your config scope.`,
-            "Re-file those notes under another in-scope tag first (tags_attach), then delete.",
+            "Re-file those notes under another in-scope tag first (notes_update with addTags), then delete.",
           );
         }
       }
@@ -2608,7 +2608,7 @@ function buildClient(state: ClientState): SnClient {
           throw new ToolError(
             "scope_orphan",
             "Detaching this tag would leave the note with no in-scope tag — it would immediately fall outside your config scope.",
-            "Attach another in-scope tag first (tags_attach), then detach this one.",
+            "Add another in-scope tag first (notes_update with addTags), then remove this one.",
           );
         }
       }

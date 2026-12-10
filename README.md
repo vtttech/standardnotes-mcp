@@ -137,9 +137,9 @@ Check what was detected with the `server_status` tool or the `sn://status` resou
 
 ## Links and backlinks
 
-*Every plan.* Write `[[Note Title]]` in any plain-text or markdown note (also `[[Note Title|alias]]` and `[[Note Title#Heading]]`). `notes_links` shows a note's outgoing links, its backlinks, links that point nowhere, and titles shared by several notes; `notes_link` adds a link for you. Matching is by title, case-insensitive, and ignores links inside code.
+*Every plan.* Write `[[Note Title]]` in any plain-text or markdown note (also `[[Note Title|alias]]` and `[[Note Title#Heading]]`). `notes_links` shows a note's outgoing links, its backlinks, links that point nowhere, and titles shared by several notes; `operation=add` links it to another note for you. Matching is by title, case-insensitive, and ignores links inside code.
 
-Native Standard Notes links (made in the app, or Super note `@` mentions) are included too. On paid plans `notes_link` also creates a native link so it shows in the app's linked items.
+Native Standard Notes links (made in the app, or Super note `@` mentions) are included too. On paid plans `operation=add` also creates a native link so it shows in the app's linked items.
 
 A note the AI isn't allowed to see never appears as a backlink, and a link to it looks exactly like a link to a note that doesn't exist.
 
@@ -267,7 +267,7 @@ Enforcement bounds what a tool call can **do** — it can't stop an agent from f
 
 ## Tools
 
-Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 24 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and vault stats.
+Every tool's name and description is sent to the AI with every message. Each app gets the **core set** of 21 tools by default: everything for finding, reading, writing, linking, tagging and querying notes, templates and tasks. Three less-used groups are off unless you add them: daily/weekly/monthly notes, version history, and forcing a re-sync.
 
 Add them with `SN_TOOLS` in that app's MCP settings, as a comma-separated list of the groups (or single tool names) below, or `SN_TOOLS=all` for everything. Restart the app after changing it. The AI is told which groups are off, so when you ask for something it can't do, it tells you which group to add.
 
@@ -285,7 +285,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
 | `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table. `editor` opens it straight in a plugin editor, with no follow-up update | Limited — plain text on free (spreadsheets become a markdown table); Super refused; plugin editors paid |
-| `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
+| `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); file or unfile a note with `addTags` / `removeTags` (or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
 | `notes_tasks` | Find markdown checkbox tasks across the vault | Free |
@@ -293,22 +293,20 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_frontmatter` | Get, set or remove frontmatter keys (including `ai:` rules), leaving the rest untouched | Free (plain-text and markdown notes) |
 | `notes_delete` | Move to trash, or delete permanently; one note or up to 50 (`uuids`) | Free |
 | `notes_query` | Structured filters (and/or/not over title, text, flags, note type, tag count, and `frontmatter.<key>`), in Standard Notes' predicate format | Free |
-| `notes_links` | Outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]` of a note | Free |
-| `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
+| `notes_links` | `operation=list` (default): outgoing links, backlinks, unresolved and ambiguous `[[wikilinks]]`; `operation=add`: link it to another note (`target`), plus a native link on paid plans | Free (native link: Paid) |
 | `templates_list` | List the notes tagged Templates | Free |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
 | `tags_list` / `tags_get` | Tag lookup with note counts: `tags_list` returns uuid, title, note count and parent per tag (other tools take tag uuids from here); `tags_get` adds the note uuids for one tag | Free |
 | `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete tags | Limited — top-level tags on free; nesting is paid |
-| `tags_attach` / `tags_detach` | File or unfile a note | Free |
-| `server_status` | Detected plan, limited features, active policy and tool groups, note counts, sync health (same as `sn://status`, for clients without resource support) | Free |
+| `server_status` | Detected plan, limited features, active policy and tool groups, note counts, largest/oldest/newest note, sync health (same as `sn://status`, for clients without resource support) | Free |
 
 **Optional groups (`SN_TOOLS`)**
 
 | Group | Tools | What it adds | Plan |
 |---|---|---|---|
 | `periodic` | `periodic_get`, `periodic_list`, `periodic_append` | Read, list or extend the daily journal, weekly and monthly notes | Free |
-| `history` | `notes_history`, `notes_revision_get`, `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
-| `vault` | `notes_stats`, `sync` | Vault statistics, and forcing a full re-sync | Free |
+| `history` | `notes_revisions` | `operation=list` / `get` / `restore` past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
+| `vault` | `sync` | Force a full re-sync when results look out of date | Free |
 
 `vault_export` (export decrypted notes as markdown files) isn't part of `SN_TOOLS`: it's registered only when `SN_ALLOW_EXPORT=true`.
 
