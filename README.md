@@ -232,7 +232,7 @@ Standard Notes' own editors show frontmatter as raw text at the top of the note.
 Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
 
 ```
-https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
+https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json
 ```
 
 This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
