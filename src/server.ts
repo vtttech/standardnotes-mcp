@@ -42,6 +42,7 @@ import {
 } from "./tools/smartviews.js";
 import {
   periodicAppendInput,
+  periodicGetInput,
   periodicListInput,
   registerDailyHandlers,
 } from "./tools/daily.js";
@@ -233,7 +234,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_search",
-    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body; small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets, totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
+    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body; small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). When you know the title, exactTitle=true keeps only notes whose title is exactly the query (\"Journal 2026-12-09\") and titleOnly=true searches titles alone, so a title search doesn't return every note that mentions the words. mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets, totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
     searchInput.shape,
     wrap(h.notes_search),
   );
@@ -245,7 +246,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_create",
-    "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
+    "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `editor` opens the new note straight in a plugin editor by identifier (e.g. frontmatter-md-editor; paid plans), so no follow-up notes_update is needed. `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
     createToolInput.shape,
     wrap(h.notes_create),
   );
@@ -344,6 +345,12 @@ export async function startServer(): Promise<void> {
     "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a Standard Notes predicate (syntax under `predicate`). Not for finding words in notes: use notes_search.",
     notesQueryInput.shape,
     wrap(sv.notes_query),
+  );
+  registerTool(
+    "periodic_get",
+    "Read the period's note by date without guessing its title (\"read today's journal\", \"what did I write on Monday\"). period: day (default: \"Journal YYYY-MM-DD\"), week (\"Week 2026-W49\") or month (\"Month 2026-12\"); `date` is any day in the period, default today. Returns found + uuid, title, text; found=false when the note doesn't exist yet, and periodic_append creates it.",
+    periodicGetInput.shape,
+    wrap(d.periodic_get),
   );
   registerTool(
     "periodic_list",

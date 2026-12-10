@@ -347,6 +347,40 @@ describe("moving a note to a plugin editor (editor)", () => {
   });
 });
 
+describe("creating a note in a plugin editor (editor)", () => {
+  const EDITOR = "frontmatter-md-editor";
+
+  it("sets the plugin editor on the new note and keeps its text", async () => {
+    const { client, vault } = await clientFor([], [], {}, ["PRO_USER"]);
+    const text = "---\nai: ok\n\n---\n\n# Hi";
+    const id = await client.createNote({ title: "new", text, editor: EDITOR });
+    const n = await vault.decryptPushed(vault.pushed.find((i) => i.uuid === id)!);
+    expect(n.noteType).toBe("unknown");
+    expect(n.extra.editorIdentifier).toBe(EDITOR);
+    expect(n.text).toBe(text);
+    expect((await client.getNote(id))?.editor).toBe(EDITOR);
+  });
+
+  it("works in a batch, and beats SN_NEW_NOTE_EDITOR when both apply", async () => {
+    const { client, vault } = await clientFor([], [], { newNoteEditor: "other-editor" }, ["PRO_USER"]);
+    const created = await client.createNotesBatch([
+      { title: "a", text: "x", editor: EDITOR },
+      { title: "b", text: "y" },
+    ]);
+    const pushed = async (id: string) => vault.decryptPushed(vault.pushed.find((i) => i.uuid === id)!);
+    expect((await pushed(created[0]!.uuid)).extra.editorIdentifier).toBe(EDITOR);
+    expect((await pushed(created[1]!.uuid)).extra.editorIdentifier).toBe("other-editor");
+  });
+
+  it("refuses on free accounts, which can't install plugins", async () => {
+    const { client } = await clientFor([], [], {}, ["CORE_USER"]);
+    await expect(client.createNote({ title: "new", text: "x", editor: EDITOR })).rejects.toThrow();
+    await expect(
+      client.createNotesBatch([{ title: "new", text: "x", editor: EDITOR }]),
+    ).rejects.toThrow();
+  });
+});
+
 describe("SN_NEW_NOTE_EDITOR", () => {
   const EDITOR = "frontmatter-md-editor";
 

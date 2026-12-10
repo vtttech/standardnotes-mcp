@@ -40,7 +40,10 @@ export const CORE_TOOLS = [
 
 /** Optional groups, with what each is for (shown to the AI so it can tell the user what to turn on). */
 export const TOOL_GROUPS: Record<string, { tools: readonly string[]; purpose: string }> = {
-  periodic: { tools: ["periodic_list", "periodic_append"], purpose: "daily journal, weekly and monthly notes" },
+  periodic: {
+    tools: ["periodic_get", "periodic_list", "periodic_append"],
+    purpose: "daily journal, weekly and monthly notes",
+  },
   history: {
     tools: ["notes_history", "notes_revision_get", "notes_revision_restore"],
     purpose: "past versions of a note, and undo",

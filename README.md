@@ -148,6 +148,8 @@ A note the AI isn't allowed to see never appears as a backlink, and a link to it
 
 *Every plan.* `notes_search` ranks results by relevance — notes where your words appear in the title or more often come first — and tolerates small typos ("resturant" finds "restaurant", "meeting notse" finds "Meeting Notes"). Hits found only approximately are marked `fuzzy`. Use `sort: "updated"` for newest first or `fuzzy: false` for exact words only; `mode: "regex"` is still available.
 
+When you already know the title, ask for it exactly: `exactTitle: true` keeps only notes whose title *is* the query (case and extra spaces ignored), so `"Journal 2026-12-09"` returns that one note instead of every note that mentions those words. `titleOnly: true` matches titles alone, ignoring bodies. Ranking also puts an exact title above any note that merely repeats the words.
+
 Ranking uses only the notes the AI may see, so scores never reveal anything about hidden notes. Nothing is indexed to disk.
 
 `notes_query` filters structurally, including on frontmatter properties: `{"keypath": "frontmatter.status", "operator": "=", "value": "active"}`, or `includes` for list fields like `frontmatter.tags`.
@@ -181,7 +183,7 @@ Shared templates are deliberately narrow:
 
 ## Daily, weekly and monthly notes
 
-*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_list` shows everything created in a day, week or month. Without a period, both use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
+*Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_get` reads the period's note by date — `periodic_get` with no arguments is today's journal, `{"period": "week", "date": "2026-12-05"}` is that week's — and reports `found: false` instead of creating anything when the note doesn't exist yet, so no title pattern is needed. `periodic_list` shows everything created in a day, week or month. Without a period, all three use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
 
 ## Limiting an AI to tags (scopes)
 
@@ -235,7 +237,7 @@ Install it in Standard Notes under **Preferences > Plugins > Install Custom Plug
 https://vtttech.github.io/standardnotes-frontmatter-editor/ext.json
 ```
 
-This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` — one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
 
 ## The security model — what each layer stops
 
@@ -270,10 +272,10 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Tool | What it does | Plan |
 |---|---|---|
-| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; snippets and paging | Free |
+| `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; `titleOnly` / `exactTitle` for "I know the title"; snippets and paging | Free |
 | `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
-| `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table | Limited — plain text on free (spreadsheets become a markdown table); Super refused |
+| `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table. `editor` opens it straight in a plugin editor, with no follow-up update | Limited — plain text on free (spreadsheets become a markdown table); Super refused; plugin editors paid |
 | `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); add or remove tags (`addTags` / `removeTags`, or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |
 | `notes_append` | Add text to a note or to one heading's section, at the end or start | Free |
 | `notes_replace_in` | Find and replace inside one note (literal or regex) | Free |
@@ -296,7 +298,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 
 | Group | Tools | What it adds | Plan |
 |---|---|---|---|
-| `periodic` | `periodic_list`, `periodic_append` | The daily journal, weekly and monthly notes | Free |
+| `periodic` | `periodic_get`, `periodic_list`, `periodic_append` | Read, list or extend the daily journal, weekly and monthly notes | Free |
 | `history` | `notes_history`, `notes_revision_get`, `notes_revision_restore` | List, read or restore past versions kept by Standard Notes | Limited — recent revisions on free; longer history on paid |
 | `vault` | `notes_stats`, `sync` | Vault statistics, and forcing a full re-sync | Free |
 

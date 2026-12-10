@@ -131,6 +131,13 @@ export interface SearchOptions {
   sort?: "relevance" | "updated";
   /** Typo-tolerant text matching. Default true. */
   fuzzy?: boolean;
+  /** Match against note titles only; the body is ignored. */
+  titleOnly?: boolean;
+  /**
+   * Keep only notes whose title IS the query (case- and space-insensitive,
+   * so "Journal 2026-12-09" finds that note and nothing else). Text mode.
+   */
+  exactTitle?: boolean;
 }
 
 export interface VaultStats {

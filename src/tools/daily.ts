@@ -33,6 +33,8 @@ const PERIOD = z
   .default("day")
   .describe("day = daily journal, week = ISO week (Mon–Sun), month = calendar month");
 
+export const periodicGetInput = z.object({ period: PERIOD, date: DATE });
+
 export const periodicListInput = z.object({ period: PERIOD, date: DATE });
 export const periodicAppendInput = z.object({
   period: PERIOD,
@@ -84,6 +86,18 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
     return hit?.uuid ?? null;
   };
 
+  /** The period's own note (fixed title), found exactly as periodic_append finds it. */
+  const findPeriodicNote = async (period: Period, date: string | undefined) => {
+    const tz = resolveTimeZone();
+    const today = todayInZone(tz);
+    const p = periodInfo(period, date ?? today);
+    const { start, end } = bounds(p, tz);
+    const created = await client.listNotesCreatedBetween(start, end);
+    const wanted = p.title.toLowerCase();
+    const note = created.find((n) => n.title.toLowerCase() === wanted) ?? null;
+    return { tz, today, p, note };
+  };
+
   const list = async (period: Period, date: string | undefined) => {
     const tz = resolveTimeZone();
     const p = periodInfo(period, date ?? todayInZone(tz));
@@ -92,14 +106,47 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
     return { period, label: p.label, from: p.startDay, to: p.endDay, timezone: tz, count: notes.length, notes };
   };
 
+  /**
+   * The period's own note, by date — no title pattern needed. Reports
+   * `found: false` (with what to do next) instead of creating anything, so
+   * reading a day that was never journaled leaves the vault untouched.
+   */
+  const get = async (period: Period, date: string | undefined) => {
+    const { tz, today, p, note } = await findPeriodicNote(period, date);
+    const current = periodInfo(period, today).label === p.label;
+    const base = {
+      period,
+      label: p.label,
+      title: p.title,
+      from: p.startDay,
+      to: p.endDay,
+      timezone: tz,
+      current,
+    };
+    if (note !== null) {
+      const full = await client.getNote(note.uuid);
+      if (full) {
+        return {
+          found: true,
+          ...base,
+          uuid: full.uuid,
+          noteType: full.noteType,
+          updatedAt: full.updatedAt,
+          text: full.text,
+        };
+      }
+    }
+    return {
+      found: false,
+      ...base,
+      hint: current
+        ? `There's no "${p.title}" note yet. periodic_append creates it; periodic_list shows every note created in the period.`
+        : `No "${p.title}" note exists, and a note can't be created with a past creation date. periodic_list shows every note created in the period.`,
+    };
+  };
+
   const append = async (period: Period, content: string, date: string | undefined) => {
-    const tz = resolveTimeZone();
-    const today = todayInZone(tz);
-    const p = periodInfo(period, date ?? today);
-    const { start, end } = bounds(p, tz);
-    const created = await client.listNotesCreatedBetween(start, end);
-    const wanted = p.title.toLowerCase();
-    const existing = created.find((n) => n.title.toLowerCase() === wanted);
+    const { today, p, note: existing } = await findPeriodicNote(period, date);
     if (existing) {
       const delta = await client.appendNote({ uuid: existing.uuid, content, position: "append" });
       await client.sync();
@@ -134,6 +181,10 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
   };
 
   return {
+    periodic_get: async (raw: unknown) => {
+      const { period, date } = periodicGetInput.parse(raw ?? {});
+      return get(period, date);
+    },
     periodic_list: async (raw: unknown) => {
       const { period, date } = periodicListInput.parse(raw ?? {});
       return list(period, date);

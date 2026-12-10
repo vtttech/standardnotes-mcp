@@ -9,9 +9,11 @@ import { snTimestampToMs } from "./dates.js";
  * crypto+http stack.
  *
  * Text mode ranks by relevance (BM25 over title and body, plus a fuzzy
- * title-similarity boost) and tolerates typos: a query word also matches a
- * note word within a small edit distance. Everything runs locally on the
- * already-decrypted notes; no model, no index on disk.
+ * title-similarity boost and a strong boost when a title IS the query) and
+ * tolerates typos: a query word also matches a note word within a small edit
+ * distance. `titleOnly` and `exactTitle` narrow that down for the common
+ * "I know the title" case, where word-matching returns too much. Everything
+ * runs locally on the already-decrypted notes; no model, no index on disk.
  *
  * Privacy: ranking statistics (document frequencies, average lengths) are
  * computed ONLY over the notes that pass `isAllowed` and the filters — the
@@ -34,6 +36,10 @@ export interface SearchCoreOptions {
   sort?: "relevance" | "updated";
   /** Typo-tolerant matching in text mode. Default true. */
   fuzzy?: boolean;
+  /** Match against note titles only; the body is ignored. */
+  titleOnly?: boolean;
+  /** Keep only notes whose title IS the query (see normalizeTitle). Text mode. */
+  exactTitle?: boolean;
 }
 
 export interface RawSearchHit {
@@ -145,6 +151,18 @@ export function titleSimilarity(a: string, b: string): number {
 /** Title similarity at or above this counts as a match on its own (fuzzy mode). */
 const TITLE_MATCH_THRESHOLD = 0.45;
 
+/**
+ * A title that IS the query (ignoring case and extra whitespace) is what the
+ * user meant, so it outranks every other hit — a note that merely reuses the
+ * words many times in its body no longer comes close.
+ */
+const EXACT_TITLE_BONUS = 10;
+
+/** Case- and whitespace-insensitive title, for exact-title matching. */
+export function normalizeTitle(title: string): string {
+  return title.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 function countOccurrences(haystack: string, needle: string): number {
   if (needle === "") return 0;
   let count = 0;
@@ -170,6 +188,7 @@ function bm25Tf(tf: number, len: number, avgLen: number): number {
 function passesFilters(n: DecryptedNote, opts: SearchCoreOptions): boolean {
   if (!opts.includeTrashed && n.trashed) return false;
   if (opts.isAllowed && !opts.isAllowed(n.uuid)) return false;
+  if (opts.exactTitle && normalizeTitle(n.title) !== normalizeTitle(opts.query)) return false;
   if (opts.noteType !== undefined && n.noteType !== opts.noteType) return false;
   const ts = updatedTs(n);
   if (opts.updatedAfter !== undefined && ts < opts.updatedAfter) return false;
@@ -197,7 +216,7 @@ function searchRegex(
   const probe = new RegExp(opts.query, "i");
   const hits: Array<RawSearchHit & { score: number }> = [];
   for (const n of candidates) {
-    const haystack = `${n.title}\n${n.text}`;
+    const haystack = opts.titleOnly === true ? n.title : `${n.title}\n${n.text}`;
     if (!probe.test(haystack)) continue;
     const r = collectMatches(haystack, re, opts.contextLength, opts.maxMatchesPerHit);
     hits.push({ note: n, ...r, fuzzy: false, score: r.totalMatches });
@@ -220,6 +239,13 @@ export function searchDecryptedNotes(
   const candidates: DecryptedNote[] = [];
   for (const n of notes) if (passesFilters(n, opts)) candidates.push(n);
 
+  if (opts.exactTitle && opts.mode === "regex") {
+    throw new ToolError(
+      "invalid_input",
+      "exactTitle keeps only notes whose title is exactly the query, so it can't be combined with mode=regex.",
+      "Drop exactTitle, or use titleOnly=true with your regular expression.",
+    );
+  }
   if (opts.mode === "regex") return searchRegex(candidates, opts);
 
   const query = opts.query.trim();
@@ -237,6 +263,8 @@ export function searchDecryptedNotes(
     );
   }
   const fuzzy = opts.fuzzy ?? true;
+  // exactTitle only ever matches a whole title, so the body is irrelevant too.
+  const titleOnly = opts.titleOnly === true || opts.exactTitle === true;
 
   // Corpus statistics over visible candidates only.
   const N = candidates.length;
@@ -249,7 +277,7 @@ export function searchDecryptedNotes(
     totalBodyLen += body.length;
     totalTitleLen += title.length;
     for (const t of tokens) {
-      if (title.includes(t) || body.includes(t)) df.set(t, (df.get(t) ?? 0) + 1);
+      if (title.includes(t) || (!titleOnly && body.includes(t))) df.set(t, (df.get(t) ?? 0) + 1);
     }
     return { title, body };
   });
@@ -271,17 +299,17 @@ export function searchDecryptedNotes(
 
     for (const t of tokens) {
       let tfTitle = countOccurrences(title, t);
-      let tfBody = countOccurrences(body, t);
+      let tfBody = titleOnly ? 0 : countOccurrences(body, t);
       if (tfTitle + tfBody === 0 && fuzzy) {
         const max = maxEditDistance(t.length);
         if (max > 0) {
-          noteWords ??= new Set([...words(n.title), ...words(n.text)]);
+          noteWords ??= new Set(titleOnly ? words(n.title) : [...words(n.title), ...words(n.text)]);
           for (const w of noteWords) {
             if (editDistance(t, w, max) <= max) {
               fuzzyWordsFound.add(w);
               // Fuzzy hits count for half an exact hit.
               tfTitle += countOccurrences(title, w) * 0.5;
-              tfBody += countOccurrences(body, w) * 0.5;
+              if (!titleOnly) tfBody += countOccurrences(body, w) * 0.5;
             }
           }
           if (tfTitle + tfBody > 0) usedFuzzy = true;
@@ -297,11 +325,12 @@ export function searchDecryptedNotes(
     const titleMatch = sim >= TITLE_MATCH_THRESHOLD;
     if (!allTokensMatch && !titleMatch) return;
     score += 3 * sim;
+    if (normalizeTitle(n.title) === normalizeTitle(query)) score += EXACT_TITLE_BONUS;
     if (tokens.length > 1 && `${title}\n${body}`.includes(query.toLowerCase())) {
       score += 1; // exact phrase bonus
     }
 
-    const haystack = `${n.title}\n${n.text}`;
+    const haystack = titleOnly ? n.title : `${n.title}\n${n.text}`;
     const needles = [...tokens, ...fuzzyWordsFound];
     const all: Array<{ snippet: string; index: number }> = [];
     let total = 0;

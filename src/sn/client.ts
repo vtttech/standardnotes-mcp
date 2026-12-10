@@ -108,6 +108,8 @@ export interface SnClient {
     title: string;
     text: string;
     noteType?: NoteType;
+    /** Open the new note in this plugin editor (paid plans only). */
+    editor?: string;
     tags?: string[];
   }): Promise<string>;
   createNotesBatch(
@@ -115,6 +117,8 @@ export interface SnClient {
       title: string;
       text: string;
       noteType?: NoteType;
+      /** Open the new note in this plugin editor (paid plans only). */
+      editor?: string;
       tags?: string[];
     }>,
   ): Promise<Array<{ uuid: string; title: string }>>;
@@ -1339,16 +1343,32 @@ function buildClient(state: ClientState): SnClient {
         ? "markdown"
         : "plain-text"
       : decideNoteType(requested, ent()).noteType;
-  // Type and editor for a new note. Without an explicit type, a configured
-  // SN_NEW_NOTE_EDITOR opens it in that editor (paid accounts: free accounts
-  // can't install custom plugins); SN marks notes in custom editors with
-  // noteType "unknown".
+  // Type and editor for a new note. `editor` asks for a plugin editor by
+  // identifier, which SN stores as noteType "unknown" plus editorIdentifier;
+  // without an explicit type or editor, a configured SN_NEW_NOTE_EDITOR opens
+  // it in that editor (paid accounts only: free accounts can't install
+  // custom plugins).
+  const assertCustomEditorAllowed = (): void => {
+    if (!isPaid(ent())) {
+      throw paidFeatureError(
+        "Custom editors",
+        ent(),
+        "The note opens in the plan's own editor; its text works the same in any editor.",
+      );
+    }
+  };
   const createShape = (
     requested: NoteType | undefined,
-  ): { noteType: NoteType; extra: Record<string, unknown> } =>
-    requested === undefined && state.newNoteEditor && isPaid(ent())
+    editor: string | undefined,
+  ): { noteType: NoteType; extra: Record<string, unknown> } => {
+    if (editor !== undefined) {
+      assertCustomEditorAllowed();
+      return { noteType: "unknown", extra: { editorIdentifier: editor } };
+    }
+    return requested === undefined && state.newNoteEditor && isPaid(ent())
       ? { noteType: "unknown", extra: { editorIdentifier: state.newNoteEditor } }
       : { noteType: noteTypeForCreate(requested), extra: {} };
+  };
   // A deliberate type change also drops the old editor, so the note opens in
   // the new type's editor; otherwise the note keeps its editor.
   const extraForType = (existing: DecryptedNote, nextType: NoteType): Record<string, unknown> => {
@@ -1771,6 +1791,8 @@ function buildClient(state: ClientState): SnClient {
           updatedBefore: opts.updatedBefore,
           sort: opts.sort,
           fuzzy: opts.fuzzy,
+          titleOnly: opts.titleOnly,
+          exactTitle: opts.exactTitle,
           isAllowed: (uuid) => {
             if (!scopeAllows(sc, uuid)) return false;
             if (tagFilter !== null && !tagFilter.has(uuid)) return false;
@@ -1802,10 +1824,10 @@ function buildClient(state: ClientState): SnClient {
       return toFullNote(n, state.tagsCache);
     },
 
-    async createNote({ title, text, noteType, tags }) {
+    async createNote({ title, text, noteType, editor, tags }) {
       assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
-      const shape = createShape(noteType);
+      const shape = createShape(noteType, editor);
       const resolvedType: NoteType = shape.noteType;
       const resolvedText =
         resolvedType === "super" ? normalizeSuperText(text) : text;
@@ -1876,6 +1898,7 @@ function buildClient(state: ClientState): SnClient {
       for (const input of inputs) {
         assertTagsWithinScope(scCreate, input.tags);
         noteTypeForCreate(input.noteType); // refuse paid-only types up front
+        if (input.editor !== undefined) assertCustomEditorAllowed();
       }
       const nowIso = new Date().toISOString();
       type Prepared = {
@@ -1887,7 +1910,7 @@ function buildClient(state: ClientState): SnClient {
         tags: string[];
       };
       const prepared: Prepared[] = inputs.map((input) => {
-        const shape = createShape(input.noteType);
+        const shape = createShape(input.noteType, input.editor);
         const resolvedType: NoteType = shape.noteType;
         const resolvedText =
           resolvedType === "super"

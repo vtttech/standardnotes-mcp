@@ -184,6 +184,58 @@ describe("tool input validation", () => {
     ).rejects.toThrow();
   });
 
+  it("notes_create opens the new note in a plugin editor, without a follow-up update", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    const res = await h.notes_create({ title: "t", text: "body", editor: "frontmatter-md-editor" });
+    expect(c.createNote).toHaveBeenCalledWith({
+      title: "t",
+      text: "body",
+      editor: "frontmatter-md-editor",
+    });
+    expect(res).toMatchObject({ editor: "frontmatter-md-editor" });
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_create refuses editor with noteType, with rows, or a bad identifier", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_create({ title: "t", editor: "frontmatter-md-editor", noteType: "markdown" }),
+    ).rejects.toThrow(/noteType .* or editor/);
+    await expect(
+      h.notes_create({ title: "t", editor: "frontmatter-md-editor", rows: [["x"]] }),
+    ).rejects.toThrow(/spreadsheet/);
+    await expect(h.notes_create({ title: "t", editor: "not an id" })).rejects.toThrow(/editor identifier/);
+    expect(c.createNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_create passes each editor through in a batch, and can't mix the list with one", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_create({
+      notes: [
+        { title: "A", editor: "frontmatter-md-editor" },
+        { title: "B", noteType: "markdown" },
+      ],
+    });
+    const inputs = (c.createNotesBatch as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(inputs[0]).toMatchObject({ title: "A", editor: "frontmatter-md-editor" });
+    expect(inputs[1]).toMatchObject({ title: "B", noteType: "markdown" });
+    await expect(
+      h.notes_create({ editor: "frontmatter-md-editor", notes: [{ title: "C" }] }),
+    ).rejects.toMatchObject({ reason: "invalid_input" });
+  });
+
+  it("notes_search forwards titleOnly and exactTitle", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await h.notes_search({ query: "Journal 2026-12-09", titleOnly: true, exactTitle: true });
+    expect(c.searchNotes).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "Journal 2026-12-09", titleOnly: true, exactTitle: true }),
+    );
+  });
+
   it("notes_list forwards tag filter", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
