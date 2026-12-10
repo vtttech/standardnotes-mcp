@@ -4,6 +4,8 @@ import {
   isoWeek,
   monthRange,
   parseDateInput,
+  periodicTitleValues,
+  renderTitleTemplate,
   resolveTimeZone,
   todayInZone,
   weekRange,
@@ -57,20 +59,56 @@ interface PeriodInfo {
   endDay: string;
 }
 
-export function periodInfo(period: Period, day: string): PeriodInfo {
+export function periodInfo(
+  period: Period,
+  day: string,
+  titleTemplate: string | null = null,
+): PeriodInfo {
   if (period === "week") {
     const { start, end } = weekRange(day);
     const label = isoWeek(day).label;
-    return { period, label, title: `Week ${label}`, startDay: start, endDay: end };
+    return { period, label, title: titleFor(period, day, label, titleTemplate), startDay: start, endDay: end };
   }
   if (period === "month") {
     const { start, end, label } = monthRange(day);
-    return { period, label, title: `Month ${label}`, startDay: start, endDay: end };
+    return { period, label, title: titleFor(period, day, label, titleTemplate), startDay: start, endDay: end };
   }
-  return { period, label: day, title: `Journal ${day}`, startDay: day, endDay: day };
+  return { period, label: day, title: titleFor(period, day, day, titleTemplate), startDay: day, endDay: day };
 }
 
-export function registerDailyHandlers(client: SnClient, periodicTag: string | null = null) {
+/**
+ * The period's title. SN_PERIODIC_TITLE (`{date}`, `{weekdayShort}`,
+ * `{monthShort}`, `{day}`, ... see sn/dates.ts) replaces the daily journal's
+ * default "Journal YYYY-MM-DD" naming, so a vault that calls its daily note
+ * "Today - Thu Dec 10" is still found. Reads and creates use the same
+ * template, so they can't drift apart. Weekly and monthly notes keep their
+ * Week/Month titles: a day-style format would clash with the daily note.
+ */
+function titleFor(
+  period: Period,
+  day: string,
+  label: string,
+  titleTemplate: string | null,
+): string {
+  const fallback =
+    period === "week"
+      ? `Week ${label}`
+      : period === "month"
+        ? `Month ${label}`
+        : `Journal ${label}`;
+  if (titleTemplate === null || period !== "day") return fallback;
+  const rendered = renderTitleTemplate(
+    titleTemplate,
+    periodicTitleValues(day, label),
+  );
+  return rendered !== "" ? rendered : fallback;
+}
+
+export function registerDailyHandlers(
+  client: SnClient,
+  periodicTag: string | null = null,
+  titleTemplate: string | null = null,
+) {
   const bounds = (p: PeriodInfo, tz: string) => ({
     start: parseDateInput(p.startDay, tz, false),
     end: parseDateInput(p.endDay, tz, true),
@@ -90,7 +128,7 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
   const findPeriodicNote = async (period: Period, date: string | undefined) => {
     const tz = resolveTimeZone();
     const today = todayInZone(tz);
-    const p = periodInfo(period, date ?? today);
+    const p = periodInfo(period, date ?? today, titleTemplate);
     const { start, end } = bounds(p, tz);
     const created = await client.listNotesCreatedBetween(start, end);
     const wanted = p.title.toLowerCase();
@@ -100,7 +138,7 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
 
   const list = async (period: Period, date: string | undefined) => {
     const tz = resolveTimeZone();
-    const p = periodInfo(period, date ?? todayInZone(tz));
+    const p = periodInfo(period, date ?? todayInZone(tz), titleTemplate);
     const { start, end } = bounds(p, tz);
     const notes = await client.listNotesCreatedBetween(start, end);
     return { period, label: p.label, from: p.startDay, to: p.endDay, timezone: tz, count: notes.length, notes };
@@ -113,7 +151,7 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
    */
   const get = async (period: Period, date: string | undefined) => {
     const { tz, today, p, note } = await findPeriodicNote(period, date);
-    const current = periodInfo(period, today).label === p.label;
+    const current = periodInfo(period, today, titleTemplate).label === p.label;
     const base = {
       period,
       label: p.label,
@@ -152,7 +190,7 @@ export function registerDailyHandlers(client: SnClient, periodicTag: string | nu
       await client.sync();
       return { ok: true, period, label: p.label, title: p.title, uuid: existing.uuid, created: false, ...delta };
     }
-    if (periodInfo(period, today).label !== p.label) {
+    if (periodInfo(period, today, titleTemplate).label !== p.label) {
       throw new ToolError(
         "periodic_note_not_found",
         `No "${p.title}" note exists, and notes can't be created with a past creation date.`,

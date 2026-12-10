@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SnClient } from "../sn/client.js";
 import type { Note, NoteSummary } from "../sn/types.js";
 import { isoWeek, monthRange } from "../sn/dates.js";
-import { registerDailyHandlers } from "./daily.js";
+import { periodInfo, registerDailyHandlers } from "./daily.js";
 
 function summary(over: Partial<NoteSummary> = {}): NoteSummary {
   return {
@@ -62,6 +62,44 @@ function hintOf(res: unknown): string {
 }
 
 describe("periodic_get", () => {
+  it("finds the day's note when the vault names it differently (SN_PERIODIC_TITLE)", async () => {
+    const voice = "Today - Thu Dec 10";
+    const h = registerDailyHandlers(
+      fakeClient([summary({ title: voice })], fullNote({ title: voice, text: "voice note" })),
+      null,
+      "Today - {weekdayShort} {monthShort} {day}",
+    );
+    const res = await h.periodic_get({ date: "2026-12-10" });
+    expect(res).toMatchObject({
+      found: true,
+      title: voice,
+      label: "2026-12-10",
+      text: "voice note",
+    });
+  });
+
+  it("keeps looking for the default title when no template is configured", async () => {
+    const h = registerDailyHandlers(fakeClient([summary({ title: "Today - Thu Dec 10" })]));
+    const res = await h.periodic_get({ date: "2026-12-10" });
+    expect(res).toMatchObject({ found: false, title: "Journal 2026-12-10" });
+  });
+
+  it("creates with the configured title in periodic_append", async () => {
+    const c = fakeClient([]);
+    const h = registerDailyHandlers(c, null, "Today - {weekdayShort} {monthShort} {day}");
+    const res = await h.periodic_append({ content: "hello" });
+    expect(c.createNote).toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringMatching(/^Today - [A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2}$/) }),
+    );
+    expect(res).toMatchObject({ created: true });
+  });
+
+  it("leaves weekly and monthly titles alone, so a day-style format can't clash", () => {
+    const tpl = "Today - {weekdayShort} {monthShort} {day}";
+    expect(periodInfo("week", "2026-12-10", tpl).title).toBe(`Week ${isoWeek("2026-12-10").label}`);
+    expect(periodInfo("month", "2026-12-10", tpl).title).toBe(`Month ${monthRange("2026-12-10").label}`);
+  });
+
   it("returns the day's journal note by date, with its text", async () => {
     const h = registerDailyHandlers(fakeClient([summary()], fullNote()));
     const res = await h.periodic_get({ date: "2026-12-09" });

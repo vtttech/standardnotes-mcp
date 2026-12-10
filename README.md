@@ -184,6 +184,14 @@ Shared templates are deliberately narrow:
 
 *Every plan.* `periodic_append` adds to the current period's note, creating it if needed: `Journal 2026-12-05`, `Week 2026-W49` (ISO weeks, Monday–Sunday) or `Month 2026-12`. `periodic_get` reads the period's note by date — `periodic_get` with no arguments is today's journal, `{"period": "week", "date": "2026-12-05"}` is that week's — and reports `found: false` instead of creating anything when the note doesn't exist yet, so no title pattern is needed. `periodic_list` shows everything created in a day, week or month. Without a period, all three use the daily journal. Set `SN_PERIODIC_TAG` to file new periodic notes under a tag.
 
+**Your own title format.** If your daily notes aren't called `Journal 2026-12-05`, set `SN_PERIODIC_TITLE` to the format you use and the server works out the title itself — no more regex on titles in your prompts:
+
+```
+SN_PERIODIC_TITLE=Today - {weekdayShort} {monthShort} {day}
+```
+
+That resolves to `Today - Thu Dec 10`, and the same format is used to find the note *and* to create it, so the two can never disagree. Placeholders: `{date}` `{year}` `{month}` `{monthShort}` `{monthLong}` `{day}` `{weekdayShort}` `{weekdayLong}` `{label}` `{isoWeek}` `{week}` (English names; see the [configuration table](#configuration)). Weekly and monthly notes keep their `Week …` / `Month …` titles, so a day-style format can't clash with them. An unknown placeholder is logged and the default format kept.
+
 ## Limiting an AI to tags (scopes)
 
 *Every plan.* Scopes are tag-based. Set in the client's config, enforced in the server process:
@@ -318,6 +326,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_TEMPLATES_TAG` | `Templates` | Tag whose notes are templates |
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
 | `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
+| `SN_PERIODIC_TITLE` | unset | Title format for the **daily** journal note, e.g. `Today - {weekdayShort} {monthShort} {day}` for daily notes named `Today - Thu Dec 10`; the same format finds *and* creates the note. Placeholders: `{label}` (2026-12-10), `{date}`, `{year}`, `{month}`, `{monthShort}`, `{monthLong}`, `{day}`, `{weekdayShort}`, `{weekdayLong}`, `{isoWeek}`, `{week}` (English names). Unset: `Journal {label}`. Weekly and monthly notes keep `Week {label}` / `Month {label}`. Unknown placeholders are logged and ignored |
 | `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `frontmatter-md-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
 | `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |

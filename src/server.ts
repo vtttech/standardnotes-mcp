@@ -140,7 +140,7 @@ export async function startServer(): Promise<void> {
   const h = registerNoteHandlers(client, { guardDelete });
   const t = registerTagHandlers(client);
   const q = registerQueryHandlers(client);
-  const d = registerDailyHandlers(client, config.periodicTag);
+  const d = registerDailyHandlers(client, config.periodicTag, config.periodicTitle);
   const tk = registerTaskHandlers(client);
   const hist = registerHistoryHandlers(client);
   const lk = registerLinkHandlers(client);
@@ -331,7 +331,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "periodic_get",
-    "Read the period's note by date without guessing its title (\"read today's journal\", \"what did I write on Monday\"). period: day (default: \"Journal YYYY-MM-DD\"), week (\"Week 2026-W49\") or month (\"Month 2026-12\"); `date` is any day in the period, default today. Returns found + uuid, title, text; found=false when the note doesn't exist yet, and periodic_append creates it.",
+    "Read the period's note by date without guessing its title (\"read today's journal\", \"what did I write on Monday\"). period: day (default: the daily journal), week or month; `date` is any day in the period, default today. The note's title comes from the user's configured format (SN_PERIODIC_TITLE, e.g. \"Journal 2026-12-10\" or \"Today - Thu Dec 10\"), so don't search for it by title: this tool returns found + uuid, title, text, and found=false when the note doesn't exist yet (periodic_append creates it).",
     periodicGetInput.shape,
     wrap(d.periodic_get),
   );
@@ -343,7 +343,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "periodic_append",
-    "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default): today's \"Journal YYYY-MM-DD\"; week: \"Week 2026-W49\"; month: \"Month 2026-12\". The text to add goes in `content` (not `text`). Creates the note for the current period if needed; a past `date` works only if its note exists.",
+    "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default) is the daily journal, week the note for that ISO week, month the note for that calendar month. The text to add goes in `content` (not `text`). The title comes from the user's configured format, so don't build one. Creates the note for the current period if needed; a past `date` works only if its note exists.",
     periodicAppendInput.shape,
     wrap(d.periodic_append),
   );
