@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The Smart View tools are gone:** `smartviews_list` and `smartviews_notes` are no longer registered. Standard Notes' saved searches are also no longer decrypted during sync (less work on every sync, a smaller cache), since nothing exposed them any more. `notes_query` runs the same kind of filter on demand and is the tool to reach for ("archived markdown notes", "notes where frontmatter status is active"). Its result is now just `{ notes, totalCount }`: the `view` field was always `null` for ad-hoc queries.
 
 ### Changed
+- `tags_list` no longer returns each tag's `updatedAt`: a vault with 69 tags was sending 69 timestamps the AI never used, on every call. A tag in that list is now exactly `uuid`, `title`, `noteCount` and `parentUuid` — what the tool description already promised. `tags_get` still returns the full item, dates included, for the one tag it is asked about.
 - Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
 
 ## [3.3.1] - 2026-12-08

@@ -295,7 +295,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `notes_link` | Link a note to another: a `[[wikilink]]`, plus a native link on paid plans | Free (native link: Paid) |
 | `templates_list` | List the notes tagged Templates | Free |
 | `notes_create_from_template` | Create a note from a template, filling placeholders | Limited — Super templates refused on free |
-| `tags_list` / `tags_get` | Tag structure with note counts (other tools take tag uuids from here) | Free |
+| `tags_list` / `tags_get` | Tag lookup with note counts: `tags_list` returns uuid, title, note count and parent per tag (other tools take tag uuids from here); `tags_get` adds the note uuids for one tag | Free |
 | `tags_create` / `tags_update` / `tags_delete` | Create, rename, move or delete tags | Limited — top-level tags on free; nesting is paid |
 | `tags_attach` / `tags_detach` | File or unfile a note | Free |
 | `server_status` | Detected plan, limited features, active policy and tool groups, note counts, sync health (same as `sn://status`, for clients without resource support) | Free |

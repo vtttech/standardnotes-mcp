@@ -114,6 +114,15 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     expect(await client.getNoteTagUuids(T_VISIBLE)).toEqual([WORK]);
   });
 
+  it("lists tags as uuid, title, noteCount and parent only (no timestamps)", async () => {
+    const { client } = await clientFor(notes, tags, {}, ["PRO_USER"]);
+    const list = await client.listTags();
+    expect(list.length).toBeGreaterThan(0);
+    for (const tag of list) {
+      expect(Object.keys(tag).sort()).toEqual(["noteCount", "parentUuid", "title", "uuid"]);
+    }
+  });
+
   it("an unscoped client sees every non-hidden template", async () => {
     const { client } = await clientFor(notes, tags, {}, ["CORE_USER"]);
     const list = await client.listTemplateNotes("Templates");

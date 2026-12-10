@@ -71,10 +71,15 @@ export interface NoteQueryResult {
   totalCount: number;
 }
 
+/**
+ * What tags_list returns per tag. Deliberately no timestamps: tags_list is a
+ * lookup table (every other tool wants the uuid), and a vault with 69 tags
+ * sent 69 updatedAt values the caller never used. tags_get still returns the
+ * full item, dates included, for one tag.
+ */
 export interface TagSummary {
   uuid: string;
   title: string;
-  updatedAt: string;
   noteCount: number;
   // SN stores the folder hierarchy as a TagToParentTag reference on the child
   // (see standardnotes/app packages/models .../Tag.ts). Top-level tags have

@@ -924,7 +924,6 @@ function toTagSummary(t: DecryptedTag): TagSummary {
   return {
     uuid: t.uuid,
     title: t.title,
-    updatedAt: t.updatedAt,
     noteCount: t.references.filter((r) => r.content_type === "Note").length,
     parentUuid: parentUuidOf(t),
   };
