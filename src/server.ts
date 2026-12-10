@@ -207,13 +207,13 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_list",
-    "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, preview. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags. To find notes by words in them, use notes_search instead.",
+    "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, a body `preview` (frontmatter skipped) and, when the note has frontmatter, its keys as short fields (\"type\": \"daily\", \"client\": \"wsd\"). `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags. To find notes by words in them, use notes_search instead.",
     listInput.shape,
     wrap(h.notes_list),
   );
   registerTool(
     "notes_search",
-    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body (frontmatter isn't searched: use notes_query for `frontmatter.<key>`); small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). When you know the title, exactTitle=true keeps only notes whose title is exactly the query (\"Journal 2026-12-09\") and titleOnly=true searches titles alone, so a title search doesn't return every note that mentions the words. mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets from the note body (one per hit by default), totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
+    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body (frontmatter isn't searched: use notes_query for `frontmatter.<key>`); small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). When you know the title, exactTitle=true keeps only notes whose title is exactly the query (\"Journal 2026-12-09\") and titleOnly=true searches titles alone, so a title search doesn't return every note that mentions the words. mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets from the note body (one per hit by default), each hit's body `preview` and its frontmatter as short fields, totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
     searchInput.shape,
     wrap(h.notes_search),
   );

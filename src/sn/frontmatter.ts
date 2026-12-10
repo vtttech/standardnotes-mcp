@@ -39,6 +39,44 @@ export function stripFrontmatter(text: string): string {
     .replace(/^(?:\r?\n)+/, "");
 }
 
+function displayValue(raw: unknown, max: number): string {
+  const text = Array.isArray(raw)
+    ? raw.map((v) => String(v)).join(", ")
+    : typeof raw === "object" && raw !== null
+      ? JSON.stringify(raw)
+      : String(raw);
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+}
+
+/**
+ * Frontmatter as short displayable fields ({"type": "daily", "client": "wsd"})
+ * for list and search summaries: a raw YAML block is wasted preview space, the
+ * values are not. `ai` / `ai-<client>` keys are operator rules rather than note
+ * metadata, so they stay out; values are collapsed to one line and cut at 60
+ * characters, and at most 10 keys / ~160 characters come back, so a 150-note
+ * list stays affordable. Everything is still available through
+ * notes_frontmatter, and notes_query filters on `frontmatter.<key>`.
+ */
+export function compactFrontmatter(
+  text: string,
+  opts: { maxKeys?: number; maxValueChars?: number; budget?: number } = {},
+): Record<string, string> {
+  const { maxKeys = 10, maxValueChars = 60, budget = 160 } = opts;
+  const { data } = parseFrontmatter(text);
+  const out: Record<string, string> = {};
+  let used = 0;
+  for (const [key, raw] of Object.entries(data)) {
+    if (Object.keys(out).length >= maxKeys || used >= budget) break;
+    if (/^ai(-|$)/i.test(key)) continue;
+    const value = displayValue(raw, maxValueChars);
+    if (value === "") continue;
+    out[key] = value;
+    used += key.length + value.length + 4;
+  }
+  return out;
+}
+
 export function parseFrontmatter(text: string): ParsedFrontmatter {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);

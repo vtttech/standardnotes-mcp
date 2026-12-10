@@ -16,7 +16,14 @@ export interface NoteSummary {
   uuid: string;
   title: string;
   updatedAt: string;
+  /** Body text with the YAML frontmatter block skipped (see frontmatter). */
   preview: string;
+  /**
+   * The note's frontmatter as short fields ({"type": "daily"}), when it has
+   * any. Governance keys (`ai`, `ai-<client>`) are left out; use
+   * notes_frontmatter for the full, exact values.
+   */
+  frontmatter?: Record<string, string>;
   trashed: boolean;
   // Standard Notes' note-level "protected" flag (requires re-auth in the app
   // to view). When true, listing tools mask `title`/`preview` and the read

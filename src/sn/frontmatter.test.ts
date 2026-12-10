@@ -1,11 +1,58 @@
 import { describe, expect, it } from "vitest";
 import {
+  compactFrontmatter,
   deleteFrontmatterKey,
   parseFrontmatter,
   setFrontmatterKey,
   stripFrontmatter,
 } from "./frontmatter.js";
 import { aiPolicyOf } from "./governance.js";
+
+describe("compactFrontmatter", () => {
+  const DOC = [
+    "---",
+    "org: wsd",
+    "type: daily",
+    "client: wsd",
+    "date: 2026-12-10",
+    "status: active",
+    "tags: [focus, deep]",
+    "ai: read-only",
+    "ai-claude: no-access",
+    "---",
+    "",
+    "body text",
+  ].join("\n");
+
+  it("returns the note's metadata as short fields, without governance keys", () => {
+    expect(compactFrontmatter(DOC)).toEqual({
+      org: "wsd",
+      type: "daily",
+      client: "wsd",
+      date: "2026-12-10",
+      status: "active",
+      tags: "focus, deep",
+    });
+  });
+
+  it("flattens and cuts long values", () => {
+    const fm = compactFrontmatter(`---\nnote: ${"x".repeat(200)}\n---\n\nbody`);
+    expect(fm.note).toHaveLength(60);
+    expect(fm.note?.endsWith("…")).toBe(true);
+  });
+
+  it("caps the keys and the total size so a big list stays affordable", () => {
+    const many = `---\n${Array.from({ length: 30 }, (_, i) => `k${i}: value-${i}`).join("\n")}\n---\n\nbody`;
+    const fm = compactFrontmatter(many);
+    expect(Object.keys(fm).length).toBeLessThanOrEqual(10);
+    const total = Object.entries(fm).reduce((n, [k, v]) => n + k.length + v.length, 0);
+    expect(total).toBeLessThan(200);
+  });
+
+  it("is empty for a note without frontmatter", () => {
+    expect(compactFrontmatter("just text")).toEqual({});
+  });
+});
 
 describe("stripFrontmatter", () => {
   it("returns the body without the YAML block", () => {

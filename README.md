@@ -151,6 +151,8 @@ When you already know the title, ask for it exactly: `exactTitle: true` keeps on
 
 Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for more), taken from the note body: the title is already a field of the hit, so it isn't echoed again, and YAML frontmatter isn't searched at all — `org:`, `type:` or `ai:` lines never match a query or fill a snippet. Use `notes_query` with `frontmatter.<key>` when you actually want to filter on metadata.
 
+**Previews.** A list row or search hit carries a one-line body `preview` — frontmatter skipped, whitespace collapsed — and, when the note has frontmatter, its keys as short fields: `{"type": "daily", "client": "wsd", "status": "active"}`. Values are flattened and cut at 60 characters, at most 10 keys (about 160 characters) come back, and `ai:` / `ai-<client>` governance keys stay out, so a 150-note list doesn't spend its budget on YAML. Exact values are always available from `notes_frontmatter`.
+
 Ranking uses only the notes the AI may see, so scores never reveal anything about hidden notes. Nothing is indexed to disk.
 
 `notes_query` filters structurally, including on frontmatter properties: `{"keypath": "frontmatter.status", "operator": "=", "value": "active"}`, or `includes` for list fields like `frontmatter.tags`.
@@ -282,7 +284,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | Tool | What it does | Plan |
 |---|---|---|
 | `notes_search` | Relevance-ranked, typo-tolerant full-text search, or regex; filters for tag, note type, date range, trashed; `titleOnly` / `exactTitle` for "I know the title"; snippets and paging | Free |
-| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags) | Free |
+| `notes_list` | Browse notes, newest-updated first; filter by tag (`includeDescendants` for child tags). Each note: uuid, title, updatedAt, body preview and its frontmatter as short fields | Free |
 | `notes_get` | Read one note: full content, an outline of its headings, or one heading's section. Spreadsheets come back as rows of cells | Free |
 | `notes_create` | Create a note, or up to 50 at once (`notes`). Spreadsheets from `rows`, CSV or a markdown table. `editor` opens it straight in a plugin editor, with no follow-up update | Limited — plain text on free (spreadsheets become a markdown table); Super refused; plugin editors paid |
 | `notes_update` | Change text, title, type, or move to a plugin editor (`editor`, paid); file or unfile a note with `addTags` / `removeTags` (or replace them all with `tags` plus `replaceTags=true`); replace a spreadsheet's cells (`rows`); archive, pin, trash or restore. Up to 50 notes at once with `updates` | Limited — Super content read-only on free |

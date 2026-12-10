@@ -123,6 +123,31 @@ describe("templates under a scoped free account (Templates folder outside SN_REA
     }
   });
 
+  it("summarises a note with a body preview and its frontmatter as fields", async () => {
+    const N = uuid(70);
+    const { client } = await clientFor([
+      {
+        uuid: N,
+        title: "Today - Thu Dec 10",
+        text: [
+          "---",
+          "org: wsd",
+          "type: daily",
+          "client: wsd",
+          "ai: read-only",
+          "---",
+          "",
+          "Wrote the release notes.",
+        ].join("\n"),
+      },
+    ]);
+    const [n] = await client.listNotes({ limit: 10, offset: 0, includeTrashed: false });
+    expect(n?.preview).toBe("Wrote the release notes.");
+    expect(n?.preview).not.toContain("---");
+    // Governance keys are operator rules, not note metadata.
+    expect(n?.frontmatter).toEqual({ org: "wsd", type: "daily", client: "wsd" });
+  });
+
   it("an unscoped client sees every non-hidden template", async () => {
     const { client } = await clientFor(notes, tags, {}, ["CORE_USER"]);
     const list = await client.listTemplateNotes("Templates");

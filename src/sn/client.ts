@@ -60,9 +60,11 @@ import {
 import { aiPolicyOf, type AiPolicy } from "./governance.js";
 import { extractTasks, setTaskState } from "./tasks.js";
 import {
+  compactFrontmatter,
   deleteFrontmatterKey,
   parseFrontmatter,
   setFrontmatterKey,
+  stripFrontmatter,
 } from "./frontmatter.js";
 import { fromHex, toHex } from "./crypto.js";
 import { snTimestampToMs } from "./dates.js";
@@ -870,11 +872,17 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
 const PREVIEW_CHARS = 120;
 
 function toSummary(n: DecryptedNote): NoteSummary {
+  // A YAML frontmatter block would fill the whole preview for the notes that
+  // have one ("--- org: wsd type: daily ...", 150 times in one list). The body
+  // is what a reader wants there; the metadata comes back as short fields.
+  const frontmatter = compactFrontmatter(n.text);
+  const body = stripFrontmatter(n.text).replace(/\s+/g, " ").trim();
   return {
     uuid: n.uuid,
     title: n.title,
     updatedAt: n.updatedAt,
-    preview: n.text.slice(0, PREVIEW_CHARS),
+    preview: body.slice(0, PREVIEW_CHARS),
+    ...(Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,

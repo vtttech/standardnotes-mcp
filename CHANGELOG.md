@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `notes_link` → `notes_links` with `operation=list` (default) or `operation=add` (needs `target`); read-only mode keeps `list` and refuses `add`.
 
 ### Changed
+- `notes_list` and `notes_search` previews are now the note's **body**: a YAML frontmatter block used to fill the whole 120-character preview ("--- org: wsd type: daily ...", 150 times in one list). Whitespace is collapsed to one line, so a preview is one readable line.
+- The note's frontmatter comes back next to the preview as short fields — `{"type": "daily", "client": "wsd", "status": "active"}` — values flattened and cut at 60 characters, at most 10 keys (about 160 characters), and `ai:` / `ai-<client>` governance keys left out. Exact values stay available from `notes_frontmatter`, and `notes_query` still filters on `frontmatter.<key>`.
 - `notes_search` returns **one** snippet per hit by default (was 3 — three near-identical windows of the same text). `maxMatchesPerHit` still takes up to 50 for the rare note you want several spots from.
 - Search snippets are taken from the note body: the title is already a field of every hit, so it is no longer repeated as a snippet. YAML frontmatter is no longer searched either, so `org: wsd` / `type: daily` / `ai:` lines stop matching queries and stop filling snippets; use `notes_query` with `frontmatter.<key>` for metadata.
 - Search hits no longer carry `totalMatches` (it counted every word occurrence — "totalMatches: 185" said nothing useful) or `truncated`, which only reported that the count was bigger than the snippets shown.
