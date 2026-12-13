@@ -53,6 +53,20 @@
           "isRequired": false,
           "format": "string",
           "isSecret": false
+        },
+        {
+          "name": "SN_PERIODIC_TAG",
+          "description": "Optional tag (title or uuid) that new daily/weekly/monthly notes are filed under. On a tag-scoped client this is what keeps a new periodic note inside the scope.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SN_PERIODIC_TITLE",
+          "description": "Optional title format for the daily journal note, e.g. 'Today - {weekdayShort} {monthShort} {day}'. Placeholders: {label} {date} {year} {month} {monthShort} {monthLong} {day} {weekdayShort} {weekdayLong} {isoWeek} {week}. Default: 'Journal {label}'.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
         }
       ]
     }

@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
 
 - Docs: the Frontmatter MD Editor install link points at the current manifest (`frontmatter-md-editor.json`), and the changelog no longer names the retired identifier, so the README and the identifier this server asks for agree.
+- `server.json`, which is what the MCP Registry listing shows, now advertises `SN_PERIODIC_TAG` and `SN_PERIODIC_TITLE` next to the existing settings.
 
 ## [3.3.1] - 2026-12-08
 
