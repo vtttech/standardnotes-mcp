@@ -353,7 +353,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_create_from_template",
-    `Create a new note from a template ("start today's standup from my template"). \`template\`: uuid or title from templates_list. Fills {{date}} {{time}} {{datetime}} {{title}} {{week}} {{month}} {{year}}, and any {{name}} from \`vars\` (e.g. {"client": "Acme"}); unfilled placeholders are listed. The note gets the template's visible tags (not "${config.templatesTag}") plus \`tags\`; with a tag scope and none of those, the scope tag.`,
+    `Create a new note from a template ("start today's standup from my template"). \`template\`: uuid or title from templates_list. Fills {{date}} {{time}} {{datetime}} {{title}} {{week}} {{month}} {{year}}, and any {{name}} from \`vars\` (e.g. {"client": "Acme"}); unfilled placeholders are listed. The note gets the template's visible tags (not "${config.templatesTag}") plus \`tags\`; with a tag scope and none of those, the scope tag. A template that lives in a plugin editor (e.g. frontmatter-md-editor) is copied into that editor and echoed as \`editor\` (paid plans; a free plan gets plain text, the text unchanged, and one notice). Markdown and Super templates keep their type; a plain template follows SN_NEW_NOTE_EDITOR, like notes_create.`,
     createFromTemplateInput.shape,
     wrap(tpl.notes_create_from_template),
   );

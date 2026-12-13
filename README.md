@@ -175,6 +175,8 @@ Ranking uses only the notes the AI may see, so scores never reveal anything abou
 
 The new note is tagged with the template's own tags that the client can see (never Templates). If there are none and the client is limited to one tag, it gets that tag; if it's limited to several, the AI is asked to pick one. Placeholders without a value are left in place and listed back. Substitution is plain text — templates never run code.
 
+A template that lives in a plugin editor (e.g. `frontmatter-md-editor`) is copied **into that editor**, and the reply echoes `editor`. On a free plan the copy is plain text with the template's text unchanged, and one notice explains why (plugin editors need a paid plan). Markdown and Super templates keep their type; a plain template gets `SN_NEW_NOTE_EDITOR`, exactly like `notes_create`.
+
 ### Templates with tag scopes
 
 On a free plan, tags can't be nested, so a Templates tag usually sits outside an AI's tag scope. There are two ways to make templates available:

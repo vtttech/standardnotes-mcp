@@ -84,6 +84,11 @@ export interface TemplateNote {
   title: string;
   text: string;
   noteType: NoteType;
+  /**
+   * The plugin editor the template lives in (e.g. frontmatter-md-editor), so a
+   * note created from it opens in the same one. Absent for type-only templates.
+   */
+  editor?: string;
   /** The template's folders this client can see; empty when none. */
   visibleTagUuids: string[];
 }
@@ -2855,7 +2860,16 @@ function buildClient(state: ClientState): SnClient {
                 (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
         )
         .map((t) => t.uuid);
-      return { uuid: n.uuid, title: n.title, text: n.text, noteType: n.noteType, visibleTagUuids };
+      return {
+        uuid: n.uuid,
+        title: n.title,
+        text: n.text,
+        noteType: n.noteType,
+        // The template's plugin editor, when it has one: a note copied from
+        // this template should open in it.
+        editor: typeof n.extra.editorIdentifier === "string" ? n.extra.editorIdentifier : undefined,
+        visibleTagUuids,
+      };
     },
 
     scopeRootUuids() {
