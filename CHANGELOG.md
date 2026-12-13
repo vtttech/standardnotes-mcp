@@ -69,7 +69,7 @@ A shorter tool list. Every tool's name and description is sent to the AI with ev
 - Spreadsheet notes (#26). `notes_create` / `notes_create_many` with `noteType: "spreadsheet"` take the cells as `rows` (one array per row) or as CSV, TSV or a markdown table in `text`, and write the spreadsheet editor's own format, so the sheet shows its data instead of an empty grid. Text cells are kept as text (dates and values like `007` aren't turned into numbers); plain numbers stay numbers; the grid grows past 75 x 26 when needed. `notes_get` returns a spreadsheet as `sheets` of rows of cells instead of the raw document. `notes_update` `rows` (or CSV in `text`) replaces the cells of the active sheet and keeps its other sheets and settings. Free accounts, which don't have the spreadsheet editor, get the cells as a markdown table in a plain-text note. Formulas are read back as `=...` but written as text.
 
 ### Changed
-- Editor identifiers (`editor`, `SN_NEW_NOTE_EDITOR`) no longer need a dot, so plugins with a plain identifier such as `frontmatter-md-editor` (the Frontmatter MD Editor's new identifier, replacing `com.vtttech.frontmatter-editor`) are accepted.
+- Editor identifiers (`editor`, `SN_NEW_NOTE_EDITOR`) no longer need a dot, so plugins with a plain identifier such as `frontmatter-md-editor` (the Frontmatter MD Editor's identifier) are accepted.
 
 ### Fixed
 - Asking for a spreadsheet note no longer creates an empty grid: the editor ignored the plain text it was given (#26).
@@ -102,7 +102,7 @@ A shorter tool list. Every tool's name and description is sent to the AI with ev
 - Editing a note no longer switches it to a different editor. Every save used to rewrite the note's editor from its type, so notes in a custom plugin, Markdown Visual or the checklist editor went back to the default editor (or none) after any AI edit. A note now keeps its editor unless its type is changed on purpose.
 
 ### Added
-- `SN_NEW_NOTE_EDITOR`: the editor new notes open in when the AI doesn't ask for a type, such as a custom plugin (`com.vtttech.frontmatter-editor`). Paid accounts only, since free accounts can't install custom plugins; free accounts keep plain text.
+- `SN_NEW_NOTE_EDITOR`: the editor new notes open in when the AI doesn't ask for a type, such as a custom plugin (`frontmatter-md-editor`). Paid accounts only, since free accounts can't install custom plugins; free accounts keep plain text.
 - `SN_SHARED_TEMPLATES=true` (opt-in, per client): use every note with the templates tag even when it sits outside the client's `SN_READ_TAGS` scope, so AIs with different scopes can share one set of templates on a free plan without retagging each template into each scope. Shared templates are read-only and reachable only through `templates_list` and `notes_create_from_template`; denied tags and `ai: no-access` still hide them. `server_status` reports the setting.
 - `notes_create_from_template` tags the new note with the client's scope tag when the template brings no usable tag, and asks for one (`tag_required`) when the scope has several.
 - Setup finds Claude Desktop, Claude Code and Cursor on this computer, marks them in the app list, and connects them when you press Enter (type 0 to skip).
