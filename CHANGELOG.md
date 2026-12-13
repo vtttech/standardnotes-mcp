@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-13
+
+### Changed
+- Docs: `notes_list` and `notes_search` now say plainly that `ai:` / `ai-<client>:` frontmatter keys never appear in the short fields and are **not** counted in `frontmatterMore`. They are policy, not metadata: `ai: ok` is the default and shows nothing, `ai: read-only` shows as `readOnly: true`, and a `no-access` note never appears at all.
+
+### Fixed
+- `notes_revisions` no longer returns each version's `requiredRole` (`CORE_USER` / `PLUS_USER` / `PRO_USER`) - an entitlement label the server uses internally to decide which versions this account may see, not a property of the version.
+
 ## [3.4.0] - 2026-12-10
 
 ### Added

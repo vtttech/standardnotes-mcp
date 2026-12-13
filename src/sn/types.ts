@@ -24,8 +24,8 @@ export interface NoteSummary {
   /**
    * The note's frontmatter as short fields ({"type": "daily"}) when it has a
    * frontmatter block; absent when it has none. Priority keys first; governance
-   * keys (`ai`, `ai-<client>`) are left out - `readOnly` reports the effect
-   * that matters.
+   * keys (`ai`, `ai-<client>`) are left out and are NOT counted in
+   * `frontmatterMore` (they are policy, not metadata).
    */
   frontmatter?: Record<string, string>;
   /**

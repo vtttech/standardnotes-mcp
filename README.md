@@ -159,7 +159,7 @@ Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for mor
 - A note with **no** frontmatter block has no `frontmatter` field — the quickest way to spot notes that still need one. A block with nothing displayable comes back as `{}`.
 - `noteType` is left out when it is `unknown`, which only means the note opens in a custom editor (frontmatter-md-editor and friends); `notes_get` reports that `editor`.
 
-`ai:` keys are operator rules, not note metadata, so they stay out of the fields; instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
+`ai:` keys are operator rules, not note metadata, so they stay out of the fields **and are not counted in `frontmatterMore`** (`ai: ok` is the default and shows nothing); instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
 
 **Bulk scans.** Pass `preview: false` to `notes_list`, `notes_search` or `notes_query` to leave the preview out of every row — the biggest saving when you're scanning 150 notes. Exact frontmatter values are always available from `notes_frontmatter`.
 

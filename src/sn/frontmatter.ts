@@ -79,6 +79,11 @@ export interface CompactFrontmatter {
  * (so a caller can tell "no frontmatter" from "frontmatter with nothing
  * displayable", which comes back as empty `fields`).
  *
+ * `ai` / `ai-<client>` keys are policy, not metadata: they are never listed
+ * and are not counted in `more` either. `ai: ok` is the default and says
+ * nothing; `ai: read-only` shows as `readOnly: true`; `no-access` notes are
+ * hidden from listings altogether.
+ *
  * Ordering and budget: FRONTMATTER_PRIORITY_KEYS first, then the rest in
  * document order. Values are one line, scalars cut at 60 characters (with a
  * trailing "…") and lists shown as "first, second +N". At most 10 keys / ~160
@@ -100,6 +105,7 @@ export function compactFrontmatter(
   };
   // Array.prototype.sort is stable, so keys of equal rank keep document order.
   const entries = Object.entries(fm.data)
+    // Policy keys: deliberately absent, and deliberately not counted in `more`.
     .filter(([key]) => !/^ai(-|$)/i.test(key))
     .sort((a, b) => rank(a[0]) - rank(b[0]));
   const fields: Record<string, string> = {};

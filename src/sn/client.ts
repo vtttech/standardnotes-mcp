@@ -196,7 +196,6 @@ export interface SnClient {
       uuid: string;
       createdAt: string;
       updatedAt: string;
-      requiredRole: string;
     }>
   >;
   getNoteRevision(
@@ -2731,7 +2730,6 @@ function buildClient(state: ClientState): SnClient {
           uuid: r.uuid,
           createdAt: r.created_at,
           updatedAt: r.updated_at,
-          requiredRole: r.required_role,
         }));
       } catch (err) {
         throw revisionsRefused(err);
