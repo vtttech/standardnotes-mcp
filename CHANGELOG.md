@@ -4,6 +4,41 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-10
+
+### Added
+- `notes_frontmatter` works on several notes at once: `uuids` (up to 50) applies the same key and value to every one, so a day's status updates or focus markers are one call instead of one per note. Each note's result carries its own `ok`/`error` (a missing, locked or protected note fails only for itself), the batch syncs once at the end, and `operation=get` returns each note's value. Mixing `uuid` with `uuids` is refused; the single-note shapes are unchanged.
+- `notes_create` takes `editor`: the new note opens straight in a plugin editor (e.g. `frontmatter-md-editor`) instead of being created in one editor and moved in a second call. One call means no window in which the note exists in the wrong editor, and batch creates (`notes`) can set it per note. Paid accounts only (free accounts can't install plugins); refused together with `noteType` or with spreadsheet `rows`, and the identifier is validated the same way as `notes_update`. `notes_create` echoes the `editor` it applied.
+- `notes_search` takes `exactTitle`: keep only notes whose title *is* the query (case and extra spaces ignored), so searching a known title such as "Journal 2026-12-09" returns that note instead of every note that mentions the words. Text mode only; combining it with `mode: "regex"` is refused with `invalid_input`.
+- `notes_search` takes `titleOnly`: match titles alone, in text and regex mode.
+- `SN_PERIODIC_TITLE`: the title format for the daily journal note, so `periodic_get`/`periodic_append` find vaults that name their daily notes differently — `SN_PERIODIC_TITLE="Today - {weekdayShort} {monthShort} {day}"` resolves to `Today - Thu Dec 10`. Placeholders: `{label}` (2026-12-10), `{date}`, `{year}`, `{month}`, `{monthShort}`, `{monthLong}`, `{day}`, `{weekdayShort}`, `{weekdayLong}`, `{isoWeek}`, `{week}` (English names). The same format is used to find the note and to create it, so they can't drift apart; weekly and monthly notes keep their `Week {label}` / `Month {label}` titles, so a day-style format can't clash with them. Unset keeps `Journal {label}`; an unknown placeholder is logged and the default kept.
+- `periodic_get` (in the `periodic` group): read the period's note by date — today's journal, a week's, a month's — so the AI no longer has to build a title pattern out of `notes_search`/`notes_list`. Returns `found` plus the note's uuid, title and text, or `found: false` with what to do next; it never creates or appends anything.
+
+### Removed (breaking)
+- **The Smart View tools are gone:** `smartviews_list` and `smartviews_notes` are no longer registered. Standard Notes' saved searches are also no longer decrypted during sync (less work on every sync, a smaller cache), since nothing exposed them any more. `notes_query` runs the same kind of filter on demand and is the tool to reach for ("archived markdown notes", "notes where frontmatter status is active"). Its result is now just `{ notes, totalCount }`: the `view` field was always `null` for ad-hoc queries.
+- **Duplicate tools are gone; the surviving tool takes an `operation`.** The core set drops from 24 to 21 tools and the `history` group from three tools to one:
+  - `tags_attach` / `tags_detach` → `notes_update` with `addTags` / `removeTags` (one way to file a note; same scope and governance checks).
+  - `notes_stats` → `server_status`, which already returned the same counts, note types, largest/oldest/newest note and sync health.
+  - `notes_history` / `notes_revision_get` / `notes_revision_restore` → `notes_revisions` with `operation=list` / `get` / `restore` (in the `history` group). In read-only mode `list` and `get` still work and `restore` is refused, where before the whole tool was hidden.
+  - `notes_link` → `notes_links` with `operation=list` (default) or `operation=add` (needs `target`); read-only mode keeps `list` and refuses `add`.
+
+### Changed
+- `notes_list` and `notes_search` previews are now the note's **body**: a YAML frontmatter block used to fill the whole 120-character preview ("--- org: wsd type: daily ...", 150 times in one list). Whitespace is collapsed to one line, so a preview is one readable line.
+- The note's frontmatter comes back next to the preview as short fields — `{"type": "daily", "client": "wsd", "status": "active"}` — values flattened and cut at 60 characters (a cut value ends in `…`), at most 10 keys (about 160 characters). A note whose frontmatter has no displayable keys comes back as `{}`; a note with **no** frontmatter block has no `frontmatter` field at all, so a listing shows which notes still need one. Exact values stay available from `notes_frontmatter`, and `notes_query` still filters on `frontmatter.<key>`.
+- `ai:` / `ai-<client>:` keys stay out of those fields (they are operator rules, not metadata), but a note they make read-only for this client now carries `readOnly: true` in `notes_list` and `notes_search`, so you see it while scanning instead of finding out by being refused. `no-access` notes still never appear.
+- Frontmatter fields are **ordered, and the important ones can't be crowded out**: `status`, `focus`, `type`, `client`, `date` come first and are never dropped for budget, so a 60-character `jira` value can no longer hide a note's `status`. Long list values read as their first two entries plus a count (`SMARTMEET, PINE369 +8`) instead of 60 characters of comma-separated keys.
+- Frontmatter keys the size budget leaves out are counted in `frontmatterMore` (`"frontmatterMore": 2`) instead of vanishing, so a listing says when to call `notes_frontmatter`.
+- `noteType` is left out of summaries when it is `unknown` — the constant every note in a frontmatter-md-editor vault used to repeat; the custom editor is still reported by `notes_get`.
+- `notes_list`, `notes_search` and `notes_query` take `preview: false`, which leaves the body preview out of every row — the real saving when scanning 150 notes. Previews are on by default.
+- `notes_search` returns **one** snippet per hit by default (was 3 — three near-identical windows of the same text). `maxMatchesPerHit` still takes up to 50 for the rare note you want several spots from.
+- Search snippets are taken from the note body: the title is already a field of every hit, so it is no longer repeated as a snippet. YAML frontmatter is no longer searched either, so `org: wsd` / `type: daily` / `ai:` lines stop matching queries and stop filling snippets; use `notes_query` with `frontmatter.<key>` for metadata.
+- Search hits no longer carry `totalMatches` (it counted every word occurrence — "totalMatches: 185" said nothing useful) or `truncated`, which only reported that the count was bigger than the snippets shown.
+- `tags_list` no longer returns each tag's `updatedAt`: a vault with 69 tags was sending 69 timestamps the AI never used, on every call. A tag in that list is now exactly `uuid`, `title`, `noteCount` and `parentUuid` — what the tool description already promised. `tags_get` still returns the full item, dates included, for the one tag it is asked about.
+- Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
+
+- Docs: the Frontmatter MD Editor install link points at the current manifest (`frontmatter-md-editor.json`), and the changelog no longer names the retired identifier, so the README and the identifier this server asks for agree.
+- `server.json`, which is what the MCP Registry listing shows, now advertises `SN_PERIODIC_TAG` and `SN_PERIODIC_TITLE` next to the existing settings.
+
 ## [3.3.1] - 2026-12-08
 
 ### Changed
@@ -37,7 +72,7 @@ A shorter tool list. Every tool's name and description is sent to the AI with ev
 - Spreadsheet notes (#26). `notes_create` / `notes_create_many` with `noteType: "spreadsheet"` take the cells as `rows` (one array per row) or as CSV, TSV or a markdown table in `text`, and write the spreadsheet editor's own format, so the sheet shows its data instead of an empty grid. Text cells are kept as text (dates and values like `007` aren't turned into numbers); plain numbers stay numbers; the grid grows past 75 x 26 when needed. `notes_get` returns a spreadsheet as `sheets` of rows of cells instead of the raw document. `notes_update` `rows` (or CSV in `text`) replaces the cells of the active sheet and keeps its other sheets and settings. Free accounts, which don't have the spreadsheet editor, get the cells as a markdown table in a plain-text note. Formulas are read back as `=...` but written as text.
 
 ### Changed
-- Editor identifiers (`editor`, `SN_NEW_NOTE_EDITOR`) no longer need a dot, so plugins with a plain identifier such as `frontmatter-md-editor` (the Frontmatter MD Editor's new identifier, replacing `com.vtttech.frontmatter-editor`) are accepted.
+- Editor identifiers (`editor`, `SN_NEW_NOTE_EDITOR`) no longer need a dot, so plugins with a plain identifier such as `frontmatter-md-editor` (the Frontmatter MD Editor's identifier) are accepted.
 
 ### Fixed
 - Asking for a spreadsheet note no longer creates an empty grid: the editor ignored the plain text it was given (#26).
@@ -70,7 +105,7 @@ A shorter tool list. Every tool's name and description is sent to the AI with ev
 - Editing a note no longer switches it to a different editor. Every save used to rewrite the note's editor from its type, so notes in a custom plugin, Markdown Visual or the checklist editor went back to the default editor (or none) after any AI edit. A note now keeps its editor unless its type is changed on purpose.
 
 ### Added
-- `SN_NEW_NOTE_EDITOR`: the editor new notes open in when the AI doesn't ask for a type, such as a custom plugin (`com.vtttech.frontmatter-editor`). Paid accounts only, since free accounts can't install custom plugins; free accounts keep plain text.
+- `SN_NEW_NOTE_EDITOR`: the editor new notes open in when the AI doesn't ask for a type, such as a custom plugin (`frontmatter-md-editor`). Paid accounts only, since free accounts can't install custom plugins; free accounts keep plain text.
 - `SN_SHARED_TEMPLATES=true` (opt-in, per client): use every note with the templates tag even when it sits outside the client's `SN_READ_TAGS` scope, so AIs with different scopes can share one set of templates on a free plan without retagging each template into each scope. Shared templates are read-only and reachable only through `templates_list` and `notes_create_from_template`; denied tags and `ai: no-access` still hide them. `server_status` reports the setting.
 - `notes_create_from_template` tags the new note with the client's scope tag when the template brings no usable tag, and asks for one (`tag_required`) when the scope has several.
 - Setup finds Claude Desktop, Claude Code and Cursor on this computer, marks them in the app list, and connects them when you press Enter (type 0 to skip).

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   editDistance,
+  normalizeTitle,
   searchDecryptedNotes,
   titleSimilarity,
   type SearchCoreOptions,
@@ -65,15 +66,37 @@ describe("searchDecryptedNotes text mode", () => {
     expect(snippet.startsWith("…")).toBe(true);
   });
 
-  it("caps matches per hit and reports truncation", () => {
-    const a = note({ text: "a ".repeat(50) });
-    const { hits } = searchDecryptedNotes(
-      [a],
-      opts({ query: "a", maxMatchesPerHit: 3 }),
-    );
-    expect(hits[0]?.matches).toHaveLength(3);
-    expect(hits[0]?.totalMatches).toBe(50);
-    expect(hits[0]?.truncated).toBe(true);
+  it("returns one snippet per hit by default, and caps them when asked", () => {
+    const a = note({ text: "a ".repeat(50) + "needle" });
+    const one = searchDecryptedNotes([a], opts({ query: "needle", maxMatchesPerHit: 1 }));
+    expect(one.hits[0]?.matches).toHaveLength(1);
+    const many = note({ text: "needle one ... needle two ... needle three" });
+    expect(
+      searchDecryptedNotes([many], opts({ query: "needle", maxMatchesPerHit: 2 })).hits[0]?.matches,
+    ).toHaveLength(2);
+  });
+
+  it("doesn't spend a snippet repeating the title", () => {
+    const n = note({ title: "Today - Thu Dec 10", text: "nothing relevant here" });
+    const r = searchDecryptedNotes([n], opts({ query: "Today" }));
+    expect(r.totalCount).toBe(1);
+    expect(r.hits[0]?.matches).toEqual([]);
+  });
+
+  it("ignores YAML frontmatter, both for matching and for snippets", () => {
+    const n = note({
+      title: "Today - Thu Dec 10",
+      text: "---\norg: wsd\ntype: daily\n---\n\ncoffee and standup notes",
+    });
+    expect(searchDecryptedNotes([n], opts({ query: "wsd" })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "daily" })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "type: daily", mode: "regex" })).totalCount).toBe(0);
+    const coffee = searchDecryptedNotes([n], opts({ query: "coffee" }));
+    expect(coffee.totalCount).toBe(1);
+    const snippet = coffee.hits[0]?.matches[0]?.snippet ?? "";
+    expect(snippet).toContain("coffee");
+    expect(snippet).not.toContain("---");
+    expect(snippet).not.toContain("org: wsd");
   });
 });
 
@@ -194,6 +217,70 @@ describe("relevance ranking and fuzzy matching", () => {
   });
 });
 
+describe("title-only and exact-title search", () => {
+  const journal = note({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    title: "Journal 2026-12-09",
+    text: "coffee, then standup",
+    updated_at_timestamp: 1,
+  });
+  const mentions = Array.from({ length: 20 }, (_, i) =>
+    note({ title: `Note ${i}`, text: "copied the Journal 2026-12-09 entry", updated_at_timestamp: 10 + i }),
+  );
+
+  it("exactTitle keeps only the note whose title is the query", () => {
+    const r = searchDecryptedNotes([journal, ...mentions], opts({ query: "Journal 2026-12-09", exactTitle: true }));
+    expect(r.totalCount).toBe(1);
+    expect(r.hits[0]?.note.uuid).toBe(journal.uuid);
+    // Without it, every note quoting the title matches too.
+    expect(searchDecryptedNotes([journal, ...mentions], opts({ query: "Journal 2026-12-09" })).totalCount).toBe(21);
+  });
+
+  it("exactTitle ignores case and extra spaces", () => {
+    expect(searchDecryptedNotes([journal], opts({ query: "  journal   2026-12-09 ", exactTitle: true })).totalCount).toBe(1);
+  });
+
+  it("exactTitle does not fall back to fuzzy matching", () => {
+    expect(searchDecryptedNotes([journal], opts({ query: "Journal 2026-12-08", exactTitle: true })).totalCount).toBe(0);
+    // The same near-miss is a fuzzy hit without exactTitle.
+    expect(searchDecryptedNotes([journal], opts({ query: "Journal 2026-12-08" })).totalCount).toBe(1);
+  });
+
+  it("exactTitle can't be combined with mode=regex", () => {
+    expect(() =>
+      searchDecryptedNotes([journal], opts({ query: "Journal.*", mode: "regex", exactTitle: true })),
+    ).toThrow(/exactTitle/);
+  });
+
+  it("ranks the exact title above a body that repeats the words", () => {
+    const body = note({ title: "Index", text: "Today - Wed Dec 9\n".repeat(50), updated_at_timestamp: 9 });
+    const titled = note({ title: "Today - Wed Dec 9", text: "", updated_at_timestamp: 1 });
+    const r = searchDecryptedNotes([body, titled], opts({ query: "Today - Wed Dec 9" }));
+    expect(r.hits[0]?.note.uuid).toBe(titled.uuid);
+  });
+
+  it("titleOnly ignores the body, in text and regex mode", () => {
+    const n = note({ title: "Groceries", text: "milk and eggs" });
+    expect(searchDecryptedNotes([n], opts({ query: "milk", titleOnly: true })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "groceries", titleOnly: true })).totalCount).toBe(1);
+    expect(searchDecryptedNotes([n], opts({ query: "milk", mode: "regex", titleOnly: true })).totalCount).toBe(0);
+    expect(searchDecryptedNotes([n], opts({ query: "groc", mode: "regex", titleOnly: true })).totalCount).toBe(1);
+  });
+
+  it("exactTitle hits carry no snippet (the title IS the query)", () => {
+    const n = note({ title: "Today - Thu Dec 10", text: "body without the title" });
+    const r = searchDecryptedNotes([n], opts({ query: "Today - Thu Dec 10", exactTitle: true }));
+    expect(r.totalCount).toBe(1);
+    expect(r.hits[0]?.matches).toEqual([]);
+  });
+
+  it("titleOnly still reports snippets from the title", () => {
+    const n = note({ title: "Groceries for the week", text: "milk" });
+    const { hits } = searchDecryptedNotes([n], opts({ query: "groceries", titleOnly: true }));
+    expect(hits[0]?.matches[0]?.snippet).toContain("Groceries");
+  });
+});
+
 describe("fuzzy helpers", () => {
   it("editDistance exits early beyond max", () => {
     expect(editDistance("kitten", "sitting", 3)).toBe(3);
@@ -203,5 +290,8 @@ describe("fuzzy helpers", () => {
   it("titleSimilarity is 1 for identical and low for unrelated", () => {
     expect(titleSimilarity("Weekly Review", "weekly review")).toBe(1);
     expect(titleSimilarity("Weekly Review", "Tax documents")).toBeLessThan(0.2);
+  });
+  it("normalizeTitle ignores case and extra whitespace", () => {
+    expect(normalizeTitle("  Journal   2026-12-09 ")).toBe("journal 2026-12-09");
   });
 });

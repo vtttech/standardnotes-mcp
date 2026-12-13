@@ -1,6 +1,50 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseDateInput, resolveTimeZone, systemTimeZone } from "./dates.js";
+import {
+  parseDateInput,
+  periodicTitleValues,
+  renderTitleTemplate,
+  resolveTimeZone,
+  systemTimeZone,
+  unknownTitlePlaceholders,
+} from "./dates.js";
 import { ToolError } from "../security/errors.js";
+
+describe("periodic note title templates", () => {
+  const values = periodicTitleValues("2026-12-10", "2026-12-10");
+
+  it("renders a vault's own daily-note format", () => {
+    expect(renderTitleTemplate("Today - {weekdayShort} {monthShort} {day}", values)).toBe(
+      "Today - Thu Dec 10",
+    );
+    expect(renderTitleTemplate("Journal {date}", values)).toBe("Journal 2026-12-10");
+    expect(renderTitleTemplate("{weekdayLong}, {monthLong} {day}, {year}", values)).toBe(
+      "Thursday, December 10, 2026",
+    );
+  });
+
+  it("keeps the period label and ISO week available", () => {
+    expect(renderTitleTemplate("Week {isoWeek} ({label})", periodicTitleValues("2026-12-10", "2026-W50"))).toBe(
+      "Week 2026-W50 (2026-W50)",
+    );
+    expect(renderTitleTemplate("Month {label}", periodicTitleValues("2026-12-10", "2026-12"))).toBe(
+      "Month 2026-12",
+    );
+    expect(renderTitleTemplate("{week}", values)).toBe("50");
+  });
+
+  it("pads the month but not the day", () => {
+    const jan5 = periodicTitleValues("2026-01-05", "2026-01-05");
+    expect(jan5.month).toBe("01");
+    expect(jan5.day).toBe("5");
+    expect(renderTitleTemplate("{monthShort} {day}", jan5)).toBe("Jan 5");
+  });
+
+  it("reports unknown placeholders and leaves literal text alone", () => {
+    expect(unknownTitlePlaceholders("Today - {weekdayShort} {day}")).toEqual([]);
+    expect(unknownTitlePlaceholders("{bogus} {date}")).toEqual(["bogus"]);
+    expect(renderTitleTemplate("{bogus} note", values)).toBe("{bogus} note");
+  });
+});
 
 describe("parseDateInput", () => {
   it("interprets date-only values as midnight in the given timezone", () => {

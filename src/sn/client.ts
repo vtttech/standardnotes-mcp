@@ -3,7 +3,6 @@ import * as http from "./http.js";
 import {
   decryptItemsKey,
   decryptNote,
-  decryptSmartView,
   decryptTag,
   deriveRootKey,
   encryptNote,
@@ -11,7 +10,6 @@ import {
   normalizeSuperText,
   type DecryptedItemsKey,
   type DecryptedNote,
-  type DecryptedSmartView,
   type DecryptedTag,
   type KeyParams004,
   type RootKey,
@@ -30,6 +28,7 @@ import type {
   LinkedNote,
   Note,
   NoteLinks,
+  NoteQueryResult,
   NoteSummary,
   NoteType,
   ReplaceInResult,
@@ -37,8 +36,6 @@ import type {
   SearchOptions,
   SearchResult,
   SizeDelta,
-  SmartViewResult,
-  SmartViewSummary,
   Tag,
   TagSummary,
   VaultStats,
@@ -51,7 +48,6 @@ import {
   evaluatePredicate,
   isPredicateJson,
   notePredicateTarget,
-  summarizePredicate,
 } from "./predicates.js";
 import {
   resolveScope,
@@ -64,9 +60,11 @@ import {
 import { aiPolicyOf, type AiPolicy } from "./governance.js";
 import { extractTasks, setTaskState } from "./tasks.js";
 import {
+  compactFrontmatter,
   deleteFrontmatterKey,
   parseFrontmatter,
   setFrontmatterKey,
+  stripFrontmatter,
 } from "./frontmatter.js";
 import { fromHex, toHex } from "./crypto.js";
 import { snTimestampToMs } from "./dates.js";
@@ -100,6 +98,8 @@ export interface SnClient {
     // (SN sidebar "folder" behavior). Off by default so existing callers
     // keep the strict direct-tag semantics.
     includeDescendants?: boolean;
+    /** false = leave `preview` out of each row (bulk listings). Default true. */
+    preview?: boolean;
   }): Promise<NoteSummary[]>;
   stats(): Promise<VaultStats>;
   searchNotes(opts: SearchOptions): Promise<SearchResult>;
@@ -108,6 +108,8 @@ export interface SnClient {
     title: string;
     text: string;
     noteType?: NoteType;
+    /** Open the new note in this plugin editor (paid plans only). */
+    editor?: string;
     tags?: string[];
   }): Promise<string>;
   createNotesBatch(
@@ -115,6 +117,8 @@ export interface SnClient {
       title: string;
       text: string;
       noteType?: NoteType;
+      /** Open the new note in this plugin editor (paid plans only). */
+      editor?: string;
       tags?: string[];
     }>,
   ): Promise<Array<{ uuid: string; title: string }>>;
@@ -187,7 +191,6 @@ export interface SnClient {
   deleteTag(uuid: string): Promise<void>;
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
-  listSmartViews(): Promise<SmartViewSummary[]>;
   listNoteRevisions(noteUuid: string): Promise<
     Array<{
       uuid: string;
@@ -234,14 +237,10 @@ export interface SnClient {
     line: number,
     done: boolean,
   ): Promise<SizeDelta>;
-  runSmartView(
-    idOrTitle: string,
-    opts: { limit: number; offset: number },
-  ): Promise<SmartViewResult>;
   runPredicateQuery(
     predicate: unknown,
-    opts: { limit: number; offset: number },
-  ): Promise<SmartViewResult>;
+    opts: { limit: number; offset: number; preview?: boolean },
+  ): Promise<NoteQueryResult>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
   /** The account's SN plan, from the roles SN reports. Never overridable. */
   entitlement(): Entitlement;
@@ -325,7 +324,6 @@ interface ClientState {
   defaultItemsKeyUuid: string | null;
   notesCache: Map<string, DecryptedNote>;
   tagsCache: Map<string, DecryptedTag>;
-  smartViewsCache: Map<string, DecryptedSmartView>;
   encryptedItemsRaw: Map<string, http.RawItem>;
   syncToken: string | null;
   // Timestamp (ms) of the last successful fullSync — drives ensureFresh's
@@ -422,7 +420,6 @@ export async function createClientFromLogin(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
-    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     syncToken: null,
     lastSyncAt: 0,
@@ -481,7 +478,6 @@ export async function createClientFromSession(
     defaultItemsKeyUuid: null,
     notesCache: new Map(),
     tagsCache: new Map(),
-    smartViewsCache: new Map(),
     encryptedItemsRaw: new Map(),
     // Always start with a null syncToken on cold boot — incremental sync
     // skips items_keys (they rarely change), and we have nothing in
@@ -692,7 +688,6 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
       state.encryptedItemsRaw.delete(item.uuid);
       state.notesCache.delete(item.uuid);
       state.tagsCache.delete(item.uuid);
-      state.smartViewsCache.delete(item.uuid);
       state.itemsKeys.delete(item.uuid);
       continue;
     }
@@ -850,20 +845,6 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
     }
   }
 
-  // Fourth pass: decrypt smart views (saved searches). Non-fatal on failure —
-  // a broken view shouldn't block vault access.
-  for (const item of toDecrypt) {
-    if (item.content_type !== "SN|SmartView") continue;
-    try {
-      const view = await decryptSmartView(item, itemsKeyBytesByUuid);
-      state.smartViewsCache.set(view.uuid, view);
-    } catch (err) {
-      logger.warn(`Failed to decrypt smart view ${item.uuid}`, {
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
   pending.full = false;
   pending.uuids.clear();
 
@@ -893,17 +874,28 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
 const PREVIEW_CHARS = 120;
 
 function toSummary(n: DecryptedNote): NoteSummary {
+  // A YAML frontmatter block would fill the whole preview for the notes that
+  // have one ("--- org: wsd type: daily ...", 150 times in one list). The body
+  // is what a reader wants there; the metadata comes back as short fields.
+  // No frontmatter block at all means no `frontmatter` field, so a listing
+  // shows which notes still need one.
+  const meta = compactFrontmatter(n.text);
+  const body = stripFrontmatter(n.text).replace(/\s+/g, " ").trim();
   return {
     uuid: n.uuid,
     title: n.title,
     updatedAt: n.updatedAt,
-    preview: n.text.slice(0, PREVIEW_CHARS),
+    preview: body.slice(0, PREVIEW_CHARS),
+    ...(meta !== null ? { frontmatter: meta.fields } : {}),
+    ...(meta !== null && meta.more > 0 ? { frontmatterMore: meta.more } : {}),
     trashed: n.trashed,
     protected: n.protected,
     locked: n.locked,
     archived: n.archived,
     pinned: n.pinned,
-    noteType: n.noteType,
+    // "unknown" only says the note opens in a custom editor, which every row of
+    // such a vault would repeat; notes_get reports the editor itself.
+    ...(n.noteType !== "unknown" ? { noteType: n.noteType } : {}),
   };
 }
 
@@ -947,7 +939,6 @@ function toTagSummary(t: DecryptedTag): TagSummary {
   return {
     uuid: t.uuid,
     title: t.title,
-    updatedAt: t.updatedAt,
     noteCount: t.references.filter((r) => r.content_type === "Note").length,
     parentUuid: parentUuidOf(t),
   };
@@ -1339,16 +1330,32 @@ function buildClient(state: ClientState): SnClient {
         ? "markdown"
         : "plain-text"
       : decideNoteType(requested, ent()).noteType;
-  // Type and editor for a new note. Without an explicit type, a configured
-  // SN_NEW_NOTE_EDITOR opens it in that editor (paid accounts: free accounts
-  // can't install custom plugins); SN marks notes in custom editors with
-  // noteType "unknown".
+  // Type and editor for a new note. `editor` asks for a plugin editor by
+  // identifier, which SN stores as noteType "unknown" plus editorIdentifier;
+  // without an explicit type or editor, a configured SN_NEW_NOTE_EDITOR opens
+  // it in that editor (paid accounts only: free accounts can't install
+  // custom plugins).
+  const assertCustomEditorAllowed = (): void => {
+    if (!isPaid(ent())) {
+      throw paidFeatureError(
+        "Custom editors",
+        ent(),
+        "The note opens in the plan's own editor; its text works the same in any editor.",
+      );
+    }
+  };
   const createShape = (
     requested: NoteType | undefined,
-  ): { noteType: NoteType; extra: Record<string, unknown> } =>
-    requested === undefined && state.newNoteEditor && isPaid(ent())
+    editor: string | undefined,
+  ): { noteType: NoteType; extra: Record<string, unknown> } => {
+    if (editor !== undefined) {
+      assertCustomEditorAllowed();
+      return { noteType: "unknown", extra: { editorIdentifier: editor } };
+    }
+    return requested === undefined && state.newNoteEditor && isPaid(ent())
       ? { noteType: "unknown", extra: { editorIdentifier: state.newNoteEditor } }
       : { noteType: noteTypeForCreate(requested), extra: {} };
+  };
   // A deliberate type change also drops the old editor, so the note opens in
   // the new type's editor; otherwise the note keeps its editor.
   const extraForType = (existing: DecryptedNote, nextType: NoteType): Record<string, unknown> => {
@@ -1461,6 +1468,18 @@ function buildClient(state: ClientState): SnClient {
   const aiPolicy = (n: DecryptedNote): AiPolicy =>
     state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
 
+  /**
+   * A list/search row. Adds the governance flag (a read-only note says so,
+   * instead of the caller finding out by being refused) and drops the preview
+   * when the caller asked for a bulk listing without it.
+   */
+  const summaryOf = (n: DecryptedNote, preview = true): NoteSummary => {
+    const summary = toSummary(n);
+    if (!preview) delete summary.preview;
+    if (aiPolicy(n) === "read-only") summary.readOnly = true;
+    return summary;
+  };
+
   // A note the user protected in the SN app (re-auth required to open it)
   // is invisible to the AI, exactly like `ai: no-access`: no title, body,
   // dates, tags, counts, search ranking or "it's protected" error — it is
@@ -1563,11 +1582,11 @@ function buildClient(state: ClientState): SnClient {
     return count;
   };
 
-  // Shared evaluation for smart views and ad-hoc predicate queries:
-  // scope-filtered, predicate-matched, sorted by recency, paginated.
+  // Ad-hoc predicate queries (notes_query): scope-filtered, predicate-matched,
+  // sorted by recency, paginated.
   const runPredicate = (
     predicate: Parameters<typeof evaluatePredicate>[0],
-    { limit, offset }: { limit: number; offset: number },
+    { limit, offset, preview }: { limit: number; offset: number; preview?: boolean },
   ): { notes: NoteSummary[]; totalCount: number } => {
     const sc = currentScope();
     const matched = [...state.notesCache.values()]
@@ -1578,7 +1597,9 @@ function buildClient(state: ClientState): SnClient {
       )
       .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
     return {
-      notes: matched.slice(offset, offset + limit).map(toSummary),
+      notes: matched
+        .slice(offset, offset + limit)
+        .map((n) => summaryOf(n, preview ?? true)),
       totalCount: matched.length,
     };
   };
@@ -1617,14 +1638,14 @@ function buildClient(state: ClientState): SnClient {
       throw new ToolError(
         "revision_not_found",
         `Revision ${revisionUuid} not found for this note.`,
-        "List the available revisions with notes_history.",
+        "Use notes_revisions with operation=list to see the available revisions.",
       );
     }
     if (!canViewRevision(meta.required_role, ent())) {
       throw paidFeatureError(
         "Older note history",
         ent(),
-        "Pick a more recent revision from notes_history.",
+        "Pick a more recent revision from notes_revisions operation=list.",
       );
     }
     const rev = await authedCall(state, (cfg) =>
@@ -1634,7 +1655,7 @@ function buildClient(state: ClientState): SnClient {
       throw new ToolError(
         "revision_empty",
         `Revision ${revisionUuid} has no content payload.`,
-        "Pick another revision from notes_history.",
+        "Pick another revision from notes_revisions operation=list.",
       );
     }
     const itemsKeyBytes = new Map<string, Uint8Array>();
@@ -1664,7 +1685,7 @@ function buildClient(state: ClientState): SnClient {
   };
 
   return {
-    async listNotes({ limit, offset, includeTrashed, tag, includeDescendants }) {
+    async listNotes({ limit, offset, includeTrashed, tag, includeDescendants, preview }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       let allowedNoteUuids: Set<string> | null = null;
@@ -1681,7 +1702,7 @@ function buildClient(state: ClientState): SnClient {
         .filter((n) => aiReadable(n))
         .filter((n) => !allowedNoteUuids || allowedNoteUuids.has(n.uuid))
         .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
-      return all.slice(offset, offset + limit).map(toSummary);
+      return all.slice(offset, offset + limit).map((n) => summaryOf(n, preview ?? true));
     },
 
     async stats() {
@@ -1771,6 +1792,8 @@ function buildClient(state: ClientState): SnClient {
           updatedBefore: opts.updatedBefore,
           sort: opts.sort,
           fuzzy: opts.fuzzy,
+          titleOnly: opts.titleOnly,
+          exactTitle: opts.exactTitle,
           isAllowed: (uuid) => {
             if (!scopeAllows(sc, uuid)) return false;
             if (tagFilter !== null && !tagFilter.has(uuid)) return false;
@@ -1783,10 +1806,8 @@ function buildClient(state: ClientState): SnClient {
       const nextOffset = offset + page.length;
       return {
         hits: page.map((h) => ({
-          ...toSummary(h.note),
+          ...summaryOf(h.note, opts.preview ?? true),
           matches: h.matches,
-          totalMatches: h.totalMatches,
-          truncated: h.truncated,
           fuzzy: h.fuzzy,
         })),
         totalCount,
@@ -1802,10 +1823,10 @@ function buildClient(state: ClientState): SnClient {
       return toFullNote(n, state.tagsCache);
     },
 
-    async createNote({ title, text, noteType, tags }) {
+    async createNote({ title, text, noteType, editor, tags }) {
       assertTagsWithinScope(currentScope(), tags);
       const uuid = crypto.randomUUID();
-      const shape = createShape(noteType);
+      const shape = createShape(noteType, editor);
       const resolvedType: NoteType = shape.noteType;
       const resolvedText =
         resolvedType === "super" ? normalizeSuperText(text) : text;
@@ -1876,6 +1897,7 @@ function buildClient(state: ClientState): SnClient {
       for (const input of inputs) {
         assertTagsWithinScope(scCreate, input.tags);
         noteTypeForCreate(input.noteType); // refuse paid-only types up front
+        if (input.editor !== undefined) assertCustomEditorAllowed();
       }
       const nowIso = new Date().toISOString();
       type Prepared = {
@@ -1887,7 +1909,7 @@ function buildClient(state: ClientState): SnClient {
         tags: string[];
       };
       const prepared: Prepared[] = inputs.map((input) => {
-        const shape = createShape(input.noteType);
+        const shape = createShape(input.noteType, input.editor);
         const resolvedType: NoteType = shape.noteType;
         const resolvedText =
           resolvedType === "super"
@@ -2556,7 +2578,7 @@ function buildClient(state: ClientState): SnClient {
           throw new ToolError(
             "scope_orphan",
             `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag — they would immediately fall outside your config scope.`,
-            "Re-file those notes under another in-scope tag first (tags_attach), then delete.",
+            "Re-file those notes under another in-scope tag first (notes_update with addTags), then delete.",
           );
         }
       }
@@ -2615,7 +2637,7 @@ function buildClient(state: ClientState): SnClient {
           throw new ToolError(
             "scope_orphan",
             "Detaching this tag would leave the note with no in-scope tag — it would immediately fall outside your config scope.",
-            "Attach another in-scope tag first (tags_attach), then detach this one.",
+            "Add another in-scope tag first (notes_update with addTags), then remove this one.",
           );
         }
       }
@@ -2651,7 +2673,7 @@ function buildClient(state: ClientState): SnClient {
           return ts >= startMs && ts <= endMs;
         })
         .sort((a, b) => createdTs(a) - createdTs(b))
-        .map(toSummary);
+        .map((n) => summaryOf(n));
     },
 
     async listTasks({ includeDone, tag, noteUuid, limit }) {
@@ -2761,48 +2783,7 @@ function buildClient(state: ClientState): SnClient {
       };
     },
 
-    async listSmartViews() {
-      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      return [...state.smartViewsCache.values()]
-        .sort((a, b) => a.title.localeCompare(b.title))
-        .map((v) => ({
-          uuid: v.uuid,
-          title: v.title,
-          predicateSummary: summarizePredicate(v.predicate),
-          updatedAt: v.updatedAt,
-        }));
-    },
-
-    async runSmartView(idOrTitle, { limit, offset }) {
-      await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
-      const view =
-        state.smartViewsCache.get(idOrTitle) ??
-        [...state.smartViewsCache.values()].find(
-          (v) => v.title.toLowerCase() === idOrTitle.toLowerCase(),
-        );
-      if (!view) {
-        const available = [...state.smartViewsCache.values()]
-          .map((v) => v.title)
-          .join(", ");
-        throw new ToolError(
-          "smartview_not_found",
-          `No smart view matches "${idOrTitle}".` +
-            (available ? ` Available: ${available}.` : " No smart views exist."),
-          "Run smartviews_list to see the saved views, or use notes_query for an ad-hoc predicate.",
-        );
-      }
-      if (!isPredicateJson(view.predicate)) {
-        throw new ToolError(
-          "predicate_invalid",
-          `Smart view "${view.title}" has no usable predicate.`,
-          "The view may have been created by an unsupported client. Use notes_query with an explicit predicate instead.",
-        );
-      }
-      const result = runPredicate(view.predicate, { limit, offset });
-      return { view: { uuid: view.uuid, title: view.title }, ...result };
-    },
-
-    async runPredicateQuery(predicate, { limit, offset }) {
+    async runPredicateQuery(predicate, { limit, offset, preview }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       if (!isPredicateJson(predicate)) {
         throw new ToolError(
@@ -2811,7 +2792,7 @@ function buildClient(state: ClientState): SnClient {
           'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
         );
       }
-      return { view: null, ...runPredicate(predicate, { limit, offset }) };
+      return runPredicate(predicate, { limit, offset, preview });
     },
 
     async sync() {
@@ -2857,7 +2838,7 @@ function buildClient(state: ClientState): SnClient {
       return set
         .sort((a, b) => a.title.localeCompare(b.title))
         .slice(0, 200)
-        .map(toSummary);
+        .map((n) => summaryOf(n));
     },
 
     async getTemplate(tag, uuid, opts) {

@@ -20,6 +20,12 @@ export const uuidSchema = z.string().uuid();
 
 export const noteTypeSchema = z.enum(NOTE_TYPES);
 
+/** A plugin editor's identifier, e.g. frontmatter-md-editor. */
+const editorIdSchema = z
+  .string()
+  .max(200)
+  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/, "an editor identifier: letters, digits, dashes and dots, like frontmatter-md-editor");
+
 export const listInput = z.object({
   limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
@@ -36,9 +42,13 @@ export const listInput = z.object({
     .describe(
       "Also include notes under child tags",
     ),
+  preview: z
+    .boolean()
+    .default(true)
+    .describe(
+      "false = leave out each note's body preview (smaller result when scanning many notes)",
+    ),
 });
-
-export const statsInput = z.object({});
 
 export const searchInput = z.object({
   query: z
@@ -57,6 +67,16 @@ export const searchInput = z.object({
     .boolean()
     .default(true)
     .describe("false = exact words only"),
+  titleOnly: z
+    .boolean()
+    .default(false)
+    .describe("Match the words in titles only; the note body is ignored"),
+  exactTitle: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Keep only notes whose title IS the query, ignoring case and extra spaces ("Journal 2026-12-09"). Text mode only',
+    ),
   limit: z.number().int().min(1).max(100).default(20),
   cursor: z
     .string()
@@ -69,7 +89,13 @@ export const searchInput = z.object({
     .max(500)
     .default(100)
     .describe("Approximate characters of context around each match snippet"),
-  maxMatchesPerHit: z.number().int().min(1).max(50).default(3),
+  maxMatchesPerHit: z
+    .number()
+    .int()
+    .min(1)
+    .max(50)
+    .default(1)
+    .describe("Snippets per hit; raise it only when you need several spots in one note"),
   tag: z
     .string()
     .min(1)
@@ -86,6 +112,12 @@ export const searchInput = z.object({
     ),
   updatedBefore: z.string().optional(),
   includeTrashed: z.boolean().default(false),
+  preview: z
+    .boolean()
+    .default(true)
+    .describe(
+      "false = leave out each hit's body preview (smaller result when scanning many hits)",
+    ),
 });
 
 export const getInput = z.object({
@@ -123,6 +155,28 @@ function checkRows(v: { rows?: unknown; noteType?: NoteType; text?: string }, ct
   }
 }
 
+/** `editor` picks a plugin editor, so it rules out a note type and spreadsheet cells. */
+function checkCreate(
+  v: { editor?: string; noteType?: NoteType; rows?: unknown; text?: string },
+  ctx: z.RefinementCtx,
+): void {
+  checkRows(v, ctx, v.text !== undefined && v.text !== "");
+  if (v.editor !== undefined && v.noteType !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["editor"],
+      message: "give either noteType (a built-in editor) or editor (a plugin editor), not both",
+    });
+  }
+  if (v.editor !== undefined && v.rows !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["editor"],
+      message: "editor opens a plugin editor and rows fill the spreadsheet editor: give one or the other",
+    });
+  }
+}
+
 export const createInput = z
   .object({
     title: z.string().max(500),
@@ -134,10 +188,15 @@ export const createInput = z
       })
       .default(""),
     noteType: noteTypeSchema.optional(),
+    editor: editorIdSchema
+      .optional()
+      .describe(
+        "Open the new note in this plugin editor (its identifier, e.g. frontmatter-md-editor); the text is unchanged. Paid plans only. Not with noteType",
+      ),
     rows: rowsSchema.optional(),
     tags: tagsArraySchema.optional(),
   })
-  .superRefine((v, ctx) => checkRows(v, ctx, v.text !== ""));
+  .superRefine(checkCreate);
 
 export const createManyInput = z.object({
   notes: z.array(createInput).min(1).max(50),
@@ -148,11 +207,6 @@ const confirmTokenSchema = z
   .max(64)
   .optional()
   .describe("Only after the user said yes to a delete: the confirmToken from the previous call");
-
-const editorIdSchema = z
-  .string()
-  .max(200)
-  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/, "an editor identifier: letters, digits, dashes and dots, like frontmatter-md-editor");
 
 const updateFields = z.object({
   uuid: uuidSchema,
@@ -349,12 +403,20 @@ function isBatch(raw: unknown, listKey: string, singleKeys: readonly string[]): 
   return true;
 }
 
-const CREATE_FIELDS = ["title", "text", "noteType", "rows", "tags"] as const;
+const CREATE_FIELDS = ["title", "text", "noteType", "editor", "rows", "tags"] as const;
 const UPDATE_FIELDS = Object.keys(updateFields.shape);
 
 export const frontmatterInput = z
   .object({
-    uuid: uuidSchema,
+    uuid: uuidSchema.optional().describe("The note to read or change (one note)"),
+    uuids: z
+      .array(uuidSchema)
+      .min(1)
+      .max(50)
+      .optional()
+      .describe(
+        "Several notes at once (up to 50): the same key and value applied to every one. Instead of uuid",
+      ),
     operation: z.enum(["get", "set", "delete"]),
     key: z
       .string()
@@ -367,11 +429,17 @@ export const frontmatterInput = z
       .optional()
       .describe("For set: string, number, boolean, or array of strings"),
   })
+  .refine((v) => v.uuid !== undefined || v.uuids !== undefined, {
+    message: "give `uuid` (one note) or `uuids` (several notes)",
+    path: ["uuid"],
+  })
   .refine((v) => v.operation === "get" || v.key !== undefined, {
     message: "set and delete require `key`",
+    path: ["key"],
   })
   .refine((v) => v.operation !== "set" || v.value !== undefined, {
     message: "set requires `value`",
+    path: ["value"],
   });
 
 // `protected` (SN top-level content flag) = the user has marked the note as
@@ -565,6 +633,8 @@ export function registerNoteHandlers(
         mode: args.mode,
         sort: args.sort,
         fuzzy: args.fuzzy,
+        titleOnly: args.titleOnly,
+        exactTitle: args.exactTitle,
         limit: args.limit,
         cursor: args.cursor,
         contextLength: args.contextLength,
@@ -581,6 +651,7 @@ export function registerNoteHandlers(
             ? parseDateInput(args.updatedBefore, tz, true)
             : undefined,
         includeTrashed: args.includeTrashed,
+        preview: args.preview,
       });
       return {
         ...result,
@@ -633,7 +704,10 @@ export function registerNoteHandlers(
       const p = prepareCreate(client, args);
       const uuid = await client.createNote(p.input);
       await client.sync();
-      return withNotices({ uuid }, [p.sheet ? p.sheetNotice : noteTypeNotice(client, args.noteType)]);
+      return withNotices(
+        { uuid, ...(args.editor !== undefined ? { editor: args.editor } : {}) },
+        [p.sheet ? p.sheetNotice : noteTypeNotice(client, args.noteType)],
+      );
     },
     notes_create_many: async (raw: unknown) => {
       const { notes } = createManyInput.parse(raw);
@@ -771,12 +845,10 @@ export function registerNoteHandlers(
       await client.sync();
       return { ok: true, permanent };
     },
-    notes_stats: async (raw: unknown) => {
-      statsInput.parse(raw ?? {});
-      return client.stats();
-    },
-    notes_frontmatter: async (raw: unknown) => {
+    notes_frontmatter: async (raw: unknown): Promise<unknown> => {
+      if (isBatch(raw, "uuids", ["uuid"])) return handlers.notes_frontmatter_many(raw);
       const { uuid, operation, key, value } = frontmatterInput.parse(raw);
+      if (uuid === undefined) throw new ToolError("invalid_input", "No note given.", "Pass `uuid`.");
       const note = await client.getNote(uuid);
       if (!note) {
         throw new ToolError(
@@ -807,6 +879,66 @@ export function registerNoteHandlers(
       });
       await client.sync();
       return { ok: true, uuid, key, ...result };
+    },
+    /**
+     * The same key/value applied to several notes — a day's status updates or
+     * focus markers in one call. One bad note doesn't abort the rest: each
+     * result carries its own `ok`, and the batch syncs once at the end.
+     */
+    notes_frontmatter_many: async (raw: unknown) => {
+      const { uuids, operation, key, value } = frontmatterInput.parse(raw);
+      const list = uuids ?? [];
+      const results: Array<{
+        uuid: string;
+        ok: boolean;
+        error?: string;
+        exists?: boolean;
+        value?: unknown;
+        frontmatter?: Record<string, unknown>;
+      }> = [];
+      for (const uuid of list) {
+        try {
+          const note = await client.getNote(uuid);
+          if (!note) throw noteNotFoundError(uuid);
+          if (note.protected) refuseRead(note);
+          if (operation === "get") {
+            const { data } = parseFrontmatter(note.text);
+            results.push(
+              key !== undefined
+                ? {
+                    uuid,
+                    ok: true,
+                    exists: Object.prototype.hasOwnProperty.call(data, key),
+                    value: data[key] ?? null,
+                  }
+                : { uuid, ok: true, frontmatter: data },
+            );
+            continue;
+          }
+          if (note.locked) refuseWrite(note, "edit frontmatter of");
+          await client.updateFrontmatter({
+            uuid,
+            operation,
+            key: key as string,
+            value,
+          });
+          results.push({ uuid, ok: true });
+        } catch (err) {
+          results.push({
+            uuid,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (operation !== "get") await client.sync();
+      return {
+        ok: results.every((r) => r.ok),
+        operation,
+        ...(key !== undefined ? { key } : {}),
+        count: results.length,
+        results,
+      };
     },
   };
   return handlers;

@@ -3,7 +3,6 @@ import {
   evaluatePredicate,
   isPredicateJson,
   notePredicateTarget,
-  summarizePredicate,
   type PredicateJson,
 } from "./predicates.js";
 import type { DecryptedNote } from "./protocol004.js";
@@ -122,14 +121,6 @@ describe("helpers", () => {
     expect(t.tagsCount).toBe(3);
     expect(t.trashed).toBe(true);
     expect(t.pinned).toBe(true);
-  });
-
-  it("summarizePredicate renders a readable line", () => {
-    const s = summarizePredicate({
-      operator: "and",
-      value: [leaf("trashed", "=", false), leaf("title", "startsWith", "W")],
-    });
-    expect(s).toBe('trashed = false AND title startsWith "W"');
   });
 });
 

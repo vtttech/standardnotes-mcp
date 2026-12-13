@@ -20,28 +20,21 @@ import {
   registerNoteHandlers,
   replaceInInput,
   searchInput,
-  statsInput,
   updateToolInput,
 } from "./tools/notes.js";
 import {
   registerTagHandlers,
   syncInput,
-  tagsAttachInput,
   tagsCreateInput,
   tagsDeleteInput,
-  tagsDetachInput,
   tagsGetInput,
   tagsListInput,
   tagsUpdateInput,
 } from "./tools/tags.js";
-import {
-  notesQueryInput,
-  registerSmartViewHandlers,
-  smartviewsListInput,
-  smartviewsNotesInput,
-} from "./tools/smartviews.js";
+import { notesQueryInput, registerQueryHandlers } from "./tools/query.js";
 import {
   periodicAppendInput,
+  periodicGetInput,
   periodicListInput,
   registerDailyHandlers,
 } from "./tools/daily.js";
@@ -51,13 +44,8 @@ import {
   taskToggleInput,
 } from "./tools/tasks.js";
 import { exportInput, registerExportHandlers } from "./tools/export.js";
-import {
-  historyInput,
-  registerHistoryHandlers,
-  revisionGetInput,
-  revisionRestoreInput,
-} from "./tools/history.js";
-import { linkInput, linksInput, registerLinkHandlers } from "./tools/links.js";
+import { registerHistoryHandlers, revisionsInput } from "./tools/history.js";
+import { linksInput, registerLinkHandlers } from "./tools/links.js";
 import {
   createFromTemplateInput,
   registerTemplateHandlers,
@@ -143,18 +131,20 @@ export async function startServer(): Promise<void> {
 
   const h = registerNoteHandlers(client, { guardDelete });
   const t = registerTagHandlers(client);
-  const sv = registerSmartViewHandlers(client);
-  const d = registerDailyHandlers(client, config.periodicTag);
+  const q = registerQueryHandlers(client);
+  const d = registerDailyHandlers(client, config.periodicTag, config.periodicTitle);
   const tk = registerTaskHandlers(client);
-  const hist = registerHistoryHandlers(client);
-  const lk = registerLinkHandlers(client);
+  const hist = registerHistoryHandlers(client, { readOnly: config.readOnly });
+  const lk = registerLinkHandlers(client, { readOnly: config.readOnly });
   const tpl = registerTemplateHandlers(client, {
     templatesTag: config.templatesTag,
     shared: config.sharedTemplates,
   });
 
   // In read-only mode, write tools are not registered at all — they don't
-  // appear in tools/list, so the agent never tries them.
+  // appear in tools/list, so the agent never tries them. notes_revisions and
+  // notes_links are both read and write, so they stay registered and refuse
+  // their write operation instead (see readOnly in their handlers).
   const WRITE_TOOLS = new Set([
     "notes_create",
     "notes_update",
@@ -164,14 +154,10 @@ export async function startServer(): Promise<void> {
     "notes_frontmatter",
     "periodic_append",
     "notes_task_toggle",
-    "notes_revision_restore",
-    "notes_link",
     "notes_create_from_template",
     "tags_create",
     "tags_update",
     "tags_delete",
-    "tags_attach",
-    "tags_detach",
   ]);
   type ToolRegistrar = (
     name: string,
@@ -221,19 +207,13 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_list",
-    "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, preview. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags. To find notes by words in them, use notes_search instead.",
+    "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, a body `preview` (frontmatter skipped) and, when the note has frontmatter, its keys as short fields (\"type\": \"daily\"): status, focus, type, client and date first, long lists as \"SMARTMEET, PINE369 +8\", and any key the size budget left out counted in `frontmatterMore`. `readOnly: true` marks a note its own rules make read-only; `noteType` is left out for custom-editor notes. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags; preview=false omits the previews for a bulk scan. To find notes by words in them, use notes_search instead.",
     listInput.shape,
     wrap(h.notes_list),
   );
   registerTool(
-    "notes_stats",
-    "Counts and size of the vault (\"how many notes do I have\"), note types, and sync health (cache age, decrypt failures).",
-    statsInput.shape,
-    wrap(h.notes_stats),
-  );
-  registerTool(
     "notes_search",
-    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body; small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets, totalCount and nextCursor (pass back as `cursor` for more). To list a tag's notes, use notes_list.",
+    "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body (frontmatter isn't searched: use notes_query for `frontmatter.<key>`); small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). When you know the title, exactTitle=true keeps only notes whose title is exactly the query (\"Journal 2026-12-09\") and titleOnly=true searches titles alone, so a title search doesn't return every note that mentions the words. mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets from the note body (one per hit by default), each hit's body `preview` and its frontmatter as short fields (`readOnly: true` when the note's rules make it read-only; `frontmatterMore` when keys were left out), totalCount and nextCursor (pass back as `cursor` for more); preview=false omits the previews. To list a tag's notes, use notes_list.",
     searchInput.shape,
     wrap(h.notes_search),
   );
@@ -245,7 +225,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_create",
-    "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
+    "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `editor` opens the new note straight in a plugin editor by identifier (e.g. frontmatter-md-editor; paid plans), so no follow-up notes_update is needed. `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
     createToolInput.shape,
     wrap(h.notes_create),
   );
@@ -287,7 +267,7 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "tags_create",
-    "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note; use tags_attach for that.",
+    "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note: use notes_update with addTags for that.",
     tagsCreateInput.shape,
     wrap(t.tags_create),
   );
@@ -304,18 +284,6 @@ export async function startServer(): Promise<void> {
     wrap(t.tags_delete),
   );
   registerTool(
-    "tags_attach",
-    "Add a tag to a note (\"tag this as work\", \"file this under Projects\"). Needs the note uuid (notes_search) and the tag uuid (tags_list).",
-    tagsAttachInput.shape,
-    wrap(t.tags_attach),
-  );
-  registerTool(
-    "tags_detach",
-    "Remove a tag from a note (\"take this out of Projects\"). The note itself is kept.",
-    tagsDetachInput.shape,
-    wrap(t.tags_detach),
-  );
-  registerTool(
     "sync",
     "Force a full re-sync when results look out of date, e.g. the user just edited notes in the Standard Notes app. Usually not needed: writes sync first.",
     syncInput.shape,
@@ -323,27 +291,21 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "notes_frontmatter",
-    "Read or change a note's YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
+    "Read or change YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). One note: `uuid`. Several notes at once, all with the same key and value (e.g. \"mark these four done\"): `uuids` (up to 50) - the result reports each note's ok/error, and failures don't stop the rest. Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
     frontmatterInput.shape,
     wrap(h.notes_frontmatter),
   );
   registerTool(
-    "smartviews_list",
-    "List the user's Smart Views (saved searches, \"what views do I have\") with a summary of each filter. Free accounts usually have none. For a one-off filter, use notes_query.",
-    smartviewsListInput.shape,
-    wrap(sv.smartviews_list),
-  );
-  registerTool(
-    "smartviews_notes",
-    "Notes in one Smart View (\"show my Action items view\"). `view`: uuid or title. Returns notes and totalCount; page with limit/offset.",
-    smartviewsNotesInput.shape,
-    wrap(sv.smartviews_notes),
-  );
-  registerTool(
     "notes_query",
-    "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a Standard Notes predicate (syntax under `predicate`). Not for finding words in notes: use notes_search.",
+    "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a predicate (syntax under `predicate`); preview=false omits the previews for a bulk scan. Not for finding words in notes: use notes_search.",
     notesQueryInput.shape,
-    wrap(sv.notes_query),
+    wrap(q.notes_query),
+  );
+  registerTool(
+    "periodic_get",
+    "Read the period's note by date without guessing its title (\"read today's journal\", \"what did I write on Monday\"). period: day (default: the daily journal), week or month; `date` is any day in the period, default today. The note's title comes from the user's configured format (SN_PERIODIC_TITLE, e.g. \"Journal 2026-12-10\" or \"Today - Thu Dec 10\"), so don't search for it by title: this tool returns found + uuid, title, text, and found=false when the note doesn't exist yet (periodic_append creates it).",
+    periodicGetInput.shape,
+    wrap(d.periodic_get),
   );
   registerTool(
     "periodic_list",
@@ -353,27 +315,15 @@ export async function startServer(): Promise<void> {
   );
   registerTool(
     "periodic_append",
-    "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default): today's \"Journal YYYY-MM-DD\"; week: \"Week 2026-W49\"; month: \"Month 2026-12\". The text to add goes in `content` (not `text`). Creates the note for the current period if needed; a past `date` works only if its note exists.",
+    "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default) is the daily journal, week the note for that ISO week, month the note for that calendar month. The text to add goes in `content` (not `text`). The title comes from the user's configured format, so don't build one. Creates the note for the current period if needed; a past `date` works only if its note exists.",
     periodicAppendInput.shape,
     wrap(d.periodic_append),
   );
   registerTool(
-    "notes_history",
-    "List a note's past versions, newest first (\"what did this say last week\", \"undo my last edit\"). Free plans keep recent versions only.",
-    historyInput.shape,
-    wrap(hist.notes_history),
-  );
-  registerTool(
-    "notes_revision_get",
-    "Read one past version of a note (revisionUuid from notes_history). Read-only; to bring it back, use notes_revision_restore.",
-    revisionGetInput.shape,
-    wrap(hist.notes_revision_get),
-  );
-  registerTool(
-    "notes_revision_restore",
-    "Restore a note to a past version (revisionUuid from notes_history). The current text is saved as a version first, so this can be undone.",
-    revisionRestoreInput.shape,
-    wrap(hist.notes_revision_restore),
+    "notes_revisions",
+    "Past versions of a note (\"what did this say last week\", \"undo my last edit\"). operation=list: the versions, newest first (free plans keep recent ones only); get: read one, needs `revisionUuid`; restore: bring one back, needs `revisionUuid` - the current text is saved as a version first, so it can be undone.",
+    revisionsInput.shape,
+    wrap(hist.notes_revisions),
   );
   registerTool(
     "notes_tasks",
@@ -390,15 +340,9 @@ export async function startServer(): Promise<void> {
 
   registerTool(
     "notes_links",
-    "How a note connects to others (\"what links to this note\"): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links.",
+    "How a note connects to others. operation=list (default): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links. operation=add: link this note to `target` (a [[Target Title]] wikilink at the end or under `section`, plus a native link on paid plans); needs both uuids, skips links that already exist.",
     linksInput.shape,
     wrap(lk.notes_links),
-  );
-  registerTool(
-    "notes_link",
-    "Link one note to another (\"link this to my Project X note\"): adds a [[Target Title]] wikilink to the source note (at the end, or under `section`), plus a native link on paid plans. Needs both uuids. Skips links that already exist.",
-    linkInput.shape,
-    wrap(lk.notes_link),
   );
 
   registerTool(
@@ -587,7 +531,7 @@ export async function startServer(): Promise<void> {
       const untagged = notes.filter((n) => !tagged.has(n.uuid));
       const listing =
         untagged
-          .map((n) => `- ${n.title} (${n.uuid}): ${n.preview.slice(0, 80)}`)
+          .map((n) => `- ${n.title} (${n.uuid}): ${(n.preview ?? "").slice(0, 80)}`)
           .join("\n") || "(every note is tagged)";
       const tagNames = tags.map((t) => t.title).join(", ") || "(none yet)";
       return {
@@ -596,7 +540,7 @@ export async function startServer(): Promise<void> {
             role: "user" as const,
             content: {
               type: "text" as const,
-              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling tags_attach for anything.`,
+              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling notes_update with addTags for anything.`,
             },
           },
         ],

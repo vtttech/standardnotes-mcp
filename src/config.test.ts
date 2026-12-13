@@ -22,6 +22,13 @@ describe("loadConfig", () => {
     expect(c.deleteConfirm).toBe("auto");
   });
 
+  it("accepts a periodic title template and ignores one with unknown placeholders", () => {
+    const good = "Today - {weekdayShort} {monthShort} {day}";
+    expect(loadConfig({ SN_PERIODIC_TITLE: good }).periodicTitle).toBe(good);
+    expect(loadConfig({ SN_PERIODIC_TITLE: "   " }).periodicTitle).toBeNull();
+    expect(loadConfig({ SN_PERIODIC_TITLE: "Today - {bogus}" }).periodicTitle).toBeNull();
+  });
+
   it("parses booleans liberally", () => {
     expect(loadConfig({ SN_READ_ONLY: "true" }).readOnly).toBe(true);
     expect(loadConfig({ SN_READ_ONLY: "1" }).readOnly).toBe(true);

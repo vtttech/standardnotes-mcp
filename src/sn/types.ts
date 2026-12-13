@@ -16,7 +16,29 @@ export interface NoteSummary {
   uuid: string;
   title: string;
   updatedAt: string;
-  preview: string;
+  /**
+   * Body text with the YAML frontmatter block skipped (see frontmatter).
+   * Absent when the caller asked for `preview: false` (bulk listings).
+   */
+  preview?: string;
+  /**
+   * The note's frontmatter as short fields ({"type": "daily"}) when it has a
+   * frontmatter block; absent when it has none. Priority keys first; governance
+   * keys (`ai`, `ai-<client>`) are left out - `readOnly` reports the effect
+   * that matters.
+   */
+  frontmatter?: Record<string, string>;
+  /**
+   * How many frontmatter keys the size budget left out of `frontmatter`
+   * (absent when none were). Read them with notes_frontmatter.
+   */
+  frontmatterMore?: number;
+  /**
+   * True when this note's `ai:` frontmatter makes it read-only for this
+   * client (SN_GOVERNANCE), so a listing shows why an edit would be refused.
+   * Absent otherwise: notes are writable unless this says otherwise.
+   */
+  readOnly?: boolean;
   trashed: boolean;
   // Standard Notes' note-level "protected" flag (requires re-auth in the app
   // to view). When true, listing tools mask `title`/`preview` and the read
@@ -27,7 +49,12 @@ export interface NoteSummary {
   locked: boolean;
   archived: boolean;
   pinned: boolean;
-  noteType: NoteType;
+  /**
+   * SN's note type. Omitted when it is "unknown", which only means the note
+   * opens in a custom editor (its `editorIdentifier`): "unknown" on every row
+   * of a frontmatter-md-editor vault says nothing.
+   */
+  noteType?: NoteType;
 }
 
 export interface SizeDelta {
@@ -65,25 +92,21 @@ export interface Note {
   editor?: string;
 }
 
-export interface SmartViewSummary {
-  uuid: string;
-  title: string;
-  /** One-line human-readable rendering of the predicate tree. */
-  predicateSummary: string;
-  updatedAt: string;
-}
-
-export interface SmartViewResult {
-  /** null for ad-hoc predicate queries (notes_query). */
-  view: { uuid: string; title: string } | null;
+/** Result of an ad-hoc predicate query (notes_query). */
+export interface NoteQueryResult {
   notes: NoteSummary[];
   totalCount: number;
 }
 
+/**
+ * What tags_list returns per tag. Deliberately no timestamps: tags_list is a
+ * lookup table (every other tool wants the uuid), and a vault with 69 tags
+ * sent 69 updatedAt values the caller never used. tags_get still returns the
+ * full item, dates included, for one tag.
+ */
 export interface TagSummary {
   uuid: string;
   title: string;
-  updatedAt: string;
   noteCount: number;
   // SN stores the folder hierarchy as a TagToParentTag reference on the child
   // (see standardnotes/app packages/models .../Tag.ts). Top-level tags have
@@ -101,9 +124,12 @@ export interface Tag {
 }
 
 export interface SearchHit extends NoteSummary {
+  /**
+   * Body snippets around the match (one by default). Title and frontmatter
+   * matches produce no snippet: the title is already a field, and
+   * frontmatter isn't searched.
+   */
   matches: Array<{ snippet: string; index: number }>;
-  totalMatches: number;
-  truncated: boolean;
   /** Matched only through typo tolerance or title similarity. */
   fuzzy: boolean;
 }
@@ -120,6 +146,7 @@ export interface SearchOptions {
   limit: number;
   cursor?: string;
   contextLength: number;
+  /** Snippets per hit. Default 1: more than one repeats the same body text. */
   maxMatchesPerHit: number;
   tag?: string;
   includeDescendants: boolean;
@@ -131,6 +158,15 @@ export interface SearchOptions {
   sort?: "relevance" | "updated";
   /** Typo-tolerant text matching. Default true. */
   fuzzy?: boolean;
+  /** false = leave `preview` out of each hit (bulk searches). Default true. */
+  preview?: boolean;
+  /** Match against note titles only; the body is ignored. */
+  titleOnly?: boolean;
+  /**
+   * Keep only notes whose title IS the query (case- and space-insensitive,
+   * so "Journal 2026-12-09" finds that note and nothing else). Text mode.
+   */
+  exactTitle?: boolean;
 }
 
 export interface VaultStats {

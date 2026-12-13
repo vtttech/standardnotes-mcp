@@ -4,11 +4,11 @@ import type { DecryptedNote } from "./protocol004.js";
 import { parseFrontmatter } from "./frontmatter.js";
 
 /**
- * Evaluator for Standard Notes Smart View predicates. SN stores a saved
- * search as a JSON tree of { keypath, operator, value } leaves combined
- * with "and"/"or" compounds (and a "not" negation whose value is a single
- * sub-predicate). See standardnotes/app packages/models .../Runtime/
- * Predicate. This is a compatible subset: comparisons on numbers and
+ * Evaluator for Standard Notes predicate trees, the JSON format the app uses
+ * for its Smart View saved searches. A tree is { keypath, operator, value }
+ * leaves combined with "and"/"or" compounds (and a "not" negation whose value
+ * is a single sub-predicate). See standardnotes/app packages/models .../
+ * Runtime/Predicate. This is a compatible subset: comparisons on numbers and
  * strings, startsWith/includes/matches for text, and `in` for arrays.
  * Unknown keypaths resolve to undefined, which only ever satisfies `!=`.
  */
@@ -149,18 +149,3 @@ export function notePredicateTarget(
   };
 }
 
-/** One-line human summary of a predicate tree, for smartviews_list. */
-export function summarizePredicate(predicate: unknown): string {
-  if (!isPredicateJson(predicate)) return "(no predicate)";
-  const { operator, value, keypath } = predicate;
-  if (operator === "and" || operator === "or") {
-    const parts = Array.isArray(value)
-      ? value.map((p) => summarizePredicate(p))
-      : [];
-    return parts.join(` ${operator.toUpperCase()} `);
-  }
-  if (operator === "not") {
-    return `NOT (${summarizePredicate(value)})`;
-  }
-  return `${keypath ?? "?"} ${operator} ${JSON.stringify(value)}`;
-}

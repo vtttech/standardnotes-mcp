@@ -1,6 +1,7 @@
 import { logger } from "./security/logger.js";
 import type { TagScopeConfig } from "./sn/scope.js";
 import type { DeleteConfirmMode } from "./confirmDelete.js";
+import { PERIODIC_TITLE_PLACEHOLDERS, unknownTitlePlaceholders } from "./sn/dates.js";
 import { selectTools, type ToolSelection } from "./toolSets.js";
 
 /**
@@ -21,6 +22,9 @@ import { selectTools, type ToolSelection } from "./toolSets.js";
  *                            tag, even outside SN_READ_TAGS: read-only,
  *                            through the template tools only
  *   SN_PERIODIC_TAG=Journal  optional tag new daily/weekly/monthly notes get
+ *   SN_PERIODIC_TITLE="Today - {weekdayShort} {monthShort} {day}"  title
+ *                            format for the daily journal note, if the vault
+ *                            doesn't use "Journal YYYY-MM-DD"
  *   SN_NEW_NOTE_EDITOR=frontmatter-md-editor  editor new notes open
  *                            in when no type is asked for (paid plans)
  *   SN_TOOLS=history,periodic  tool groups (or single tools) added to the
@@ -56,6 +60,12 @@ export interface ServerConfig {
   sharedTemplates: boolean;
   /** Optional tag new periodic (daily/weekly/monthly) notes get. */
   periodicTag: string | null;
+  /**
+   * SN_PERIODIC_TITLE: title template for the daily journal note, e.g.
+   * "Today - {weekdayShort} {monthShort} {day}". null keeps the built-in
+   * "Journal {label}". Placeholders: see PERIODIC_TITLE_PLACEHOLDERS.
+   */
+  periodicTitle: string | null;
   /** SN_NEW_NOTE_EDITOR: editor identifier for new notes, or null for the type's default. */
   newNoteEditor: string | null;
   /** SN_TOOLS: which tools are registered. */
@@ -102,6 +112,22 @@ function parseTagList(raw: string | undefined): string[] {
     .filter((s) => s.length > 0);
 }
 
+/** A title template using only known placeholders; a typo is reported and ignored. */
+function parsePeriodicTitle(raw: string | undefined): string | null {
+  const v = trimmedOrNull(raw);
+  if (v === null) return null;
+  const unknown = unknownTitlePlaceholders(v);
+  if (unknown.length > 0) {
+    logger.warn(
+      `SN_PERIODIC_TITLE has unknown placeholder(s) ${unknown.map((p) => `{${p}}`).join(", ")}; ` +
+        `available: ${PERIODIC_TITLE_PLACEHOLDERS.map((p) => `{${p}}`).join(", ")}. ` +
+        "Keeping the default daily title (Journal {label})",
+    );
+    return null;
+  }
+  return v;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const readTags = parseTagList(env.SN_READ_TAGS);
   const denyTags = parseTagList(env.SN_DENY_TAGS);
@@ -126,6 +152,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     templatesTag: trimmedOrNull(env.SN_TEMPLATES_TAG) ?? "Templates",
     sharedTemplates: parseBool(env.SN_SHARED_TEMPLATES),
     periodicTag: trimmedOrNull(env.SN_PERIODIC_TAG),
+    periodicTitle: parsePeriodicTitle(env.SN_PERIODIC_TITLE),
     newNoteEditor: parseEditorId(env.SN_NEW_NOTE_EDITOR),
     tools: selectTools(env.SN_TOOLS),
   };
@@ -149,6 +176,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     templatesTag: config.templatesTag,
     sharedTemplates: config.sharedTemplates,
     periodicTag: config.periodicTag,
+    periodicTitle: config.periodicTitle,
     newNoteEditor: config.newNoteEditor,
     tools: config.tools.enabled === null ? "all" : [...config.tools.enabled],
   });
