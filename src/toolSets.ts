@@ -5,7 +5,7 @@
  * tool more reliably from fewer.
  *
  * The core set is always on. SN_TOOLS adds groups or single tools to it,
- * comma-separated (`SN_TOOLS=history,periodic,notes_stats`), or `all` for
+ * comma-separated (`SN_TOOLS=history,periodic,sync`), or `all` for
  * every tool. vault_export is separate: it needs SN_ALLOW_EXPORT=true.
  */
 

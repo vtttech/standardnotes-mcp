@@ -9,7 +9,7 @@ describe("SN_TOOLS", () => {
     expect([...(s.enabled ?? [])].sort()).toEqual([...CORE_TOOLS].sort());
     expect(s.offGroups).toEqual(Object.keys(TOOL_GROUPS));
     expect(toolEnabled(s, "notes_search")).toBe(true);
-    expect(toolEnabled(s, "notes_history")).toBe(false);
+    expect(toolEnabled(s, "notes_revisions")).toBe(false);
   });
 
   it("adds groups and single tools to the core set", () => {

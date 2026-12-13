@@ -36,6 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `tags_list` no longer returns each tag's `updatedAt`: a vault with 69 tags was sending 69 timestamps the AI never used, on every call. A tag in that list is now exactly `uuid`, `title`, `noteCount` and `parentUuid` — what the tool description already promised. `tags_get` still returns the full item, dates included, for the one tag it is asked about.
 - Search ranking puts a note whose title *is* the query above every other hit, so a note that merely repeats the words in its body (or matches fuzzily) no longer competes with the note the user meant.
 
+- Docs: the Frontmatter MD Editor install link points at the current manifest (`frontmatter-md-editor.json`), and the changelog no longer names the retired identifier, so the README and the identifier this server asks for agree.
+
 ## [3.3.1] - 2026-12-08
 
 ### Changed
