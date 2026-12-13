@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - `notes_revisions` no longer returns each version's `requiredRole` (`CORE_USER` / `PLUS_USER` / `PRO_USER`) - an entitlement label the server uses internally to decide which versions this account may see, not a property of the version.
+- `notes_create` with `notes` (several notes at once) is no longer refused with "also got text" when no top-level `text` was sent: the tool schema carried `text` with a default, and the MCP SDK applies schema defaults before the tool handler runs, so every batch call looked like it also passed one note's fields. The default now lives only in the schema the handler parses with, so `{ notes: [...] }` works and a real mix is still refused.
 
 ## [3.4.0] - 2026-12-10
 

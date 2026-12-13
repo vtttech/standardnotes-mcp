@@ -358,6 +358,13 @@ const sameFields = <T extends z.ZodRawShape>(shape: T) => z.object(shape).catcha
 export const createToolInput = z.object({
   ...createInput.shape,
   title: z.string().max(500).optional().describe("Needed for one note"),
+  // No `.default("")` here, unlike createInput. The MCP SDK parses the
+  // arguments with this shape and hands the already-parsed object to the
+  // handler, so a default arrived as `text: ""` on every call - and the batch
+  // check reads any of these keys being present as "one note's fields were
+  // given too" (the spurious "also got text"). createInput, which the single
+  // and batch paths actually parse with, still defaults text to "".
+  text: z.string().max(MAX_TEXT_BYTES).optional(),
   notes: z
     .array(sameFields({ title: z.string().max(500) }))
     .min(1)
@@ -389,6 +396,9 @@ export const deleteToolInput = z.object({
  * Whether a merged-tool call is for several notes (`listKey` given). Mixing
  * the list with one note's fields is refused, so nothing is silently ignored.
  */
+// NOTE: the SDK validates arguments against the tool's shape *before* the
+// handler runs and applies zod defaults, so a merged tool's top-level fields
+// must not carry defaults: they would look like fields the caller sent.
 function isBatch(raw: unknown, listKey: string, singleKeys: readonly string[]): boolean {
   const r = (raw ?? {}) as Record<string, unknown>;
   if (r[listKey] === undefined) return false;
