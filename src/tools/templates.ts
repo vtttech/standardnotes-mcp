@@ -4,7 +4,7 @@ import type { NoteSummary } from "../sn/types.js";
 import { ToolError } from "../security/errors.js";
 import { isoWeek, resolveTimeZone, timeInZone, todayInZone } from "../sn/dates.js";
 import { renderTemplate } from "../sn/templates.js";
-import { decideNoteType, noticeOnce } from "../sn/entitlement.js";
+import { decideNoteType, isPaid, noticeOnce } from "../sn/entitlement.js";
 import { uuidSchema } from "./notes.js";
 
 export const templatesListInput = z.object({});
@@ -143,25 +143,45 @@ export function registerTemplateHandlers(client: SnClient, opts: TemplateOptions
         }
       }
 
-      // Same plan rules as notes_create: a super template is refused on a
-      // free account, other paid editor types become plain text.
-      const decision = decideNoteType(template.noteType, client.entitlement());
+      // A template that lives in a plugin editor (frontmatter-md-editor) is
+      // copied into that editor: that is what "start from my template" means.
+      // A free account must not fail the way an explicit `editor` does, so the
+      // copy becomes plain text and a notice explains why. Super is refused on
+      // a free account (its content is a document, not text, so converting
+      // would corrupt it). Every other template keeps its type only where the
+      // type means something (markdown); a bare "unknown" is not passed, so a
+      // plain template follows SN_NEW_NOTE_EDITOR exactly like notes_create.
+      const entitlement = client.entitlement();
+      const decision = decideNoteType(template.noteType, entitlement);
+      const editor = template.editor;
+      const keepEditor = editor !== undefined && isPaid(entitlement);
+      const keepType = template.noteType === "super" || template.noteType === "markdown";
       const uuid = await client.createNote({
         title: renderedTitle.text,
         text: body.text,
-        noteType: template.noteType,
+        ...(keepEditor ? { editor } : {}),
+        ...(keepEditor || !keepType ? {} : { noteType: template.noteType }),
         tags,
       });
       await client.sync();
       const unfilled = [...new Set([...renderedTitle.unfilled, ...body.unfilled])];
+      // One notice, not two: when the editor was dropped, that is the reason the
+      // type changed too, and decision.notice would repeat it.
+      const notice = noticeOnce(
+        client,
+        editor !== undefined && !keepEditor
+          ? `Created as plain text without its plugin editor (${editor}): plugin editors need a paid plan. The text is unchanged.`
+          : decision.notice,
+      );
       return {
         uuid,
         title: renderedTitle.text,
         template: { uuid: template.uuid, title: template.title },
         // {{date}}/{{time}} were filled in this zone (SN_TIMEZONE, else the computer's).
         timezone: tz,
+        ...(keepEditor ? { editor } : {}),
         ...(unfilled.length > 0 ? { unfilled } : {}),
-        ...(noticeOnce(client, decision.notice) ? { notices: [decision.notice as string] } : {}),
+        ...(notice !== undefined ? { notices: [notice] } : {}),
       };
     },
   };

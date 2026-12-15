@@ -5,9 +5,11 @@ import {
   buildEntry,
   cursorConfigPath,
   desktopConfigPath,
+  desktopInstallLines,
   existingServerEnv,
   installDesktop,
   installJsonConfig,
+  parseConfigFlag,
   pickEmail,
   printCodeInstructions,
   resolvePaths,
@@ -119,15 +121,15 @@ async function wire(
   readTags: string[],
 ): Promise<void> {
   if (choice.wiring === "claude-desktop") {
-    const { configPath, backup } = await installDesktop({
+    const result = await installDesktop({
       email,
       paths,
       clientName,
       readTags,
     });
-    process.stdout.write(`  Updated Claude Desktop config at ${configPath}\n`);
-    if (backup) process.stdout.write(`  (previous config backed up to ${backup})\n`);
-    process.stdout.write("  Quit Claude Desktop fully and relaunch to pick up the change.\n");
+    for (const line of desktopInstallLines(result)) {
+      process.stdout.write(`${line}\n`);
+    }
     return;
   }
   if (choice.wiring === "cursor") {
@@ -366,6 +368,9 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
+  // --config <path> picks the Claude Desktop config file outright.
+  const { configPath } = parseConfigFlag(process.argv.slice(2));
+  if (configPath !== undefined) process.env.SN_CLAUDE_CONFIG = configPath;
   runSetup().catch((err) => {
     process.stderr.write(
       `${err instanceof Error ? err.message : String(err)}\n`,

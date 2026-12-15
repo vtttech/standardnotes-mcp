@@ -13,7 +13,7 @@ function fakeClient(free = false) {
         : { plan: "paid" as const, roles: ["PRO_USER"] },
     ),
     listNoteRevisions: vi.fn(async () => [
-      { uuid: REV, createdAt: "2026-12-09T00:00:00Z", updatedAt: "2026-12-09T00:00:00Z", requiredRole: "CORE_USER" },
+      { uuid: REV, createdAt: "2026-12-09T00:00:00Z", updatedAt: "2026-12-09T00:00:00Z" },
     ]),
     getNoteRevision: vi.fn(async () => ({
       revisionUuid: REV,
@@ -43,6 +43,8 @@ describe("notes_revisions", () => {
     expect(c.listNoteRevisions).toHaveBeenCalledWith(NOTE);
     expect(res).toMatchObject({ operation: "list", uuid: NOTE, count: 1 });
     expect(res.revisions).toHaveLength(1);
+    // requiredRole is an entitlement label the server keeps to itself.
+    expect(Object.keys(res.revisions[0]!)).toEqual(["uuid", "createdAt", "updatedAt"]);
   });
 
   it("tells free accounts that only recent versions are kept", async () => {

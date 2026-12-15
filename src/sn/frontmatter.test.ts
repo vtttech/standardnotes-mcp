@@ -38,6 +38,12 @@ describe("compactFrontmatter", () => {
     });
   });
 
+  it("never shows ai keys and never counts them as left out", () => {
+    const fm = compactFrontmatter("---\norg: wsd\nai: ok\n---\n\nbody");
+    expect(fm?.fields).toEqual({ org: "wsd" });
+    expect(fm?.more).toBe(0);
+  });
+
   it("puts the keys a listing is read for first, whatever the document order", () => {
     const fm = compactFrontmatter(DOC);
     expect(Object.keys(fm?.fields ?? {}).slice(0, 5)).toEqual([

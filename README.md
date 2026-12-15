@@ -70,6 +70,8 @@ In a source checkout the commands are `npm run setup`, `npm run login` and `npm 
 
 The app step (in `standardnotes-mcp-login`, or later `standardnotes-mcp-setup`) offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. Claude Desktop, Claude Code and Cursor are marked when they're found on this computer, and pressing Enter connects those. For Claude Desktop and Cursor it writes the config directly, with a timestamped backup. For Claude Code it offers to run `claude mcp add --scope user ...` for you (the server is then available in every project), and prints the command instead if you decline or it fails. For the rest it prints ready-to-paste settings with the exact paths for your machine.
 
+Claude Desktop's config is written to the file **that build reads**: `%APPDATA%\Claude\claude_desktop_config.json` for the standard Windows installer, and `%LOCALAPPDATA%\Claude-Data\<package family>\claude_desktop_config.json` for the Microsoft Store build (which never reads the `%APPDATA%` file). The full path written is always printed, and if its folder didn't exist setup says so rather than assuming — see [troubleshooting](./docs/troubleshooting.md#windows-claude-desktop-never-shows-the-server) if the server doesn't appear. `--config <path>` (or `SN_CLAUDE_CONFIG`) writes to the file you name instead.
+
 Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings.
 
 For each client it asks which tags it may see, checks the names against your vault, and writes them as `SN_READ_TAGS` (see [scopes](#limiting-an-ai-to-tags-scopes)). Press Enter for the whole vault. When re-running setup for a client that already has tags set, Enter keeps them and `all` removes the limit. Settings you added by hand, such as `SN_DENY_TAGS` or `SN_READ_ONLY`, are kept.
@@ -159,7 +161,7 @@ Each hit comes with **one** snippet by default (raise `maxMatchesPerHit` for mor
 - A note with **no** frontmatter block has no `frontmatter` field — the quickest way to spot notes that still need one. A block with nothing displayable comes back as `{}`.
 - `noteType` is left out when it is `unknown`, which only means the note opens in a custom editor (frontmatter-md-editor and friends); `notes_get` reports that `editor`.
 
-`ai:` keys are operator rules, not note metadata, so they stay out of the fields; instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
+`ai:` keys are operator rules, not note metadata, so they stay out of the fields **and are not counted in `frontmatterMore`** (`ai: ok` is the default and shows nothing); instead a note whose `ai:` (or matching `ai-<client>:` key) makes it read-only for this client carries `readOnly: true`, so you see it in the list instead of finding out by being refused when you edit. A `no-access` note never appears at all.
 
 **Bulk scans.** Pass `preview: false` to `notes_list`, `notes_search` or `notes_query` to leave the preview out of every row — the biggest saving when you're scanning 150 notes. Exact frontmatter values are always available from `notes_frontmatter`.
 
@@ -174,6 +176,8 @@ Ranking uses only the notes the AI may see, so scores never reveal anything abou
 `{{date}}` `{{time}}` `{{datetime}}` `{{title}}` `{{week}}` `{{month}}` `{{year}}`, plus any `{{name}}` you pass in `vars`.
 
 The new note is tagged with the template's own tags that the client can see (never Templates). If there are none and the client is limited to one tag, it gets that tag; if it's limited to several, the AI is asked to pick one. Placeholders without a value are left in place and listed back. Substitution is plain text — templates never run code.
+
+A template that lives in a plugin editor (e.g. `frontmatter-md-editor`) is copied **into that editor**, and the reply echoes `editor`. On a free plan the copy is plain text with the template's text unchanged, and one notice explains why (plugin editors need a paid plan). Markdown and Super templates keep their type; a plain template gets `SN_NEW_NOTE_EDITOR`, exactly like `notes_create`.
 
 ### Templates with tag scopes
 
@@ -348,6 +352,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_CACHE_TTL_MS` | `30000` | Read-cache freshness window (`0` = sync before every read) |
 | `SN_TIMEZONE` | your computer's timezone | Timezone for date filters, journal and periodic tools, and template dates (an IANA name such as `Europe/London`) |
 | `KEYCHAIN_SERVICE` | `standardnotes-mcp` | Keychain service name (multiple accounts) |
+| `SN_CLAUDE_CONFIG` | unset | **Setup/install only:** the Claude Desktop config file to write, same as `--config <path>`. For an install the tool can't find on its own |
 
 ## Roadmap
 

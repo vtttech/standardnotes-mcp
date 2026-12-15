@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SnClient } from "../sn/client.js";
 import type { Note, NoteSummary } from "../sn/types.js";
-import { registerNoteHandlers } from "./notes.js";
+import { createInput, createToolInput, registerNoteHandlers } from "./notes.js";
 
 function summary(over: Partial<NoteSummary> = {}): NoteSummary {
   return {
@@ -815,6 +815,24 @@ describe("merged tools: one note or several", () => {
     expect(c.createNotesBatch).not.toHaveBeenCalled();
     expect(c.updateNotesBatch).not.toHaveBeenCalled();
     expect(c.deleteNotesBatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("merged-tool schema hygiene", () => {
+  it("the create tool must not carry a text default, or a batch call looks mixed", () => {
+    // The SDK parses arguments with the tool shape and applies defaults before
+    // the handler, so a default here became `text: ""` on every batch call and
+    // was reported as "also got text".
+    expect(createToolInput.shape.text.parse(undefined)).toBeUndefined();
+    // The single-note and batch paths parse with createInput, which still does.
+    expect(createInput.shape.text.parse(undefined)).toBe("");
+  });
+
+  it("treats an undefined text as absent when `notes` is given", async () => {
+    const c = fakeClient();
+    await registerNoteHandlers(c).notes_create({ notes: [{ title: "A" }], text: undefined });
+    expect(c.createNotesBatch).toHaveBeenCalledTimes(1);
+    expect(c.createNote).not.toHaveBeenCalled();
   });
 });
 

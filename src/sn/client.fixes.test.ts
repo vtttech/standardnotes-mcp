@@ -492,6 +492,70 @@ describe("SN_NEW_NOTE_EDITOR", () => {
   });
 });
 
+describe("notes_create_from_template and the template's editor", () => {
+  const EDITOR = "frontmatter-md-editor";
+  const TEMPLATES = uuid(97);
+  const T_EDITOR = uuid(98);
+  const T_PLAIN = uuid(99);
+
+  const fixture: FixtureNote[] = [
+    {
+      uuid: T_EDITOR,
+      title: "Editor template",
+      text: "# {{date}}",
+      noteType: "unknown" as const,
+      editorIdentifier: EDITOR,
+    },
+    { uuid: T_PLAIN, title: "Plain template", text: "# {{date}}" },
+  ];
+  const folders: FixtureTag[] = [
+    { uuid: TEMPLATES, title: "Templates", notes: [T_EDITOR, T_PLAIN] },
+  ];
+
+  async function createWith(config: Partial<SnClientConfig>, roles: string[], template: string) {
+    const { client, vault } = await clientFor(fixture, folders, config, roles);
+    const { registerTemplateHandlers } = await import("../tools/templates.js");
+    const h = registerTemplateHandlers(client, { templatesTag: "Templates" });
+    const res = await h.notes_create_from_template({ template });
+    const item = vault.pushed.find((i) => i.uuid === res.uuid)!;
+    return { res, note: await vault.decryptPushed(item) };
+  }
+
+  it("getTemplate reports the template's plugin editor", async () => {
+    const { client } = await clientFor(fixture, folders, {}, ["PRO_USER"]);
+    const t = await client.getTemplate("Templates", T_EDITOR);
+    expect(t?.noteType).toBe("unknown");
+    expect(t?.editor).toBe(EDITOR);
+    expect((await client.getTemplate("Templates", T_PLAIN))?.editor).toBeUndefined();
+  });
+
+  it("copies the template's editor onto the new note", async () => {
+    const { res, note } = await createWith({}, ["PRO_USER"], "Editor template");
+    expect(note.noteType).toBe("unknown");
+    expect(note.extra.editorIdentifier).toBe(EDITOR);
+    expect(note.text).not.toContain("{{");
+    expect(res.editor).toBe(EDITOR);
+  });
+
+  it('a plain template follows SN_NEW_NOTE_EDITOR instead of a bare "unknown"', async () => {
+    const { res, note } = await createWith({ newNoteEditor: EDITOR }, ["PRO_USER"], "Plain template");
+    expect(note.noteType).toBe("unknown");
+    expect(note.extra.editorIdentifier).toBe(EDITOR);
+    // Like notes_create, `editor` is echoed only when this handler set it.
+    expect(res.editor).toBeUndefined();
+  });
+
+  it("free accounts keep the text as plain text and explain the editor", async () => {
+    const { res, note } = await createWith({}, ["CORE_USER"], "Editor template");
+    expect(note.noteType).toBe("plain-text");
+    expect(note.extra.editorIdentifier).toBeUndefined();
+    expect(note.text).not.toContain("{{");
+    expect(res.editor).toBeUndefined();
+    expect(res.notices).toHaveLength(1);
+    expect(res.notices?.[0]).toContain(EDITOR);
+  });
+});
+
 describe("spreadsheet notes can't be edited as text", () => {
   const SHEET = uuid(90);
   const notes = [{ uuid: SHEET, title: "s", text: "{\"sheets\":[]}", noteType: "spreadsheet" as const }];

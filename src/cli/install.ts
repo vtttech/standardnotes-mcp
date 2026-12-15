@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,24 +40,146 @@ export function resolvePaths(): ResolvedPaths {
   return { node: process.execPath, server };
 }
 
-export function desktopConfigPath(): string {
-  const p = platform();
-  if (p === "darwin") {
-    return join(
-      homedir(),
-      "Library",
-      "Application Support",
-      "Claude",
-      "claude_desktop_config.json",
+/** The config file's name, the same in both Claude Desktop layouts. */
+const CLAUDE_CONFIG_FILE = "claude_desktop_config.json";
+
+/** Where Claude Desktop's config is, and how that was decided. */
+export interface DesktopConfigLocation {
+  path: string;
+  /**
+   * `override` = --config / SN_CLAUDE_CONFIG; `store` = the Microsoft Store
+   * build's data folder; `store-package` = that build's package family, which
+   * exists but has no data folder yet; `standard` = the installer's folder.
+   */
+  source: "override" | "store" | "store-package" | "standard";
+  /** The config file exists already (it gets updated, not created). */
+  existed: boolean;
+  /** Its folder exists. False means install would create it - a guess. */
+  folderExists: boolean;
+}
+
+/** What locateDesktopConfig needs to know. Injectable so it can be tested. */
+export interface DesktopProbe {
+  platform?: NodeJS.Platform;
+  env?: Record<string, string | undefined>;
+  home?: string;
+  isDir?: (path: string) => boolean;
+  isFile?: (path: string) => boolean;
+  subdirs?: (path: string) => string[];
+}
+
+const realProbe: Required<DesktopProbe> = {
+  platform: platform(),
+  env: process.env,
+  home: homedir(),
+  isDir: (path) => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+  isFile: (path) => {
+    try {
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  },
+  subdirs: (path) => {
+    try {
+      return readdirSync(path, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name);
+    } catch {
+      return [];
+    }
+  },
+};
+
+/**
+ * Claude Desktop's config file, and how it was found.
+ *
+ * macOS: ~/Library/Application Support/Claude. The Windows installer uses
+ * %APPDATA%\Claude. The **Microsoft Store (MSIX) build** keeps its data in
+ * %LOCALAPPDATA%\Claude-Data\<package family> (e.g. claude_pzs8sxrjxfjjc) and
+ * reads the config from there - a write to %APPDATA%\Claude succeeds there and
+ * is never read. So the Store build is checked first, but only when its data
+ * folder actually exists: on a machine running the standard installer nothing
+ * under Claude-Data is there and %APPDATA%\Claude is used, as before.
+ *
+ * `--config <path>` (carried in SN_CLAUDE_CONFIG) beats all detection.
+ * `folderExists: false` on the result is the signal that the location is a
+ * guess: the caller tells the user rather than creating a folder silently.
+ */
+export function locateDesktopConfig(probe: DesktopProbe = {}): DesktopConfigLocation {
+  const p: Required<DesktopProbe> = {
+    platform: probe.platform ?? realProbe.platform,
+    env: probe.env ?? realProbe.env,
+    home: probe.home ?? realProbe.home,
+    isDir: probe.isDir ?? realProbe.isDir,
+    isFile: probe.isFile ?? realProbe.isFile,
+    subdirs: probe.subdirs ?? realProbe.subdirs,
+  };
+  const override = p.env.SN_CLAUDE_CONFIG?.trim();
+  if (override) {
+    const path = resolve(override);
+    return {
+      path,
+      source: "override",
+      existed: p.isFile(path),
+      folderExists: p.isDir(dirname(path)),
+    };
+  }
+  if (p.platform === "darwin") {
+    const path = join(p.home, "Library", "Application Support", "Claude", CLAUDE_CONFIG_FILE);
+    return { path, source: "standard", existed: p.isFile(path), folderExists: p.isDir(dirname(path)) };
+  }
+  if (p.platform !== "win32") {
+    throw new Error(
+      `Claude Desktop is not available on ${p.platform}. Use \`standardnotes-mcp-install code\` for Claude Code instead.`,
     );
   }
-  if (p === "win32") {
-    const appdata = process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
-    return join(appdata, "Claude", "claude_desktop_config.json");
+  const appData = p.env.APPDATA ?? join(p.home, "AppData", "Roaming");
+  const localAppData = p.env.LOCALAPPDATA ?? join(p.home, "AppData", "Local");
+  const standardDir = join(appData, "Claude");
+  const standard = join(standardDir, CLAUDE_CONFIG_FILE);
+  const storeData = join(localAppData, "Claude-Data");
+  // A folder under Claude-Data means the Store build keeps its data there; a
+  // config file in one of them is the file it reads.
+  const storeDirs = p.subdirs(storeData);
+  const storeDir =
+    storeDirs.find((d) => p.isFile(join(storeData, d, CLAUDE_CONFIG_FILE))) ?? storeDirs[0];
+  if (storeDir !== undefined) {
+    const path = join(storeData, storeDir, CLAUDE_CONFIG_FILE);
+    return { path, source: "store", existed: p.isFile(path), folderExists: true };
   }
-  throw new Error(
-    `Claude Desktop is not available on ${p}. Use \`standardnotes-mcp-install code\` for Claude Code instead.`,
-  );
+  if (p.isFile(standard)) {
+    return { path: standard, source: "standard", existed: true, folderExists: true };
+  }
+  // The Store build is installed (its package folder exists) but has never
+  // run, so Claude-Data has nothing yet. Its family folder is the lowercase
+  // package family name.
+  const family = p.subdirs(join(localAppData, "Packages")).find((d) => /^claude_/i.test(d));
+  if (family !== undefined) {
+    const dir = join(storeData, family.toLowerCase());
+    return {
+      path: join(dir, CLAUDE_CONFIG_FILE),
+      source: "store-package",
+      existed: false,
+      folderExists: p.isDir(dir),
+    };
+  }
+  return {
+    path: standard,
+    source: "standard",
+    existed: false,
+    folderExists: p.isDir(standardDir),
+  };
+}
+
+export function desktopConfigPath(): string {
+  return locateDesktopConfig().path;
 }
 
 async function readJsonOrEmpty(path: string): Promise<Record<string, unknown>> {
@@ -180,12 +302,25 @@ export async function existingServerEnv(
   }
 }
 
+/** What an install wrote, and what to warn about. */
+export interface InstallResult {
+  configPath: string;
+  backup: string | null;
+  /** The config folder did not exist and this call created it. */
+  createdFolder: boolean;
+  /** How Claude Desktop's config path was chosen (desktop installs only). */
+  source?: DesktopConfigLocation["source"];
+}
+
 /** Merge a server entry into any mcpServers-style JSON config file. */
 export async function installJsonConfig(opts: {
   configPath: string;
   entry: InstallEntry;
   serverKey?: string;
-}): Promise<{ configPath: string; backup: string | null }> {
+}): Promise<InstallResult> {
+  // A missing folder is worth reporting: for Claude Desktop it means the
+  // location was a guess, and the server may never be picked up.
+  const folderExisted = existsSync(dirname(opts.configPath));
   await mkdir(dirname(opts.configPath), { recursive: true });
   const backup = await backupOnce(opts.configPath);
   const config = await readJsonOrEmpty(opts.configPath);
@@ -208,7 +343,7 @@ export async function installJsonConfig(opts: {
     JSON.stringify(config, null, 2) + "\n",
     "utf8",
   );
-  return { configPath: opts.configPath, backup };
+  return { configPath: opts.configPath, backup, createdFolder: !folderExisted };
 }
 
 export async function installDesktop(opts: {
@@ -217,11 +352,65 @@ export async function installDesktop(opts: {
   clientName?: string;
   readTags?: string[];
   configPath?: string;
-}): Promise<{ configPath: string; backup: string | null }> {
-  return installJsonConfig({
-    configPath: opts.configPath ?? desktopConfigPath(),
+}): Promise<InstallResult> {
+  // With an explicit path there is nothing to detect (and no platform check:
+  // a chosen file is written wherever it is).
+  const location = opts.configPath === undefined ? locateDesktopConfig() : null;
+  const result = await installJsonConfig({
+    configPath: opts.configPath ?? (location as DesktopConfigLocation).path,
     entry: buildEntry(opts.paths, opts.email, opts.clientName, opts.readTags),
   });
+  return { ...result, source: location?.source ?? "override" };
+}
+
+/**
+ * What to print after writing Claude Desktop's config: the full path (so it
+ * can be checked against Settings > Developer > Edit Config), which layout was
+ * found, and a warning when the folder had to be created.
+ */
+export function desktopInstallLines(r: InstallResult): string[] {
+  const lines = [`  Updated Claude Desktop config at ${r.configPath}`];
+  if (r.source === "store" || r.source === "store-package") {
+    lines.push("  (the Microsoft Store build of Claude Desktop keeps its config here)");
+  }
+  if (r.backup !== null) lines.push(`  (previous config backed up to ${r.backup})`);
+  if (r.createdFolder) {
+    lines.push(
+      "  Note: that folder did not exist, so it was created. If Claude never shows the server,",
+      "  open Claude Desktop > Settings > Developer > Edit Config to see which file it reads,",
+      '  then re-run with --config "<that file>" (or set SN_CLAUDE_CONFIG to it).',
+    );
+  }
+  lines.push("  Quit Claude Desktop fully and relaunch to pick up the change.");
+  return lines;
+}
+
+/**
+ * `--config <path>` / `--config=<path>`: the Claude Desktop config file to
+ * write, for an install this tool can't find on its own. The rest of argv is
+ * returned for the caller's own arguments.
+ */
+export function parseConfigFlag(argv: string[]): { configPath?: string; rest: string[] } {
+  const rest: string[] = [];
+  let configPath: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    if (arg === "--config") {
+      const value = argv[i + 1];
+      if (value === undefined || value === "") {
+        throw new Error("--config needs a path: --config <path>");
+      }
+      configPath = value;
+      i++;
+    } else if (arg.startsWith("--config=")) {
+      const value = arg.slice("--config=".length);
+      if (value === "") throw new Error("--config needs a path: --config=<path>");
+      configPath = value;
+    } else {
+      rest.push(arg);
+    }
+  }
+  return { configPath, rest };
 }
 
 export async function printCodeInstructions(
@@ -247,7 +436,7 @@ function parseTargets(argv: string[]): Target[] {
       if (!targets.includes(a)) targets.push(a);
     } else {
       throw new Error(
-        `Unknown argument: "${a}". Usage: standardnotes-mcp-install [desktop] [code]`,
+        `Unknown argument: "${a}". Usage: standardnotes-mcp-install [desktop] [code] [--config <path>]`,
       );
     }
   }
@@ -256,7 +445,9 @@ function parseTargets(argv: string[]): Target[] {
 }
 
 async function main(): Promise<void> {
-  const targets = parseTargets(process.argv.slice(2));
+  const { configPath: flag, rest } = parseConfigFlag(process.argv.slice(2));
+  if (flag !== undefined) process.env.SN_CLAUDE_CONFIG = flag;
+  const targets = parseTargets(rest);
   const paths = resolvePaths();
   if (!existsSync(paths.server)) {
     throw new Error(
@@ -269,16 +460,10 @@ async function main(): Promise<void> {
   for (const t of targets) {
     if (t === "desktop") {
       try {
-        const { configPath, backup } = await installDesktop({ email, paths });
-        process.stdout.write(
-          `Updated Claude Desktop config at ${configPath}\n`,
-        );
-        if (backup) {
-          process.stdout.write(`(previous config backed up to ${backup})\n`);
+        const result = await installDesktop({ email, paths });
+        for (const line of desktopInstallLines(result)) {
+          process.stdout.write(`${line}\n`);
         }
-        process.stdout.write(
-          "Quit Claude Desktop fully (⌘Q on macOS) and relaunch to pick up the change.\n",
-        );
       } catch (err) {
         process.stderr.write(
           `Desktop install failed: ${err instanceof Error ? err.message : String(err)}\n`,

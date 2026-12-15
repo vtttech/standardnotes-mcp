@@ -2,6 +2,7 @@
 import readline from "node:readline";
 import { logger } from "../security/logger.js";
 import { createClientFromLogin } from "../sn/client.js";
+import { parseConfigFlag } from "./install.js";
 import { isMainModule } from "./isMain.js";
 
 const CTRL_C = "\u0003";
@@ -123,6 +124,10 @@ export async function runLogin(): Promise<string> {
 // Skipped with --no-setup or when stdin isn't a terminal (scripts).
 if (isMainModule(import.meta.url)) {
   (async () => {
+    // --config <path> picks the Claude Desktop config file outright (login
+    // continues into setup, which writes it).
+    const { configPath } = parseConfigFlag(process.argv.slice(2));
+    if (configPath !== undefined) process.env.SN_CLAUDE_CONFIG = configPath;
     const email = await runLogin();
     if (process.argv.includes("--no-setup") || process.stdin.isTTY !== true) {
       process.stdout.write(
