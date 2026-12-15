@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // keytar is a top-level import in install.ts. Mock it so the test doesn't
@@ -14,7 +14,14 @@ vi.mock("@napi-rs/keyring/keytar.js", () => ({
   },
 }));
 
-import { buildEntry, existingServerEnv, installDesktop } from "./install.js";
+import {
+  buildEntry,
+  desktopInstallLines,
+  existingServerEnv,
+  installDesktop,
+  locateDesktopConfig,
+  parseConfigFlag,
+} from "./install.js";
 
 const fakePaths = {
   node: "/abs/path/to/node",
@@ -176,5 +183,145 @@ describe("install — installDesktop (against a tmpdir)", () => {
     await expect(
       installDesktop({ email: "a@b.co", paths: fakePaths, configPath }),
     ).rejects.toThrow(/not valid JSON/);
+  });
+
+  it("reports a folder it had to create, and prints the path with that warning", async () => {
+    const nested = join(dir, "not-there", "claude_desktop_config.json");
+    const result = await installDesktop({ email: "a@b.co", paths: fakePaths, configPath: nested });
+    expect(result.createdFolder).toBe(true);
+    expect(result.source).toBe("override");
+    const text = desktopInstallLines(result).join("\n");
+    expect(text).toContain(`Updated Claude Desktop config at ${nested}`);
+    expect(text).toContain("did not exist");
+    expect(text).toContain("--config");
+  });
+
+  it("does not warn when the folder was already there", async () => {
+    const result = await installDesktop({ email: "a@b.co", paths: fakePaths, configPath });
+    expect(result.createdFolder).toBe(false);
+    const text = desktopInstallLines(result).join("\n");
+    expect(text).toContain(`Updated Claude Desktop config at ${configPath}`);
+    expect(text).not.toContain("did not exist");
+  });
+});
+
+describe("install — locateDesktopConfig (which Claude Desktop config is the real one)", () => {
+  const HOME = join("C:", "u");
+  const APPDATA = join(HOME, "AppData", "Roaming");
+  const LOCAL = join(HOME, "AppData", "Local");
+  const STANDARD_DIR = join(APPDATA, "Claude");
+  const STANDARD = join(STANDARD_DIR, "claude_desktop_config.json");
+  // The Microsoft Store build: data under Claude-Data\<package family>, the
+  // family folder named in lowercase.
+  const FAMILY_DIR = join(LOCAL, "Packages", "Claude_pzs8sxrjxfjjc");
+  const STORE_DATA = join(LOCAL, "Claude-Data");
+  const STORE_DIR = join(STORE_DATA, "claude_pzs8sxrjxfjjc");
+  const STORE = join(STORE_DIR, "claude_desktop_config.json");
+
+  /** A fake Windows filesystem: the directory and file paths that exist. */
+  function win(
+    dirs: string[],
+    files: string[],
+    env: Record<string, string | undefined> = {},
+  ) {
+    const d = new Set(dirs);
+    const f = new Set(files);
+    return {
+      platform: "win32" as const,
+      home: HOME,
+      env: { APPDATA, LOCALAPPDATA: LOCAL, ...env },
+      isDir: (p: string) => d.has(p),
+      isFile: (p: string) => f.has(p),
+      subdirs: (p: string) =>
+        [...d].filter((x) => dirname(x) === p).map((x) => basename(x)),
+    };
+  }
+
+  it("keeps %APPDATA%\\Claude on a standard install, even with the Store package present", () => {
+    // A machine with both: the Store package folder exists, Claude-Data is
+    // empty, and Claude Desktop reads the %APPDATA% config.
+    const loc = locateDesktopConfig(
+      win([STANDARD_DIR, FAMILY_DIR, STORE_DATA], [STANDARD]),
+    );
+    expect(loc).toEqual({ path: STANDARD, source: "standard", existed: true, folderExists: true });
+  });
+
+  it("uses the Store build's data folder when it holds the config", () => {
+    // The reported machine: a stray config in %APPDATA% too, but Claude only
+    // reads the one under Claude-Data.
+    const loc = locateDesktopConfig(win([STANDARD_DIR, STORE_DIR], [STANDARD, STORE]));
+    expect(loc).toEqual({ path: STORE, source: "store", existed: true, folderExists: true });
+  });
+
+  it("points at the Store data folder even before it has a config file", () => {
+    const loc = locateDesktopConfig(win([STORE_DIR], []));
+    expect(loc).toEqual({ path: STORE, source: "store", existed: false, folderExists: true });
+  });
+
+  it("finds the Store build by its package family before it has ever run", () => {
+    const loc = locateDesktopConfig(win([FAMILY_DIR], []));
+    expect(loc).toEqual({
+      path: STORE,
+      source: "store-package",
+      existed: false,
+      folderExists: false,
+    });
+  });
+
+  it("falls back to %APPDATA%\\Claude and flags the guess when nothing exists", () => {
+    const loc = locateDesktopConfig(win([], []));
+    expect(loc).toEqual({ path: STANDARD, source: "standard", existed: false, folderExists: false });
+  });
+
+  it("lets SN_CLAUDE_CONFIG override detection (and the platform check)", () => {
+    const chosen = join("D:", "claude", "claude_desktop_config.json");
+    const loc = locateDesktopConfig({
+      platform: "linux",
+      env: { SN_CLAUDE_CONFIG: chosen },
+      isDir: () => true,
+      isFile: () => false,
+      subdirs: () => [],
+    });
+    expect(loc).toEqual({ path: chosen, source: "override", existed: false, folderExists: true });
+  });
+
+  it("keeps the macOS location", () => {
+    const loc = locateDesktopConfig({
+      platform: "darwin",
+      home: "/Users/u",
+      env: {},
+      isDir: () => true,
+      isFile: () => true,
+      subdirs: () => [],
+    });
+    expect(loc.path).toBe(
+      join("/Users/u", "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+    );
+    expect(loc.source).toBe("standard");
+  });
+});
+
+describe("install — parseConfigFlag (--config <path>)", () => {
+  it("leaves argv alone when there is no --config", () => {
+    expect(parseConfigFlag(["desktop"])).toEqual({ configPath: undefined, rest: ["desktop"] });
+  });
+
+  it("takes the value from --config <path> and keeps the other arguments", () => {
+    expect(parseConfigFlag(["desktop", "--config", "C:\\c.json", "code"])).toEqual({
+      configPath: "C:\\c.json",
+      rest: ["desktop", "code"],
+    });
+  });
+
+  it("takes the value from --config=<path>", () => {
+    expect(parseConfigFlag(["--config=/tmp/c.json"])).toEqual({
+      configPath: "/tmp/c.json",
+      rest: [],
+    });
+  });
+
+  it("refuses a --config with no path", () => {
+    expect(() => parseConfigFlag(["--config"])).toThrow(/--config needs a path/);
+    expect(() => parseConfigFlag(["--config="])).toThrow(/--config needs a path/);
   });
 });

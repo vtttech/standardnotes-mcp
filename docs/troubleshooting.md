@@ -87,6 +87,18 @@ standardnotes-mcp-logout old@example.com
 SN_EMAIL=new@example.com standardnotes-mcp-login
 ```
 
+### Windows: Claude Desktop never shows the server
+
+`standardnotes-mcp-setup` writes `%APPDATA%\Claude\claude_desktop_config.json`, which is where the **standard installer's** Claude Desktop reads its config. The **Microsoft Store (MSIX) build** keeps its data under `%LOCALAPPDATA%\Claude-Data\<package family>` (for example `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude_desktop_config.json`) and never reads the `%APPDATA%` file: the write succeeds, no error appears, and the server is never launched (and `mcp-server-standardnotes-mcp.log` is never created).
+
+Since **3.4.1** setup looks for the Store build's data folder first and writes there (the full path is printed), and says so when the config folder had to be created — the sign the location was a guess. To check or fix by hand:
+
+1. In Claude Desktop open **Settings → Developer → Edit Config**: that is the file Claude actually reads.
+2. If the `standardnotes-mcp` entry isn't in it, re-run setup with that path: `standardnotes-mcp-setup --config "<that file>"` (or `standardnotes-mcp-install desktop --config "<that file>"`, or set `SN_CLAUDE_CONFIG` to it).
+3. Quit Claude Desktop from the system tray and reopen it. A server that still fails to start then leaves a log in `%LOCALAPPDATA%\Claude\logs`.
+
+On older versions, copy the entry across by hand and delete the stray `%APPDATA%\Claude\claude_desktop_config.json` (and that folder if it is left empty).
+
 ### Windows: every test file fails before running
 
 Running `npm test` from a path with a lowercase drive letter (`c:\...`, which some terminals and editors use) makes Vitest load its own modules twice, and every test file fails with `Cannot read properties of undefined (reading 'config')`. Start from an uppercase one: in PowerShell, `Set-Location C:\path\to\standardnotes-mcp` before `npm test`.

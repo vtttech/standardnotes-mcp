@@ -70,6 +70,8 @@ In a source checkout the commands are `npm run setup`, `npm run login` and `npm 
 
 The app step (in `standardnotes-mcp-login`, or later `standardnotes-mcp-setup`) offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. Claude Desktop, Claude Code and Cursor are marked when they're found on this computer, and pressing Enter connects those. For Claude Desktop and Cursor it writes the config directly, with a timestamped backup. For Claude Code it offers to run `claude mcp add --scope user ...` for you (the server is then available in every project), and prints the command instead if you decline or it fails. For the rest it prints ready-to-paste settings with the exact paths for your machine.
 
+Claude Desktop's config is written to the file **that build reads**: `%APPDATA%\Claude\claude_desktop_config.json` for the standard Windows installer, and `%LOCALAPPDATA%\Claude-Data\<package family>\claude_desktop_config.json` for the Microsoft Store build (which never reads the `%APPDATA%` file). The full path written is always printed, and if its folder didn't exist setup says so rather than assuming — see [troubleshooting](./docs/troubleshooting.md#windows-claude-desktop-never-shows-the-server) if the server doesn't appear. `--config <path>` (or `SN_CLAUDE_CONFIG`) writes to the file you name instead.
+
 Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings.
 
 For each client it asks which tags it may see, checks the names against your vault, and writes them as `SN_READ_TAGS` (see [scopes](#limiting-an-ai-to-tags-scopes)). Press Enter for the whole vault. When re-running setup for a client that already has tags set, Enter keeps them and `all` removes the limit. Settings you added by hand, such as `SN_DENY_TAGS` or `SN_READ_ONLY`, are kept.
@@ -350,6 +352,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_CACHE_TTL_MS` | `30000` | Read-cache freshness window (`0` = sync before every read) |
 | `SN_TIMEZONE` | your computer's timezone | Timezone for date filters, journal and periodic tools, and template dates (an IANA name such as `Europe/London`) |
 | `KEYCHAIN_SERVICE` | `standardnotes-mcp` | Keychain service name (multiple accounts) |
+| `SN_CLAUDE_CONFIG` | unset | **Setup/install only:** the Claude Desktop config file to write, same as `--config <path>`. For an install the tool can't find on its own |
 
 ## Roadmap
 
