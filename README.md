@@ -48,6 +48,7 @@ standardnotes-mcp-login
 |---|---|
 | `standardnotes-mcp-login` | Log in, then connect AI clients. `--no-setup` logs in only (re-login, or add another account) |
 | `standardnotes-mcp-setup` | Connect or reconfigure AI clients later (logs in first if no session exists) |
+| `standardnotes-mcp-setup --web` | The same setup in your browser: sign in, pick apps, tick tag scopes from your vault, write the configs. `--no-open` prints the link instead of opening it |
 | `standardnotes-mcp-logout <email>` | Wipe the keychain session — revokes MCP access without touching your SN password |
 | `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
 | `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
@@ -71,6 +72,8 @@ In a source checkout the commands are `npm run setup`, `npm run login` and `npm 
 The app step (in `standardnotes-mcp-login`, or later `standardnotes-mcp-setup`) offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. Claude Desktop, Claude Code and Cursor are marked when they're found on this computer, and pressing Enter connects those. For Claude Desktop and Cursor it writes the config directly, with a timestamped backup. For Claude Code it offers to run `claude mcp add --scope user ...` for you (the server is then available in every project), and prints the command instead if you decline or it fails. For the rest it prints ready-to-paste settings with the exact paths for your machine.
 
 Claude Desktop's config is written to the file **that build reads**: `%APPDATA%\Claude\claude_desktop_config.json` for the standard Windows installer, and `%LOCALAPPDATA%\Claude-Data\<package family>\claude_desktop_config.json` for the Microsoft Store build (which never reads the `%APPDATA%` file). The full path written is always printed, and if its folder didn't exist setup says so rather than assuming — see [troubleshooting](./docs/troubleshooting.md#windows-claude-desktop-never-shows-the-server) if the server doesn't appear. `--config <path>` (or `SN_CLAUDE_CONFIG`) writes to the file you name instead.
+
+Prefer a page to the prompts? **`standardnotes-mcp-setup --web`** (or `standardnotes-mcp-login --web`) opens the same steps in your browser: sign in (skipped when a session is already stored), tick the apps, tick the tags each may see from your vault, and it writes the same configs — including on a re-run, where every connected app shows what it currently sees. The page is served by your own computer on `127.0.0.1` with a one-time link; nothing is sent anywhere except the sign-in you type, straight to Standard Notes. `--no-open` prints the link instead of opening it, `--port N` fixes the port.
 
 Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings.
 

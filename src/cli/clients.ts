@@ -20,6 +20,26 @@ export interface Probes {
 
 export type Detectable = "claude-desktop" | "claude-code" | "cursor";
 
+/** How a client gets its settings: a written JSON file, a CLI, a form, or a pasted snippet. */
+export type Wiring = "claude-desktop" | "claude-code" | "cursor" | "lumo" | "manual";
+
+export interface ClientChoice {
+  label: string;
+  defaultName: string;
+  wiring: Wiring;
+}
+
+/** The AI apps setup offers, in display order. Shared by the terminal and the web wizard. */
+export const CLIENT_CHOICES: ClientChoice[] = [
+  { label: "Claude (Desktop app)", defaultName: "claude", wiring: "claude-desktop" },
+  { label: "Claude Code (CLI)", defaultName: "claude", wiring: "claude-code" },
+  { label: "ChatGPT", defaultName: "chatgpt", wiring: "manual" },
+  { label: "Kimi Code (CLI)", defaultName: "kimi", wiring: "manual" },
+  { label: "Lumo (Proton)", defaultName: "lumo", wiring: "lumo" },
+  { label: "Cursor", defaultName: "cursor", wiring: "cursor" },
+  { label: "Other (enter a name)", defaultName: "", wiring: "manual" },
+];
+
 /**
  * Apps that look installed. Claude Desktop and Cursor create their config
  * folder on first run; Claude Code is detected by its `claude` command.

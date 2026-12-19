@@ -128,6 +128,14 @@ if (isMainModule(import.meta.url)) {
     // continues into setup, which writes it).
     const { configPath } = parseConfigFlag(process.argv.slice(2));
     if (configPath !== undefined) process.env.SN_CLAUDE_CONFIG = configPath;
+    if (process.argv.includes("--web")) {
+      // The same login + setup in the browser (a stored session skips the
+      // sign-in page).
+      const { runWebSetup } = await import("./webSetup.js");
+      const outcome = await runWebSetup();
+      if (outcome.closedBy === "timeout") process.exitCode = 1;
+      return;
+    }
     const email = await runLogin();
     if (process.argv.includes("--no-setup") || process.stdin.isTTY !== true) {
       process.stdout.write(

@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `standardnotes-mcp-setup --web` (and `standardnotes-mcp-login --web`): the same setup in the browser. A page served by your own computer (`127.0.0.1`, one-time link, `--no-open` prints the link instead of opening it, `--port N` fixes the port) walks through the steps: sign in (skipped when a keychain session is already stored), tick the AI apps (found ones pre-ticked), give each a name and its tag scope — tags are checkboxes from your vault, with the current settings prefilled — then it writes the same configs as the terminal flow (timestamped backups, the Microsoft Store config-path detection, the `--config` override). A re-run shows what every app currently sees ("connected — name claude, sees only WSD") and only changes what you change. Same functions underneath as the terminal setup; no new dependencies.
+
 ## [3.4.1] - 2026-12-13
 
 ### Changed
