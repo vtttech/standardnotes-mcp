@@ -344,7 +344,7 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
       "\nThe name is what per-note rules match: a note with \"ai-" +
         `${wired[0]?.name ?? "lumo"}: no-access" in its frontmatter is hidden from that app.\n` +
         "To use a different name, change SN_CLIENT_NAME in the app's MCP settings.\n" +
-        "More in the README: Per-note rules, and Limiting an AI to tags.\n",
+        "More in docs/scopes-and-rules.md: Per-note rules, and Limiting an AI to tags.\n",
     );
   } finally {
     rl.close();

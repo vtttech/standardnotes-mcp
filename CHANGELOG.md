@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- On macOS, a Node running from a Homebrew Cellar path (for example `/opt/homebrew/Cellar/node/23.11.0/bin/node`) is now written to client configs as Homebrew's stable link, `/opt/homebrew/bin/node` on Apple Silicon or `/usr/local/bin/node` on Intel, when that link resolves to the same binary. `brew upgrade node` no longer leaves the config pointing at a removed version. Other paths and platforms are written as before.
+- README: macOS notes under Requirements and Quick start (Node.js is not preinstalled; `EACCES` on `npm install -g`; the Keychain prompt, choose Always Allow; quit Claude Desktop with Cmd+Q after setup), and the Apple Silicon Homebrew module path in the Lumo field table alongside `npm root -g` as the source of truth.
+- docs/troubleshooting.md: two new macOS entries, "Claude stopped connecting after a Homebrew Node upgrade" and "Keychain access denied (the server can't read the session)".
+- Docs: README shortened; reference moved to docs/.
+- README: overview diagram at the top (`assets/overview.png`, 1200x520, linked by its raw GitHub URL so npm and Glama show it too).
+
 ## [3.5.0] - 2026-12-19
 
 ### Added

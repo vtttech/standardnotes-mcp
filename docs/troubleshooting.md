@@ -84,13 +84,28 @@ pgrep -a gnome-keyring-daemon || sudo apt install gnome-keyring libpam-gnome-key
 
 Then log out of the desktop and back in so PAM unlocks the `login` keyring. Over SSH (no PAM unlock) either run `standardnotes-mcp-login` from a desktop session instead, or export `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus` and unlock the keyring with `gnome-keyring-daemon --unlock`.
 
+### macOS: Claude stopped connecting after a Homebrew Node upgrade
+
+Homebrew's `node` runs from a versioned path (`/opt/homebrew/Cellar/node/23.11.0/bin/node`, or `/usr/local/Cellar/...` on Intel), and `brew upgrade node` deletes the old version. A client config written with that path then points at a binary that no longer exists, so the server does not start.
+
+Re-run `standardnotes-mcp-setup` (or `standardnotes-mcp-login`) and pick the same apps: the config is written again with the current Node path. Setup now writes Homebrew's stable link instead when it points at the same binary (`/opt/homebrew/bin/node` on Apple Silicon, `/usr/local/bin/node` on Intel), so later `brew upgrade node` runs do not break the config.
+
+### macOS: Keychain access denied (the server can't read the session)
+
+The first time `node` reads the session, macOS asks whether it may use your login keychain. **Deny** leaves the server with a credential access error instead of the session, and so does an item whose Access Control list does not include the Node binary.
+
+- Keychain Access: open **Keychain Access**, search for `standardnotes-mcp`, open the item (the account is your email), go to **Access Control**, allow `node` (or choose **Allow all applications to access this item**), then **Save Changes**.
+- Or wipe the session and log in again: `standardnotes-mcp-logout <email>`, then `standardnotes-mcp-login`, choosing **Always Allow** at the prompt.
+
+A Node upgrade changes the binary's path, so the prompt can come back; **Always Allow** covers the new path until the next upgrade.
+
 ### The AI sees no notes, or fewer than expected
 
 Ask it to run the `server_status` tool. Under `policy.tagScopeStatus` it lists each `SN_READ_TAGS` and `SN_DENY_TAGS` entry and whether it matched a tag, with a warning for any that did not. An entry that matches no tag is skipped: a misspelled `SN_READ_TAGS` leaves the AI seeing nothing, and a misspelled `SN_DENY_TAGS` hides nothing. Fix the spelling in the client config (or re-run `standardnotes-mcp-setup`, which checks tag names against your vault) and restart the client.
 
 ### The AI says there are no templates
 
-With a tag scope (`SN_READ_TAGS`), templates outside that scope are hidden by default, and on a free plan the Templates tag usually is outside it. Either tag each template with the AI's tag as well (e.g. Templates + Work), or add `SN_SHARED_TEMPLATES=true` to that AI's config and restart it. See [Templates with tag scopes](../README.md#templates-with-tag-scopes). Templates in an `SN_DENY_TAGS` tag or marked `ai: no-access` stay hidden either way.
+With a tag scope (`SN_READ_TAGS`), templates outside that scope are hidden by default, and on a free plan the Templates tag usually is outside it. Either tag each template with the AI's tag as well (e.g. Templates + Work), or add `SN_SHARED_TEMPLATES=true` to that AI's config and restart it. See [Templates with tag scopes](./templates-and-daily.md#templates-with-tag-scopes). Templates in an `SN_DENY_TAGS` tag or marked `ai: no-access` stay hidden either way.
 
 ### I want to switch accounts
 
