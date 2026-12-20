@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cacheTtlMs, DEFAULT_CACHE_TTL_MS, ensureFresh } from "./cache.js";
 
-// Pin the clock so age math is deterministic. Vitest's fake timers control
-// Date.now(), which is what ensureFresh reads.
+// Freeze the clock so age arithmetic in ensureFresh is deterministic.
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-08-06T12:00:00Z"));
@@ -13,99 +12,83 @@ afterEach(() => {
 });
 
 describe("ensureFresh", () => {
-  it("triggers refresh on cold state (lastSyncAt = 0)", async () => {
-    const state = { lastSyncAt: 0 };
+  it("refreshes a snapshot that has never synced", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, 30_000, refresh);
+    await ensureFresh({ lastSyncAt: 0 }, 30_000, refresh);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("skips refresh when cache is fresher than TTL", async () => {
-    const state = { lastSyncAt: Date.now() - 5_000 }; // 5s ago
+  it("serves a snapshot younger than the TTL without refreshing", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, 30_000, refresh);
+    await ensureFresh({ lastSyncAt: Date.now() - 5_000 }, 30_000, refresh);
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it("triggers refresh when cache is older than TTL", async () => {
-    const state = { lastSyncAt: Date.now() - 31_000 }; // 31s ago, TTL 30s
+  it("refreshes once the TTL has been exceeded", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, 30_000, refresh);
+    await ensureFresh({ lastSyncAt: Date.now() - 31_000 }, 30_000, refresh);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("maxAgeMs = 0 forces refresh even on a fresh cache", async () => {
-    // Used by mutating operations (updateNote, deleteTag, …) to guarantee
-    // we're never writing on top of a stale local snapshot.
-    const state = { lastSyncAt: Date.now() - 100 }; // 100ms ago
+  it("refreshes unconditionally when maxAgeMs is zero", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, 0, refresh);
+    await ensureFresh({ lastSyncAt: Date.now() - 100 }, 0, refresh);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("maxAgeMs < 0 disables refresh entirely (legacy rollback)", async () => {
-    // SN_CACHE_TTL_MS=-1 turns the whole fix into a no-op, restoring
-    // pre-fix "sync only at boot" behavior. Useful escape hatch if a
-    // regression shows up in the field.
-    const state = { lastSyncAt: 0 }; // never synced
+  it("never refreshes when maxAgeMs is negative", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, -1, refresh);
+    await ensureFresh({ lastSyncAt: 0 }, -1, refresh);
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it("propagates errors thrown by refresh (does NOT swallow)", async () => {
-    // A refresh failure right before a write MUST bubble up so the caller
-    // aborts, rather than silently mutating on a stale snapshot.
-    const state = { lastSyncAt: 0 };
+  it("lets a refresh failure bubble up", async () => {
     const refresh = vi.fn(async () => {
       throw new Error("network down");
     });
-    await expect(ensureFresh(state, 30_000, refresh)).rejects.toThrow(/network down/);
+    await expect(ensureFresh({ lastSyncAt: 0 }, 30_000, refresh)).rejects.toThrow(/network down/);
   });
 
-  it("boundary: age exactly equal to maxAgeMs does NOT trigger refresh", async () => {
-    // Semantic: we refresh strictly when age > maxAgeMs. Ensures a TTL of
-    // 30s means "at most 30s old", not "at least 30s old".
-    const state = { lastSyncAt: Date.now() - 30_000 };
+  it("treats an age equal to the TTL as still fresh", async () => {
     const refresh = vi.fn(async () => {});
-    await ensureFresh(state, 30_000, refresh);
+    await ensureFresh({ lastSyncAt: Date.now() - 30_000 }, 30_000, refresh);
     expect(refresh).not.toHaveBeenCalled();
   });
 });
 
 describe("cacheTtlMs", () => {
-  const original = process.env.SN_CACHE_TTL_MS;
+  const saved = process.env.SN_CACHE_TTL_MS;
   afterEach(() => {
-    if (original === undefined) delete process.env.SN_CACHE_TTL_MS;
-    else process.env.SN_CACHE_TTL_MS = original;
+    if (saved === undefined) delete process.env.SN_CACHE_TTL_MS;
+    else process.env.SN_CACHE_TTL_MS = saved;
   });
 
-  it("returns the default when the env var is absent", () => {
+  it("defaults when the variable is unset", () => {
     delete process.env.SN_CACHE_TTL_MS;
     expect(cacheTtlMs()).toBe(DEFAULT_CACHE_TTL_MS);
   });
 
-  it("returns the default when the env var is empty string", () => {
+  it("defaults when the variable is blank", () => {
     process.env.SN_CACHE_TTL_MS = "";
     expect(cacheTtlMs()).toBe(DEFAULT_CACHE_TTL_MS);
   });
 
-  it("parses a numeric env var", () => {
+  it("reads a plain number", () => {
     process.env.SN_CACHE_TTL_MS = "5000";
     expect(cacheTtlMs()).toBe(5000);
   });
 
-  it("accepts 0 (strict per-call sync)", () => {
+  it("honours 0 for strict per-call refresh", () => {
     process.env.SN_CACHE_TTL_MS = "0";
     expect(cacheTtlMs()).toBe(0);
   });
 
-  it("accepts -1 (disable refresh)", () => {
+  it("honours -1 to switch refresh off", () => {
     process.env.SN_CACHE_TTL_MS = "-1";
     expect(cacheTtlMs()).toBe(-1);
   });
 
-  it("falls back to default when the env var is not a number (resilient boot)", () => {
+  it("falls back to the default for a non-numeric value", () => {
     process.env.SN_CACHE_TTL_MS = "not-a-number";
     expect(cacheTtlMs()).toBe(DEFAULT_CACHE_TTL_MS);
   });

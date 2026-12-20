@@ -1,58 +1,69 @@
 import { describe, expect, it } from "vitest";
 import { redact, redactString } from "./redact.js";
 
-describe("redact", () => {
-  it("redacts sensitive keys case-insensitively", () => {
-    expect(redact({ password: "hunter2", title: "ok" })).toEqual({
-      password: "[REDACTED]",
-      title: "ok",
-    });
-    expect(redact({ RootKey: "abc", Session: "def" })).toEqual({
-      RootKey: "[REDACTED]",
-      Session: "[REDACTED]",
-    });
-  });
+const MASK = "[REDACTED]";
 
-  it("redacts long token-like strings in values", () => {
-    const token = "abcdef0123456789ABCDEF0123456789abcdef";
-    expect(redact({ note: `token=${token} end` })).toEqual({
-      note: "token=[REDACTED] end",
-    });
-  });
+describe("log redaction", () => {
+  const maskedFields: Array<[string, string]> = [
+    ["password", "hunter2"],
+    ["RootKey", "abc"],
+    ["Session", "def"],
+    ["refreshToken", "ghi"],
+  ];
 
-  it("recurses into arrays and nested objects", () => {
-    expect(
-      redact({
-        items: [{ authKey: "x", label: "keep" }],
-        safe: "value",
-      }),
-    ).toEqual({
-      items: [{ authKey: "[REDACTED]", label: "keep" }],
+  for (const [field, value] of maskedFields) {
+    it(`masks the ${field} field`, () => {
+      const input: Record<string, unknown> = { [field]: value, plain: 1 };
+      expect(redact(input)).toEqual({ [field]: MASK, plain: 1 });
+    });
+  }
+
+  it("keeps ordinary fields readable", () => {
+    expect(redact({ safe: "value", label: "keep" })).toEqual({
       safe: "value",
+      label: "keep",
     });
   });
 
-  it("caps recursion depth", () => {
-    const deep: Record<string, unknown> = {};
-    let cur = deep;
-    for (let i = 0; i < 20; i++) {
-      const next: Record<string, unknown> = {};
-      cur.next = next;
-      cur = next;
-    }
-    expect(() => redact(deep)).not.toThrow();
+  it("masks token-like runs inside a string", () => {
+    const blob = "Q0".repeat(20);
+    expect(redact(`a ${blob} b`)).toBe(`a ${MASK} b`);
   });
 
-  it("passes through primitives", () => {
-    expect(redact(42)).toBe(42);
+  it("descends into arrays and nested objects", () => {
+    const out = redact({ rows: [{ authKey: "x", name: "row" }] });
+    expect(out).toEqual({ rows: [{ authKey: MASK, name: "row" }] });
+  });
+
+  it("returns primitives unchanged", () => {
+    expect(redact(7)).toBe(7);
+    expect(redact(true)).toBe(true);
     expect(redact(null)).toBe(null);
     expect(redact(undefined)).toBe(undefined);
   });
 
-  it("redactString masks long tokens only", () => {
-    expect(redactString("short ok")).toBe("short ok");
-    expect(redactString("x ".repeat(5) + "A".repeat(40))).toContain(
-      "[REDACTED]",
-    );
+  it("stops at the nesting cap instead of overflowing", () => {
+    const top: Record<string, unknown> = {};
+    let node = top;
+    for (let i = 0; i < 25; i++) {
+      const child: Record<string, unknown> = {};
+      node.next = child;
+      node = child;
+    }
+    let cur: unknown = redact(top);
+    for (let i = 0; i < 9 && typeof cur === "object" && cur !== null; i++) {
+      cur = (cur as Record<string, unknown>).next;
+    }
+    expect(cur).toBe("[depth-limit]");
+  });
+});
+
+describe("redactString", () => {
+  it("leaves short text untouched", () => {
+    expect(redactString("plain sentence")).toBe("plain sentence");
+  });
+
+  it("masks a long token", () => {
+    expect(redactString(`pre ${"Z".repeat(44)} post`)).toBe(`pre ${MASK} post`);
   });
 });

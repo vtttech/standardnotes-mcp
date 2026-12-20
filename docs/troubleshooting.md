@@ -2,7 +2,7 @@
 
 ### "No session found. Run `standardnotes-mcp-login` to authenticate first."
 
-The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. (Sessions saved by versions before 3.0.0 under the old name `mcp-standardnotes` are moved over automatically on first start.) Make sure `SN_EMAIL` is the email you used at login. Capitals don't matter (since 3.1.0), but spelling and spaces do. `standardnotes-mcp-login` again if in doubt.
+The keychain lookup (`service: standardnotes-mcp`, `username: SN_EMAIL`) found nothing. Make sure `SN_EMAIL` is the email you used at login. Capitals don't matter (since 3.1.0), but spelling and spaces do. Run `standardnotes-mcp-login` again if in doubt.
 
 ### "Account is not on protocol 004..."
 
@@ -11,6 +11,20 @@ Legacy 003 accounts are rejected. Upgrade via the official Standard Notes app (P
 ### Notes created via MCP don't appear in the official SN app
 
 This was a known bug fixed in early 2026: the AAD `kp` field must be omitted for items-key-encrypted notes/tags (it's only included for items_keys encrypted under the root key). If you're on an old revision of this project and see this symptom, update.
+
+### The browser setup link stopped working (403 or 410)
+
+Both mean the run behind that link is over — nothing is broken and nothing was half-written:
+
+- **`403 Bad or missing token`** — the link belongs to an **earlier run**. Every `standardnotes-mcp-setup --web` / `standardnotes-mcp-login --web` starts its own server with its own random token, so the previous link dies the moment a new one is printed.
+- **`410 Link expired`** — the link is past its **10-minute** lifetime. The clock starts when the command starts and is **not** extended by using the page.
+- **The page won't load / connection refused** — the command already exited: you pressed **Close** on the last page, the 10 minutes ran out (the terminal prints `timed out waiting; closing.`), or the terminal window it ran in was closed.
+
+Run the command again and use the link it prints (it also opens your browser): `standardnotes-mcp-setup --web`, `standardnotes-mcp-login --web`, or `npm run setup -- --web` from a source checkout. Re-running is safe: configs are written as you finish each app's step, and the page shows what every app already sees.
+
+`Error: listen EADDRINUSE` means the port given to `--port N` is taken (another wizard, or another program). Drop `--port` to let the OS pick a free one, or pick a different number.
+
+The page only listens on `127.0.0.1`, so a link opened from another computer or phone can't work. `--no-open` prints the link instead of opening a browser, for when you started the command over SSH or want to paste it yourself.
 
 ### Server disconnects immediately in the MCP client
 
@@ -58,7 +72,7 @@ On create/update, if the server returns conflicts, the MCP throws with the confl
 
 ### Linux: keychain library won't load
 
-As of v0.7.0 the keychain layer is `@napi-rs/keyring`, which ships prebuilt native binaries - there is no compile step and no libsecret headers needed. If loading fails, check your platform is supported (x64/arm64 glibc and musl Linux are covered) and that `node_modules/@napi-rs/keyring-*/keyring.*.node` exists after installing; a corrupted install is fixed by reinstalling (`npm install -g standardnotes-mcp`, or `rm -rf node_modules && npm install` in a source checkout).
+The keychain layer is `@napi-rs/keyring`, which ships prebuilt native binaries — there is no compile step and no libsecret headers needed. If loading fails, check your platform is supported (x64/arm64 glibc and musl Linux are covered) and that `node_modules/@napi-rs/keyring-*/keyring.*.node` exists after installing; a corrupted install is fixed by reinstalling (`npm install -g standardnotes-mcp`, or `rm -rf node_modules && npm install` in a source checkout).
 
 ### Linux: secret store fails or hangs, or MCP cannot read the session
 
@@ -70,13 +84,28 @@ pgrep -a gnome-keyring-daemon || sudo apt install gnome-keyring libpam-gnome-key
 
 Then log out of the desktop and back in so PAM unlocks the `login` keyring. Over SSH (no PAM unlock) either run `standardnotes-mcp-login` from a desktop session instead, or export `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID/bus` and unlock the keyring with `gnome-keyring-daemon --unlock`.
 
+### macOS: Claude stopped connecting after a Homebrew Node upgrade
+
+Homebrew's `node` runs from a versioned path (`/opt/homebrew/Cellar/node/23.11.0/bin/node`, or `/usr/local/Cellar/...` on Intel), and `brew upgrade node` deletes the old version. A client config written with that path then points at a binary that no longer exists, so the server does not start.
+
+Re-run `standardnotes-mcp-setup` (or `standardnotes-mcp-login`) and pick the same apps: the config is written again with the current Node path. Setup now writes Homebrew's stable link instead when it points at the same binary (`/opt/homebrew/bin/node` on Apple Silicon, `/usr/local/bin/node` on Intel), so later `brew upgrade node` runs do not break the config.
+
+### macOS: Keychain access denied (the server can't read the session)
+
+The first time `node` reads the session, macOS asks whether it may use your login keychain. **Deny** leaves the server with a credential access error instead of the session, and so does an item whose Access Control list does not include the Node binary.
+
+- Keychain Access: open **Keychain Access**, search for `standardnotes-mcp`, open the item (the account is your email), go to **Access Control**, allow `node` (or choose **Allow all applications to access this item**), then **Save Changes**.
+- Or wipe the session and log in again: `standardnotes-mcp-logout <email>`, then `standardnotes-mcp-login`, choosing **Always Allow** at the prompt.
+
+A Node upgrade changes the binary's path, so the prompt can come back; **Always Allow** covers the new path until the next upgrade.
+
 ### The AI sees no notes, or fewer than expected
 
 Ask it to run the `server_status` tool. Under `policy.tagScopeStatus` it lists each `SN_READ_TAGS` and `SN_DENY_TAGS` entry and whether it matched a tag, with a warning for any that did not. An entry that matches no tag is skipped: a misspelled `SN_READ_TAGS` leaves the AI seeing nothing, and a misspelled `SN_DENY_TAGS` hides nothing. Fix the spelling in the client config (or re-run `standardnotes-mcp-setup`, which checks tag names against your vault) and restart the client.
 
 ### The AI says there are no templates
 
-With a tag scope (`SN_READ_TAGS`), templates outside that scope are hidden by default, and on a free plan the Templates tag usually is outside it. Either tag each template with the AI's tag as well (e.g. Templates + Work), or add `SN_SHARED_TEMPLATES=true` to that AI's config and restart it. See [Templates with tag scopes](../README.md#templates-with-tag-scopes). Templates in an `SN_DENY_TAGS` tag or marked `ai: no-access` stay hidden either way.
+With a tag scope (`SN_READ_TAGS`), templates outside that scope are hidden by default, and on a free plan the Templates tag usually is outside it. Either tag each template with the AI's tag as well (e.g. Templates + Work), or add `SN_SHARED_TEMPLATES=true` to that AI's config and restart it. See [Templates with tag scopes](./templates-and-daily.md#templates-with-tag-scopes). Templates in an `SN_DENY_TAGS` tag or marked `ai: no-access` stay hidden either way.
 
 ### I want to switch accounts
 
@@ -103,25 +132,3 @@ On older versions, copy the entry across by hand and delete the stray `%APPDATA%
 
 Running `npm test` from a path with a lowercase drive letter (`c:\...`, which some terminals and editors use) makes Vitest load its own modules twice, and every test file fails with `Cannot read properties of undefined (reading 'config')`. Start from an uppercase one: in PowerShell, `Set-Location C:\path\to\standardnotes-mcp` before `npm test`.
 
-### Migrating a keytar-era session (Linux)
-
-Sessions written by old keytar builds use a different Secret Service attribute layout (`account` vs `username`). Either run `standardnotes-mcp-login` again, or migrate in place:
-
-```bash
-pip install secretstorage
-python3 - << 'PYEOF'
-import secretstorage
-conn = secretstorage.dbus_init()
-coll = secretstorage.get_default_collection(conn)
-for item in coll.get_all_items():
-    attrs = item.get_attributes()
-    if attrs.get('service') == 'mcp-standardnotes' and 'account' in attrs:
-        account = attrs['account']
-        secret = item.get_secret()
-        item.delete()
-        coll.create_item(f'keyring:{account}@standardnotes-mcp',
-            {'service': 'standardnotes-mcp', 'username': account,
-             'xdg:schema': 'org.freedesktop.Secret.Generic'}, secret)
-        print(f'MIGRATED: {account}')
-PYEOF
-```

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,9 +9,8 @@ import { storedAccounts } from "../sn/session.js";
 import { isMainModule } from "./isMain.js";
 import { claudeCodeAddArgs, shellQuote } from "./clients.js";
 
-/** Config key for this server in MCP client configs (renamed in 3.0.0). */
+/** The server's key in MCP client configs. */
 export const SERVER_KEY = "standardnotes-mcp";
-const LEGACY_SERVER_KEY = "mcp-standardnotes";
 
 type Target = "desktop" | "code";
 
@@ -28,16 +27,57 @@ export interface ResolvedPaths {
   server: string;
 }
 
-/** Returns absolute paths for node + the server entrypoint. */
+/** What stableNodePath needs to know. Injectable so it can be tested. */
+export interface NodePathProbe {
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+  realpath?: (path: string) => string;
+}
+
+/** Homebrew's stable `node` links: Apple Silicon first, then Intel. */
+const HOMEBREW_NODE_LINKS = ["/opt/homebrew/bin/node", "/usr/local/bin/node"] as const;
+
+/**
+ * The Node binary to write into client configs.
+ *
+ * On macOS a Homebrew `node` runs from a versioned Cellar path
+ * (/opt/homebrew/Cellar/node/23.11.0/bin/node) that `brew upgrade node`
+ * removes, leaving every config written with it pointing at a missing binary.
+ * When the running binary is such a path and Homebrew's stable link resolves
+ * to the same file, the link is written instead
+ * (/opt/homebrew/bin/node, or /usr/local/bin/node on Intel). Anything else,
+ * or no matching link, keeps the running binary's own path.
+ */
+export function stableNodePath(execPath: string, probe: NodePathProbe = {}): string {
+  if ((probe.platform ?? process.platform) !== "darwin") return execPath;
+  if (!execPath.includes("/Cellar/")) return execPath;
+  const exists = probe.exists ?? existsSync;
+  const realpath = probe.realpath ?? realpathSync;
+  let target: string;
+  try {
+    target = realpath(execPath);
+  } catch {
+    return execPath;
+  }
+  for (const link of HOMEBREW_NODE_LINKS) {
+    if (!exists(link)) continue;
+    try {
+      if (realpath(link) === target) return link;
+    } catch {
+      // Unreadable link: not the binary we are running. Try the next one.
+    }
+  }
+  return execPath;
+}
+
+/** Absolute paths for node + the server entrypoint. */
 export function resolvePaths(): ResolvedPaths {
   const here = dirname(fileURLToPath(import.meta.url));
-  // The server entrypoint is always the BUILT artifact (dist/index.js) —
-  // even when this CLI runs from src/ via tsx (`npm run setup`).
-  const runningFromSrc = here.replace(/\\/g, "/").endsWith("src/cli");
-  const server = runningFromSrc
-    ? resolve(here, "..", "..", "dist", "index.js")
-    : resolve(here, "..", "index.js");
-  return { node: process.execPath, server };
+  // The entrypoint is always the built dist/index.js, even when this CLI runs
+  // from src/ via tsx (`npm run setup`).
+  const fromSrc = here.replace(/\\/g, "/").endsWith("src/cli");
+  const server = fromSrc ? resolve(here, "..", "..", "dist", "index.js") : resolve(here, "..", "index.js");
+  return { node: stableNodePath(process.execPath), server };
 }
 
 /** The config file's name, the same in both Claude Desktop layouts. */
@@ -101,16 +141,14 @@ const realProbe: Required<DesktopProbe> = {
  * Claude Desktop's config file, and how it was found.
  *
  * macOS: ~/Library/Application Support/Claude. The Windows installer uses
- * %APPDATA%\Claude. The **Microsoft Store (MSIX) build** keeps its data in
- * %LOCALAPPDATA%\Claude-Data\<package family> (e.g. claude_pzs8sxrjxfjjc) and
- * reads the config from there - a write to %APPDATA%\Claude succeeds there and
- * is never read. So the Store build is checked first, but only when its data
- * folder actually exists: on a machine running the standard installer nothing
- * under Claude-Data is there and %APPDATA%\Claude is used, as before.
+ * %APPDATA%\Claude. The Microsoft Store (MSIX) build keeps its data in
+ * %LOCALAPPDATA%\Claude-Data\<package family> and reads the config from there
+ * â€” a write to %APPDATA%\Claude succeeds but is never read. The Store build is
+ * checked first, but only when its data folder exists.
  *
  * `--config <path>` (carried in SN_CLAUDE_CONFIG) beats all detection.
- * `folderExists: false` on the result is the signal that the location is a
- * guess: the caller tells the user rather than creating a folder silently.
+ * `folderExists: false` means the location is a guess, so the caller tells the
+ * user instead of creating a folder silently.
  */
 export function locateDesktopConfig(probe: DesktopProbe = {}): DesktopConfigLocation {
   const p: Required<DesktopProbe> = {
@@ -145,8 +183,7 @@ export function locateDesktopConfig(probe: DesktopProbe = {}): DesktopConfigLoca
   const standardDir = join(appData, "Claude");
   const standard = join(standardDir, CLAUDE_CONFIG_FILE);
   const storeData = join(localAppData, "Claude-Data");
-  // A folder under Claude-Data means the Store build keeps its data there; a
-  // config file in one of them is the file it reads.
+
   const storeDirs = p.subdirs(storeData);
   const storeDir =
     storeDirs.find((d) => p.isFile(join(storeData, d, CLAUDE_CONFIG_FILE))) ?? storeDirs[0];
@@ -157,9 +194,8 @@ export function locateDesktopConfig(probe: DesktopProbe = {}): DesktopConfigLoca
   if (p.isFile(standard)) {
     return { path: standard, source: "standard", existed: true, folderExists: true };
   }
-  // The Store build is installed (its package folder exists) but has never
-  // run, so Claude-Data has nothing yet. Its family folder is the lowercase
-  // package family name.
+  // The Store build is installed (its package folder exists) but never ran, so
+  // Claude-Data is empty. Its family folder is the lowercase package name.
   const family = p.subdirs(join(localAppData, "Packages")).find((d) => /^claude_/i.test(d));
   if (family !== undefined) {
     const dir = join(storeData, family.toLowerCase());
@@ -215,11 +251,9 @@ export async function pickEmail(): Promise<string> {
   const accounts = await storedAccounts();
   if (accounts.length === 1 && accounts[0]) return accounts[0];
   if (accounts.length === 0) {
-    throw new Error(
-      "No stored Standard Notes session found. Run `standardnotes-mcp-login` first.",
-    );
+    throw new Error("No stored Standard Notes session found. Run `standardnotes-mcp-login` first.");
   }
-  // Multiple accounts — prompt
+  // Multiple accounts â€” prompt.
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -241,9 +275,9 @@ export async function pickEmail(): Promise<string> {
 
 /**
  * Env keys setup owns. On re-install these come only from the new entry
- * (SN_READ_TAGS is removed when the new scope is the whole vault); every
- * other key already in the client's config, such as a hand-added
- * SN_DENY_TAGS or SN_READ_ONLY, is kept.
+ * (SN_READ_TAGS is dropped when the new scope is the whole vault); every other
+ * key already in the client's config, such as a hand-added SN_DENY_TAGS or
+ * SN_READ_ONLY, is kept.
  */
 export const MANAGED_ENV_KEYS = ["SN_EMAIL", "SN_CLIENT_NAME", "SN_READ_TAGS"] as const;
 
@@ -252,19 +286,15 @@ export function buildEntry(
   email: string,
   clientName?: string,
   readTags?: string[],
+  newNoteEditor?: string,
 ): InstallEntry {
   const env: Record<string, string> = { SN_EMAIL: email };
-  if (clientName !== undefined && clientName !== "") {
-    env.SN_CLIENT_NAME = clientName;
-  }
-  if (readTags !== undefined && readTags.length > 0) {
-    env.SN_READ_TAGS = readTags.join(",");
-  }
-  return {
-    command: paths.node,
-    args: [paths.server],
-    env,
-  };
+  if (clientName !== undefined && clientName !== "") env.SN_CLIENT_NAME = clientName;
+  if (readTags !== undefined && readTags.length > 0) env.SN_READ_TAGS = readTags.join(",");
+  // Left out unless asked for: SN_NEW_NOTE_EDITOR is not a managed key, so an
+  // editor already set in the app's config stays as it is.
+  if (newNoteEditor !== undefined && newNoteEditor !== "") env.SN_NEW_NOTE_EDITOR = newNoteEditor;
+  return { command: paths.node, args: [paths.server], env };
 }
 
 /** Config file location for Cursor (mcpServers-style JSON). */
@@ -295,7 +325,7 @@ export async function existingServerEnv(
     const config = await readJsonOrEmpty(configPath);
     const servers = config.mcpServers as Record<string, unknown> | undefined;
     if (!servers) return null;
-    const entry = servers[SERVER_KEY] ?? servers[LEGACY_SERVER_KEY];
+    const entry = servers[SERVER_KEY];
     return entry === undefined ? null : envOf(entry);
   } catch {
     return null;
@@ -324,25 +354,15 @@ export async function installJsonConfig(opts: {
   await mkdir(dirname(opts.configPath), { recursive: true });
   const backup = await backupOnce(opts.configPath);
   const config = await readJsonOrEmpty(opts.configPath);
-  const servers =
-    (config.mcpServers as Record<string, unknown> | undefined) ?? {};
+  const servers = (config.mcpServers as Record<string, unknown> | undefined) ?? {};
   const key = opts.serverKey ?? SERVER_KEY;
   // Keep env settings setup doesn't manage (SN_DENY_TAGS, SN_READ_ONLY, ...)
   // from the existing entry, so re-running setup never silently drops them.
-  const previousEnv = {
-    ...(!opts.serverKey ? envOf(servers[LEGACY_SERVER_KEY]) : {}),
-    ...envOf(servers[key]),
-  };
+  const previousEnv = envOf(servers[key]);
   for (const k of MANAGED_ENV_KEYS) delete previousEnv[k];
-  // Replace the pre-3.0.0 key rather than leaving a duplicate server.
-  if (!opts.serverKey) delete servers[LEGACY_SERVER_KEY];
   servers[key] = { ...opts.entry, env: { ...previousEnv, ...opts.entry.env } };
   config.mcpServers = servers;
-  await writeFile(
-    opts.configPath,
-    JSON.stringify(config, null, 2) + "\n",
-    "utf8",
-  );
+  await writeFile(opts.configPath, JSON.stringify(config, null, 2) + "\n", "utf8");
   return { configPath: opts.configPath, backup, createdFolder: !folderExisted };
 }
 
@@ -351,6 +371,8 @@ export async function installDesktop(opts: {
   paths: ResolvedPaths;
   clientName?: string;
   readTags?: string[];
+  /** SN_NEW_NOTE_EDITOR for new notes when the app's config has none (paid accounts). */
+  newNoteEditor?: string;
   configPath?: string;
 }): Promise<InstallResult> {
   // With an explicit path there is nothing to detect (and no platform check:
@@ -358,7 +380,7 @@ export async function installDesktop(opts: {
   const location = opts.configPath === undefined ? locateDesktopConfig() : null;
   const result = await installJsonConfig({
     configPath: opts.configPath ?? (location as DesktopConfigLocation).path,
-    entry: buildEntry(opts.paths, opts.email, opts.clientName, opts.readTags),
+    entry: buildEntry(opts.paths, opts.email, opts.clientName, opts.readTags, opts.newNoteEditor),
   });
   return { ...result, source: location?.source ?? "override" };
 }
@@ -397,9 +419,7 @@ export function parseConfigFlag(argv: string[]): { configPath?: string; rest: st
     const arg = argv[i] as string;
     if (arg === "--config") {
       const value = argv[i + 1];
-      if (value === undefined || value === "") {
-        throw new Error("--config needs a path: --config <path>");
-      }
+      if (value === undefined || value === "") throw new Error("--config needs a path: --config <path>");
       configPath = value;
       i++;
     } else if (arg.startsWith("--config=")) {
@@ -420,9 +440,7 @@ export async function printCodeInstructions(
   readTags?: string[],
 ): Promise<void> {
   const args = claudeCodeAddArgs(paths, buildEntry(paths, email, clientName, readTags).env);
-  process.stdout.write(
-    "For Claude Code, run this command (it uses the `claude` CLI):\n\n",
-  );
+  process.stdout.write("For Claude Code, run this command (it uses the `claude` CLI):\n\n");
   process.stdout.write(`  claude ${args.map(shellQuote).join(" ")}\n\n`);
   process.stdout.write(
     "If you don't have the `claude` CLI installed, add the same JSON entry manually to ~/.claude.json under `mcpServers`.\n",
@@ -452,7 +470,7 @@ async function main(): Promise<void> {
   if (!existsSync(paths.server)) {
     throw new Error(
       `Could not find the MCP server entrypoint at ${paths.server}. ` +
-        `Reinstall the package: \`npm install -g standardnotes-mcp\`.`,
+        "Reinstall the package: `npm install -g standardnotes-mcp`.",
     );
   }
   const email = await pickEmail();
@@ -461,13 +479,9 @@ async function main(): Promise<void> {
     if (t === "desktop") {
       try {
         const result = await installDesktop({ email, paths });
-        for (const line of desktopInstallLines(result)) {
-          process.stdout.write(`${line}\n`);
-        }
+        for (const line of desktopInstallLines(result)) process.stdout.write(`${line}\n`);
       } catch (err) {
-        process.stderr.write(
-          `Desktop install failed: ${err instanceof Error ? err.message : String(err)}\n`,
-        );
+        process.stderr.write(`Desktop install failed: ${err instanceof Error ? err.message : String(err)}\n`);
         process.exitCode = 1;
       }
     } else if (t === "code") {
@@ -479,10 +493,7 @@ async function main(): Promise<void> {
 // Don't auto-run when imported (e.g. from login.ts or tests).
 if (isMainModule(import.meta.url)) {
   main().catch((err) => {
-    process.stderr.write(
-      `${err instanceof Error ? err.message : String(err)}\n`,
-    );
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);
   });
 }
-

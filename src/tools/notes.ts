@@ -24,64 +24,35 @@ export const noteTypeSchema = z.enum(NOTE_TYPES);
 const editorIdSchema = z
   .string()
   .max(200)
-  .regex(/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/, "an editor identifier: letters, digits, dashes and dots, like frontmatter-md-editor");
+  .regex(
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/,
+    "an editor identifier: letters, digits, dashes and dots, like frontmatter-md-editor",
+  );
 
 export const listInput = z.object({
   limit: z.number().int().min(1).max(200).default(25),
   offset: z.number().int().min(0).default(0),
   includeTrashed: z.boolean().default(false),
-  tag: z
-    .string()
-    .min(1)
-    .max(256)
-    .optional()
-    .describe("Filter by tag UUID or title (case-insensitive)"),
-  includeDescendants: z
-    .boolean()
-    .default(false)
-    .describe(
-      "Also include notes under child tags",
-    ),
+  tag: z.string().min(1).max(256).optional().describe("Filter by tag UUID or title (case-insensitive)"),
+  includeDescendants: z.boolean().default(false).describe("Also include notes under child tags"),
   preview: z
     .boolean()
     .default(true)
-    .describe(
-      "false = leave out each note's body preview (smaller result when scanning many notes)",
-    ),
+    .describe("false = leave out each note's body preview (smaller result when scanning many notes)"),
 });
 
 export const searchInput = z.object({
-  query: z
-    .string()
-    .min(1)
-    .max(500)
-    .describe(
-      'Words (text mode) or one regular expression (regex mode)',
-    ),
+  query: z.string().min(1).max(500).describe("Words (text mode) or one regular expression (regex mode)"),
   mode: z.enum(["text", "regex"]).default("text"),
-  sort: z
-    .enum(["relevance", "updated"])
-    .optional()
-    .describe('Default: relevance (text mode), updated (regex mode)'),
-  fuzzy: z
-    .boolean()
-    .default(true)
-    .describe("false = exact words only"),
-  titleOnly: z
-    .boolean()
-    .default(false)
-    .describe("Match the words in titles only; the note body is ignored"),
+  sort: z.enum(["relevance", "updated"]).optional().describe("Default: relevance (text mode), updated (regex mode)"),
+  fuzzy: z.boolean().default(true).describe("false = exact words only"),
+  titleOnly: z.boolean().default(false).describe("Match the words in titles only; the note body is ignored"),
   exactTitle: z
     .boolean()
     .default(false)
-    .describe(
-      'Keep only notes whose title IS the query, ignoring case and extra spaces ("Journal 2026-12-09"). Text mode only',
-    ),
+    .describe('Keep only notes whose title IS the query, ignoring case and extra spaces ("Journal 2026-12-09"). Text mode only'),
   limit: z.number().int().min(1).max(100).default(20),
-  cursor: z
-    .string()
-    .optional()
-    .describe("nextCursor value from a previous search call, for paging"),
+  cursor: z.string().optional().describe("nextCursor value from a previous search call, for paging"),
   contextLength: z
     .number()
     .int()
@@ -96,38 +67,21 @@ export const searchInput = z.object({
     .max(50)
     .default(1)
     .describe("Snippets per hit; raise it only when you need several spots in one note"),
-  tag: z
-    .string()
-    .min(1)
-    .max(256)
-    .optional()
-    .describe("Restrict to notes filed under this tag (UUID or title)"),
+  tag: z.string().min(1).max(256).optional().describe("Restrict to notes filed under this tag (UUID or title)"),
   includeDescendants: z.boolean().default(false),
   noteType: noteTypeSchema.optional(),
-  updatedAfter: z
-    .string()
-    .optional()
-    .describe(
-      'YYYY-MM-DD (user\'s timezone) or ISO datetime',
-    ),
+  updatedAfter: z.string().optional().describe("YYYY-MM-DD (user's timezone) or ISO datetime"),
   updatedBefore: z.string().optional(),
   includeTrashed: z.boolean().default(false),
   preview: z
     .boolean()
     .default(true)
-    .describe(
-      "false = leave out each hit's body preview (smaller result when scanning many hits)",
-    ),
+    .describe("false = leave out each hit's body preview (smaller result when scanning many hits)"),
 });
 
 export const getInput = z.object({
   uuid: uuidSchema,
-  format: z
-    .enum(["content", "full", "outline", "section"])
-    .default("content")
-    .describe(
-      "See tool description",
-    ),
+  format: z.enum(["content", "full", "outline", "section"]).default("content").describe("See tool description"),
   section: z
     .string()
     .min(1)
@@ -145,7 +99,11 @@ const rowsSchema = z
   .describe("Spreadsheet cells, one array per row (first row usually headers). Instead of rows you can give CSV in text");
 
 /** `rows` belongs to spreadsheets, and replaces `text`. */
-function checkRows(v: { rows?: unknown; noteType?: NoteType; text?: string }, ctx: z.RefinementCtx, textGiven: boolean): void {
+function checkRows(
+  v: { rows?: unknown; noteType?: NoteType; text?: string },
+  ctx: z.RefinementCtx,
+  textGiven: boolean,
+): void {
   if (v.rows === undefined) return;
   if (v.noteType !== undefined && v.noteType !== "spreadsheet") {
     ctx.addIssue({ code: "custom", path: ["rows"], message: "rows is only for spreadsheet notes (noteType=spreadsheet)" });
@@ -183,9 +141,7 @@ export const createInput = z
     text: z
       .string()
       .max(MAX_TEXT_BYTES)
-      .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
-        message: "text exceeds 10MB",
-      })
+      .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, { message: "text exceeds 10MB" })
       .default(""),
     noteType: noteTypeSchema.optional(),
     editor: editorIdSchema
@@ -289,20 +245,9 @@ export const updateInput = updateFields
 
 export const appendInput = z.object({
   uuid: uuidSchema,
-  content: z
-    .string()
-    .min(1)
-    .max(MAX_TEXT_BYTES)
-    .describe("The text to add (this field is `content`, not `text`)"),
+  content: z.string().min(1).max(MAX_TEXT_BYTES).describe("The text to add (this field is `content`, not `text`)"),
   position: z.enum(["append", "prepend"]).default("append"),
-  section: z
-    .string()
-    .min(1)
-    .max(500)
-    .optional()
-    .describe(
-      'Heading or "Parent::Child"; omit for the whole note',
-    ),
+  section: z.string().min(1).max(500).optional().describe('Heading or "Parent::Child"; omit for the whole note'),
 });
 
 export const replaceInInput = z.object({
@@ -329,11 +274,7 @@ export const deleteInput = z.object({
 });
 
 export const updateManyInput = z.object({
-  updates: z
-    .array(updateItem)
-    .min(1)
-    .max(50)
-    .describe("One patch object per note, same fields as notes_update"),
+  updates: z.array(updateItem).min(1).max(50).describe("One patch object per note, same fields as notes_update"),
   confirmToken: confirmTokenSchema,
 });
 
@@ -343,27 +284,19 @@ export const deleteManyInput = z.object({
   confirmToken: confirmTokenSchema,
 });
 
-/**
- * The merged tools. notes_create, notes_update and notes_delete each take
- * one note's fields, or a list for several notes at once (the batch tools
- * they replace). The batch handlers stay, under the old names, behind them.
- */
-// The list entries are described as "the same fields as above" instead of
-// repeating every field: the tool list is sent to the AI with every message,
-// and repeating them roughly doubled these two tools. The handlers still
-// validate every entry against the full schema (createManyInput,
-// updateManyInput) before anything is written.
+// The merged tools (notes_create / notes_update / notes_delete) take either
+// one note's fields or a list. The list entries are described as "same fields
+// as above" instead of repeating every field (the tool list is sent to the AI
+// with every message). The handlers still validate each entry against the full
+// schema before anything is written.
 const sameFields = <T extends z.ZodRawShape>(shape: T) => z.object(shape).catchall(z.unknown());
 
 export const createToolInput = z.object({
   ...createInput.shape,
   title: z.string().max(500).optional().describe("Needed for one note"),
-  // No `.default("")` here, unlike createInput. The MCP SDK parses the
-  // arguments with this shape and hands the already-parsed object to the
-  // handler, so a default arrived as `text: ""` on every call - and the batch
-  // check reads any of these keys being present as "one note's fields were
-  // given too" (the spurious "also got text"). createInput, which the single
-  // and batch paths actually parse with, still defaults text to "".
+  // No default here, unlike createInput: the SDK hands the already-parsed
+  // object to the handler, so a default would arrive as `text: ""` on every
+  // call and look like a field the caller sent.
   text: z.string().max(MAX_TEXT_BYTES).optional(),
   notes: z
     .array(sameFields({ title: z.string().max(500) }))
@@ -394,11 +327,10 @@ export const deleteToolInput = z.object({
 
 /**
  * Whether a merged-tool call is for several notes (`listKey` given). Mixing
- * the list with one note's fields is refused, so nothing is silently ignored.
+ * the list with one note's fields is refused so nothing is silently ignored.
+ * NOTE: the SDK applies zod defaults before the handler runs, so the merged
+ * tool's top-level fields must not carry defaults.
  */
-// NOTE: the SDK validates arguments against the tool's shape *before* the
-// handler runs and applies zod defaults, so a merged tool's top-level fields
-// must not carry defaults: they would look like fields the caller sent.
 function isBatch(raw: unknown, listKey: string, singleKeys: readonly string[]): boolean {
   const r = (raw ?? {}) as Record<string, unknown>;
   if (r[listKey] === undefined) return false;
@@ -424,20 +356,10 @@ export const frontmatterInput = z
       .min(1)
       .max(50)
       .optional()
-      .describe(
-        "Several notes at once (up to 50): the same key and value applied to every one. Instead of uuid",
-      ),
+      .describe("Several notes at once (up to 50): the same key and value applied to every one. Instead of uuid"),
     operation: z.enum(["get", "set", "delete"]),
-    key: z
-      .string()
-      .min(1)
-      .max(128)
-      .optional()
-      .describe("Omit with get for all keys"),
-    value: z
-      .unknown()
-      .optional()
-      .describe("For set: string, number, boolean, or array of strings"),
+    key: z.string().min(1).max(128).optional().describe("Omit with get for all keys"),
+    value: z.unknown().optional().describe("For set: string, number, boolean, or array of strings"),
   })
   .refine((v) => v.uuid !== undefined || v.uuids !== undefined, {
     message: "give `uuid` (one note) or `uuids` (several notes)",
@@ -452,14 +374,9 @@ export const frontmatterInput = z
     path: ["value"],
   });
 
-// `protected` (SN top-level content flag) = the user has marked the note as
-// requiring re-auth to view. Such notes are invisible to the AI: the client
-// already treats them as nonexistent, and these checks are a second line of
-// defence that answers exactly like a missing note — no title, no
-// "[Protected]" placeholder, no "this note is protected" error, nothing that
-// confirms the note exists.
-// `locked` (SN appData edit-lock) = read-only. Content stays visible, only
-// writes are refused.
+// `protected` = the user has marked the note as requiring re-auth to view;
+// such notes are invisible to the AI (the client treats them as nonexistent).
+// `locked` (SN appData edit-lock) = read-only; content stays visible.
 export function notProtected<T extends { protected: boolean }>(n: T): boolean {
   return !n.protected;
 }
@@ -479,10 +396,7 @@ function refuseRead(note: Note | NoteSummary): never {
 export function refuseWrite(note: Note | NoteSummary, op: string): never {
   if (note.protected) throw noteNotFoundError(note.uuid);
   const reason = "edit-locked";
-  throw new Error(
-    `Note ${note.uuid} is ${reason} — cannot ${op} via MCP. ` +
-      `Unlock it in the Standard Notes app first.`,
-  );
+  throw new Error(`Note ${note.uuid} is ${reason} â€” cannot ${op} via MCP. Unlock it in the Standard Notes app first.`);
 }
 
 export interface NoteHandlerOptions {
@@ -509,7 +423,9 @@ async function applyTagChanges(
 }
 
 /** The fields client.updateNote understands. */
-function clientPatch(v: UpdateFields & { confirmToken?: string }): Parameters<SnClient["updateNote"]>[0] {
+function clientPatch(
+  v: UpdateFields & { confirmToken?: string },
+): Parameters<SnClient["updateNote"]>[0] {
   return {
     uuid: v.uuid,
     title: v.title,
@@ -523,16 +439,11 @@ function clientPatch(v: UpdateFields & { confirmToken?: string }): Parameters<Sn
   };
 }
 
-
 /**
- * Explains a paid-editor note type being saved as plain text on a free
- * account (see decideNoteType). `super` never reaches here — the client
- * refuses it before writing.
+ * Explains a paid-editor note type being saved as plain text on a free account
+ * (see decideNoteType). `super` never reaches here â€” the client refuses it.
  */
-function noteTypeNotice(
-  client: SnClient,
-  requested: NoteType | undefined,
-): string | undefined {
+function noteTypeNotice(client: SnClient, requested: NoteType | undefined): string | undefined {
   if (requested === undefined || requested === "super") return undefined;
   return noticeOnce(client, decideNoteType(requested, client.entitlement()).notice);
 }
@@ -542,11 +453,7 @@ const SHEET_FREE_NOTICE =
 
 type CreateArgs = z.infer<typeof createInput>;
 
-/**
- * The note to create. Spreadsheets get the editor's JSON document built from
- * `rows` or from CSV / a markdown table in `text`; on accounts without the
- * spreadsheet editor the cells become a markdown table in a plain-text note.
- */
+/** Build the note to create, turning spreadsheet cells into the editor's JSON document. */
 function prepareCreate(
   client: SnClient,
   a: CreateArgs,
@@ -565,12 +472,7 @@ function prepareCreate(
   };
 }
 
-/**
- * The patch to apply, with spreadsheet cells turned into the editor's
- * document. A spreadsheet's `text` is read as CSV or a markdown table; its
- * other sheets and settings are kept. A spreadsheet changed to another type
- * keeps its cells as a markdown table.
- */
+/** Build the patch to apply, turning spreadsheet cells into the editor's document. */
 async function prepareUpdate(
   client: SnClient,
   patch: UpdateFields,
@@ -625,10 +527,7 @@ function withNotices<T extends object>(
   return unique.length > 0 ? { ...result, notices: unique } : result;
 }
 
-export function registerNoteHandlers(
-  client: SnClient,
-  opts: NoteHandlerOptions = {},
-) {
+export function registerNoteHandlers(client: SnClient, opts: NoteHandlerOptions = {}) {
   const handlers = {
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
@@ -653,13 +552,9 @@ export function registerNoteHandlers(
         includeDescendants: args.includeDescendants,
         noteType: args.noteType,
         updatedAfter:
-          args.updatedAfter !== undefined
-            ? parseDateInput(args.updatedAfter, tz, false)
-            : undefined,
+          args.updatedAfter !== undefined ? parseDateInput(args.updatedAfter, tz, false) : undefined,
         updatedBefore:
-          args.updatedBefore !== undefined
-            ? parseDateInput(args.updatedBefore, tz, true)
-            : undefined,
+          args.updatedBefore !== undefined ? parseDateInput(args.updatedBefore, tz, true) : undefined,
         includeTrashed: args.includeTrashed,
         preview: args.preview,
       });
@@ -881,19 +776,14 @@ export function registerNoteHandlers(
         return { uuid, frontmatter: data };
       }
       if (note.locked) refuseWrite(note, "edit frontmatter of");
-      const result = await client.updateFrontmatter({
-        uuid,
-        operation,
-        key: key as string,
-        value,
-      });
+      const result = await client.updateFrontmatter({ uuid, operation, key: key as string, value });
       await client.sync();
       return { ok: true, uuid, key, ...result };
     },
     /**
-     * The same key/value applied to several notes — a day's status updates or
-     * focus markers in one call. One bad note doesn't abort the rest: each
-     * result carries its own `ok`, and the batch syncs once at the end.
+     * The same key/value applied to several notes â€” a day's status updates or
+     * focus markers in one call. One bad note doesn't abort the rest, and the
+     * batch syncs once at the end.
      */
     notes_frontmatter_many: async (raw: unknown) => {
       const { uuids, operation, key, value } = frontmatterInput.parse(raw);
@@ -926,19 +816,10 @@ export function registerNoteHandlers(
             continue;
           }
           if (note.locked) refuseWrite(note, "edit frontmatter of");
-          await client.updateFrontmatter({
-            uuid,
-            operation,
-            key: key as string,
-            value,
-          });
+          await client.updateFrontmatter({ uuid, operation, key: key as string, value });
           results.push({ uuid, ok: true });
         } catch (err) {
-          results.push({
-            uuid,
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          results.push({ uuid, ok: false, error: err instanceof Error ? err.message : String(err) });
         }
       }
       if (operation !== "get") await client.sync();

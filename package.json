@@ -1,7 +1,7 @@
 {
   "name": "standardnotes-mcp",
-  "version": "3.4.1",
-  "description": "Local MCP server for Standard Notes: gives AI assistants scoped, rule-governed access to your end-to-end encrypted notes, with free-plan support and OS-keychain login. Based on lozit/mcp-standardnotes (MIT).",
+  "version": "3.5.1",
+  "description": "Local MCP server implementing the Standard Notes protocol 004 (E2EE): gives AI assistants scoped, rule-governed access to your encrypted notes, with free-plan support and OS-keychain login.",
   "license": "MIT",
   "author": "VTT",
   "mcpName": "io.github.vtttech/standardnotes-mcp",

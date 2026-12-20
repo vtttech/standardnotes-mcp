@@ -38,11 +38,7 @@ import {
   periodicListInput,
   registerDailyHandlers,
 } from "./tools/daily.js";
-import {
-  registerTaskHandlers,
-  tasksInput,
-  taskToggleInput,
-} from "./tools/tasks.js";
+import { registerTaskHandlers, tasksInput, taskToggleInput } from "./tools/tasks.js";
 import { exportInput, registerExportHandlers } from "./tools/export.js";
 import { registerHistoryHandlers, revisionsInput } from "./tools/history.js";
 import { linksInput, registerLinkHandlers } from "./tools/links.js";
@@ -52,16 +48,15 @@ import {
   templatesListInput,
 } from "./tools/templates.js";
 
-function requiredEnv(name: string): string {
-  const v = process.env[name];
-  if (!v) throw new Error(`Missing required env var: ${name}`);
-  return v;
+function envOrThrow(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing required env var: ${name}`);
+  return value;
 }
 
 export async function startServer(): Promise<void> {
-  const serverUrl =
-    process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
-  const email = requiredEnv("SN_EMAIL");
+  const serverUrl = process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
+  const email = envOrThrow("SN_EMAIL");
   const config = loadConfig();
 
   const client = await createClientFromSession({
@@ -70,15 +65,13 @@ export async function startServer(): Promise<void> {
     scope: config.scope,
     governance: config.governance,
     // Per-client governance identity: SN_CLIENT_NAME (operator-set, trusted)
-    // wins; otherwise fall back to the name the client reports at initialize.
-    // Read lazily — the handshake name only exists after connect.
-    clientName: () =>
-      config.clientName ?? server.server.getClientVersion()?.name ?? null,
+    // wins; otherwise the name the client reports at initialize. Read lazily â€”
+    // the handshake name only exists after connect.
+    clientName: () => config.clientName ?? server.server.getClientVersion()?.name ?? null,
     newNoteEditor: config.newNoteEditor,
   });
 
-  const scoped =
-    config.scope.readTags !== null || config.scope.denyTags.length > 0;
+  const scoped = config.scope.readTags !== null || config.scope.denyTags.length > 0;
   const plan = client.entitlement().plan;
   const instructions = [
     "Standard Notes MCP: end-to-end encrypted vault. All content is decrypted locally; the server only ever sees ciphertext.",
@@ -87,11 +80,11 @@ export async function startServer(): Promise<void> {
     client.ready()
       ? null
       : "Standard Notes wasn't reachable when this server started; it keeps retrying. If a tool fails with sn_unavailable, tell the user Standard Notes isn't responding and to try again shortly.",
-    config.readOnly
-      ? "READ-ONLY mode is active: write tools are not available."
-      : null,
+    config.readOnly ? "READ-ONLY mode is active: write tools are not available." : null,
     config.tools.offGroups.length > 0
-      ? `Only some tools are turned on. If the user asks for something they can't do, tell them which group to add to SN_TOOLS in this app's MCP settings (or SN_TOOLS=all), then restart the app: ${config.tools.offGroups.map((g) => `${g} (${TOOL_GROUPS[g]?.purpose ?? ""})`).join("; ")}.`
+      ? `Only some tools are turned on. If the user asks for something they can't do, tell them which group to add to SN_TOOLS in this app's MCP settings (or SN_TOOLS=all), then restart the app: ${config.tools.offGroups
+          .map((g) => `${g} (${TOOL_GROUPS[g]?.purpose ?? ""})`)
+          .join("; ")}.`
       : null,
     scoped
       ? "A tag-based read scope is active: notes and tags outside the scope are hidden and appear as not found."
@@ -101,8 +94,8 @@ export async function startServer(): Promise<void> {
       : config.deleteConfirm === "prompt"
         ? "Deleting or trashing a note asks the user in the app's confirmation prompt; if the app can't show one, deletes are refused with reason confirmation_unavailable."
         : "Deleting or trashing a note needs the user's OK. If a delete returns confirmationRequired, nothing was deleted: ask the user the question it gives, and only if they clearly say yes, repeat the call with its confirmToken. Never pass a confirmToken the user hasn't agreed to.",
-    // Surface scope entries that match no tag (issue #18): otherwise a
-    // misspelled SN_READ_TAGS silently leaves the AI looking at nothing.
+    // Surface scope entries that match no tag (issue #18): a misspelled
+    // SN_READ_TAGS silently leaves the AI looking at nothing.
     ...(client.scopeReport()?.warnings ?? []).map(
       (w) => `Scope configuration problem: ${w} Tell the user if they ask why notes are missing.`,
     ),
@@ -115,17 +108,12 @@ export async function startServer(): Promise<void> {
   ]
     .filter((s): s is string => s !== null)
     .join(" ");
-
   const server = new McpServer(
-    {
-      name: "StandardNotes-MCP",
-      version: VERSION,
-    },
+    { name: "StandardNotes-MCP", version: VERSION },
     { instructions },
   );
 
-  // Every delete and trash asks the user first unless SN_DELETE_CONFIRM=off;
-  // see makeDeleteGuard.
+  // Every delete and trash asks the user first unless SN_DELETE_CONFIRM=off.
   const guardDelete =
     config.deleteConfirm === "off" ? undefined : makeDeleteGuard(server.server, config.deleteConfirm);
 
@@ -141,10 +129,8 @@ export async function startServer(): Promise<void> {
     shared: config.sharedTemplates,
   });
 
-  // In read-only mode, write tools are not registered at all — they don't
-  // appear in tools/list, so the agent never tries them. notes_revisions and
-  // notes_links are both read and write, so they stay registered and refuse
-  // their write operation instead (see readOnly in their handlers).
+  // In read-only mode, write tools are not registered at all. notes_revisions
+  // and notes_links are both read and write, so they stay and refuse writes.
   const WRITE_TOOLS = new Set([
     "notes_create",
     "notes_update",
@@ -173,14 +159,12 @@ export async function startServer(): Promise<void> {
     (server.tool as ToolRegistrar)(name, description, shape, handler);
   };
 
-  const wrap =
+  const respond =
     <T>(fn: (raw: T) => Promise<unknown>) =>
     async (args: T) => {
       try {
         const result = await fn(args);
-        return {
-          content: [{ type: "text" as const, text: compactResult(result) }],
-        };
+        return { content: [{ type: "text" as const, text: compactResult(result) }] };
       } catch (err) {
         // ToolErrors carry a machine-readable reason + recovery hint so the
         // agent can self-correct instead of retrying the same call blindly.
@@ -190,13 +174,11 @@ export async function startServer(): Promise<void> {
             content: [
               {
                 type: "text" as const,
-                text: JSON.stringify(
-                  {
-                    reason: err.reason,
-                    message: err.message,
-                    recoveryHint: err.recoveryHint,
-                  },
-                ),
+                text: JSON.stringify({
+                  reason: err.reason,
+                  message: err.message,
+                  recoveryHint: err.recoveryHint,
+                }),
               },
             ],
           };
@@ -204,229 +186,209 @@ export async function startServer(): Promise<void> {
         throw err;
       }
     };
-
   registerTool(
     "notes_list",
     "Browse notes, newest first (\"what notes do I have\", \"show my work notes\"). Returns uuid, title, updatedAt, a body `preview` (frontmatter skipped) and, when the note has frontmatter, its keys as short fields (\"type\": \"daily\"): status, focus, type, client and date first, long lists as \"SMARTMEET, PINE369 +8\", and any key the size budget left out counted in `frontmatterMore`. `ai:` keys never appear and are not counted (policy, not metadata); `readOnly: true` marks a note its own rules make read-only; `noteType` is left out for custom-editor notes. `tag` (uuid or title) shows one tag's notes; includeDescendants adds child tags; preview=false omits the previews for a bulk scan. To find notes by words in them, use notes_search instead.",
     listInput.shape,
-    wrap(h.notes_list),
+    respond(h.notes_list),
   );
   registerTool(
     "notes_search",
     "Find notes by words in them (\"find my notes about X\", \"which note mentions Y\"). Usually the first step before reading or editing: it returns each note's uuid. mode=text (default): every word must appear in the title or body (frontmatter isn't searched: use notes_query for `frontmatter.<key>`); small typos are tolerated (fuzzy=false for exact words); best matches first (sort=updated for newest first). When you know the title, exactTitle=true keeps only notes whose title is exactly the query (\"Journal 2026-12-09\") and titleOnly=true searches titles alone, so a title search doesn't return every note that mentions the words. mode=regex: one regular expression. Filters: tag, noteType, updatedAfter/updatedBefore (YYYY-MM-DD), includeTrashed. Returns snippets from the note body (one per hit by default), each hit's body `preview` and its frontmatter as short fields (`readOnly: true` when the note's rules make it read-only; `frontmatterMore` when keys were left out; `ai:` keys never shown, never counted), totalCount and nextCursor (pass back as `cursor` for more); preview=false omits the previews. To list a tag's notes, use notes_list.",
     searchInput.shape,
-    wrap(h.notes_search),
+    respond(h.notes_search),
   );
   registerTool(
     "notes_get",
     "Read one note (\"open my meeting notes\"). Needs the uuid: get it from notes_search or notes_list first. format: content (default: title, text, type, and `editor` when the note names one; spreadsheets return `sheets` as rows of cells instead of text), full (adds tags, timestamps, flags), outline (headings only; use first on long notes before a section edit), section (one heading's body; needs `section`, e.g. \"Projects::Alpha\").",
     getInput.shape,
-    wrap(h.notes_get),
+    respond(h.notes_get),
   );
   registerTool(
     "notes_create",
     "Create a note (\"make a note about X\"): title and text (spreadsheets: noteType=spreadsheet with `rows`, or CSV / a markdown table in text). noteType defaults to markdown on paid plans and plain-text on free ones (free: other types are saved as plain text, super is refused). `editor` opens the new note straight in a plugin editor by identifier (e.g. frontmatter-md-editor; paid plans), so no follow-up notes_update is needed. `tags` takes tag uuids from tags_list, not tag names. Several notes at once (up to 50): put each in `notes` instead.",
     createToolInput.shape,
-    wrap(h.notes_create),
+    respond(h.notes_create),
   );
   registerTool(
     "notes_update",
     "Replace a whole note: body (`text`), `title`, type, or its tags; `editor` moves it to a plugin editor by identifier, text unchanged (notes_get shows a note's `editor`); spreadsheets: `rows` replaces all the cells (text is read as CSV); also archive, pin, trash (asks the user first), or restore from trash (trashed=false). Tags: addTags / removeTags add or remove some and leave the rest; `tags` replaces ALL of them and needs replaceTags=true. To add a line or fix a word, use notes_append or notes_replace_in instead of resending the whole body. Several notes at once (\"archive all of these\", up to 50): one patch per note in `updates`, each with its uuid; failures are reported per note.",
     updateToolInput.shape,
-    wrap(h.notes_update),
+    respond(h.notes_update),
   );
   registerTool(
     "notes_append",
     "Add text to an existing note without rewriting it (\"add X to my log\", \"append this to the meeting notes\"). Needs the note uuid; the text to add goes in `content` (not `text`). `section` adds it under a heading (\"Log\", or \"Parent::Child\" for a sub-heading); position=append (default) adds at the end, prepend at the top (right under the heading). Plain-text and markdown notes only. To change existing text, use notes_replace_in.",
     appendInput.shape,
-    wrap(h.notes_append),
+    respond(h.notes_append),
   );
   registerTool(
     "notes_replace_in",
     "Change or fix existing text in one note (\"fix the typo\", \"rename X to Y in that note\"). Needs the note uuid. Each rule finds text and replaces it; rules run in order. Literal text by default; useRegex=true for patterns; caseSensitive and replaceAll per rule. Reports how many replacements each rule made. Plain-text and markdown notes only. To add new text, use notes_append.",
     replaceInInput.shape,
-    wrap(h.notes_replace_in),
+    respond(h.notes_replace_in),
   );
   registerTool(
     "notes_delete",
     "Delete a note (\"delete that note\"), or several with `uuids` (up to 50). Moves to trash by default (restore with notes_update trashed=false); permanent=true deletes forever and only when the user explicitly asks for permanent deletion. The user must agree first: the app may show a prompt, or the call returns confirmationRequired with a question; ask it, and only on a clear yes call again with its confirmToken. To take a note out of a tag without deleting it, use notes_update removeTags.",
     deleteToolInput.shape,
-    wrap(h.notes_delete),
+    respond(h.notes_delete),
   );
   registerTool(
     "tags_list",
     "List all tags (users may call them folders): uuid, title, noteCount, parentUuid. Use it to find a tag's uuid, which other tools need.",
     tagsListInput.shape,
-    wrap(t.tags_list),
+    respond(t.tags_list),
   );
   registerTool(
     "tags_get",
     "One tag's details: title, parent, and the uuids of the notes that have it.",
     tagsGetInput.shape,
-    wrap(t.tags_get),
+    respond(t.tags_get),
   );
   registerTool(
     "tags_create",
     "Create a new tag (\"make a folder for X\"). `parent` (tag uuid) nests it under another tag, on paid plans only. It doesn't add the tag to any note: use notes_update with addTags for that.",
     tagsCreateInput.shape,
-    wrap(t.tags_create),
+    respond(t.tags_create),
   );
   registerTool(
     "tags_update",
     "Rename a tag, or move it: `parent` = another tag's uuid (paid plans only), or null for the top level. Omit `parent` to leave it where it is.",
     tagsUpdateInput.shape,
-    wrap(t.tags_update),
+    respond(t.tags_update),
   );
   registerTool(
     "tags_delete",
     "Delete a tag permanently (tags have no trash). Only when the user explicitly asks to delete the tag. Its notes are not deleted.",
     tagsDeleteInput.shape,
-    wrap(t.tags_delete),
+    respond(t.tags_delete),
   );
   registerTool(
     "sync",
     "Force a full re-sync when results look out of date, e.g. the user just edited notes in the Standard Notes app. Usually not needed: writes sync first.",
     syncInput.shape,
-    wrap(t.sync),
+    respond(t.sync),
   );
   registerTool(
     "notes_frontmatter",
     "Read or change YAML frontmatter (the block between --- lines at the top). operation=get (all keys, or one `key`), set (`key` + `value`: text, number, true/false, or a list of text), delete (`key`). One note: `uuid`. Several notes at once, all with the same key and value (e.g. \"mark these four done\"): `uuids` (up to 50) - the result reports each note's ok/error, and failures don't stop the rest. Only that key's lines change. The keys `ai: read-only` and `ai: no-access` control what AIs may do with the note.",
     frontmatterInput.shape,
-    wrap(h.notes_frontmatter),
+    respond(h.notes_frontmatter),
   );
   registerTool(
     "notes_query",
     "Filter notes by properties notes_search can't express: \"archived markdown notes\", \"untagged notes from this month\", \"notes where frontmatter status is active\". Takes a predicate (syntax under `predicate`); preview=false omits the previews for a bulk scan. Not for finding words in notes: use notes_search.",
     notesQueryInput.shape,
-    wrap(q.notes_query),
+    respond(q.notes_query),
   );
   registerTool(
     "periodic_get",
     "Read the period's note by date without guessing its title (\"read today's journal\", \"what did I write on Monday\"). period: day (default: the daily journal), week or month; `date` is any day in the period, default today. The note's title comes from the user's configured format (SN_PERIODIC_TITLE, e.g. \"Journal 2026-12-10\" or \"Today - Thu Dec 10\"), so don't search for it by title: this tool returns found + uuid, title, text, and found=false when the note doesn't exist yet (periodic_append creates it).",
     periodicGetInput.shape,
-    wrap(d.periodic_get),
+    respond(d.periodic_get),
   );
   registerTool(
     "periodic_list",
     "Notes created in a day, ISO week (Monday to Sunday) or calendar month (\"what did I write today\", \"my journal for Monday\", \"what did I write this week\"). period: day (default), week or month; `date` is any day in the period, default today.",
     periodicListInput.shape,
-    wrap(d.periodic_list),
+    respond(d.periodic_list),
   );
   registerTool(
     "periodic_append",
     "Add to the journal, weekly or monthly note (\"add this to my journal\", \"journal about X\", \"add this to my weekly note\", \"monthly goals\"). period=day (default) is the daily journal, week the note for that ISO week, month the note for that calendar month. The text to add goes in `content` (not `text`). The title comes from the user's configured format, so don't build one. Creates the note for the current period if needed; a past `date` works only if its note exists.",
     periodicAppendInput.shape,
-    wrap(d.periodic_append),
+    respond(d.periodic_append),
   );
   registerTool(
     "notes_revisions",
     "Past versions of a note (\"what did this say last week\", \"undo my last edit\"). operation=list: the versions, newest first (free plans keep recent ones only); get: read one, needs `revisionUuid`; restore: bring one back, needs `revisionUuid` - the current text is saved as a version first, so it can be undone.",
     revisionsInput.shape,
-    wrap(hist.notes_revisions),
+    respond(hist.notes_revisions),
   );
   registerTool(
     "notes_tasks",
     "Find to-do checkboxes (- [ ] and - [x]) across notes (\"what's on my task list\"). Open tasks only unless includeDone. Each task has its note uuid and line number: pass both to notes_task_toggle to check it off.",
     tasksInput.shape,
-    wrap(tk.notes_tasks),
+    respond(tk.notes_tasks),
   );
   registerTool(
     "notes_task_toggle",
     "Check off or uncheck one task from notes_tasks, using its uuid and line. If it fails with task_not_found, run notes_tasks again: the note changed.",
     taskToggleInput.shape,
-    wrap(tk.notes_task_toggle),
+    respond(tk.notes_task_toggle),
   );
 
   registerTool(
     "notes_links",
     "How a note connects to others. operation=list (default): outgoing links, backlinks, [[wikilinks]] with no matching note or several matches, and native Standard Notes links. operation=add: link this note to `target` (a [[Target Title]] wikilink at the end or under `section`, plus a native link on paid plans); needs both uuids, skips links that already exist.",
     linksInput.shape,
-    wrap(lk.notes_links),
+    respond(lk.notes_links),
   );
 
   registerTool(
     "templates_list",
     `List the user's templates ("what templates do I have"): notes tagged "${config.templatesTag}"${config.sharedTemplates ? ", including ones outside this client's tag scope (read-only)" : ""}. Then use notes_create_from_template.`,
     templatesListInput.shape,
-    wrap(tpl.templates_list),
+    respond(tpl.templates_list),
   );
   registerTool(
     "notes_create_from_template",
     `Create a new note from a template ("start today's standup from my template"). \`template\`: uuid or title from templates_list. Fills {{date}} {{time}} {{datetime}} {{title}} {{week}} {{month}} {{year}}, and any {{name}} from \`vars\` (e.g. {"client": "Acme"}); unfilled placeholders are listed. The note gets the template's visible tags (not "${config.templatesTag}") plus \`tags\`; with a tag scope and none of those, the scope tag. A template that lives in a plugin editor (e.g. frontmatter-md-editor) is copied into that editor and echoed as \`editor\` (paid plans; a free plan gets plain text, the text unchanged, and one notice). Markdown and Super templates keep their type; a plain template follows SN_NEW_NOTE_EDITOR, like notes_create.`,
     createFromTemplateInput.shape,
-    wrap(tpl.notes_create_from_template),
+    respond(tpl.notes_create_from_template),
   );
-
   /** Shared by the server_status tool and the sn://status resource. */
   const statusPayload = async () => {
     const stats = await client.stats();
     const policy = {
-      clientIdentity:
-        config.clientName ??
-        server.server.getClientVersion()?.name ??
-        null,
+      clientIdentity: config.clientName ?? server.server.getClientVersion()?.name ?? null,
       readOnly: config.readOnly,
       tagScope:
-        config.scope.readTags !== null || config.scope.denyTags.length > 0
-          ? config.scope
-          : null,
-      // Which scope entries actually matched a tag, plus warnings for the
-      // ones that didn't (issue #18). Resolved per call, so renaming a
-      // folder in Standard Notes shows up here after the next sync.
+        config.scope.readTags !== null || config.scope.denyTags.length > 0 ? config.scope : null,
+      // Which scope entries actually matched a tag, plus warnings for the ones
+      // that didn't (issue #18). Resolved per call.
       tagScopeStatus: client.scopeReport(),
       deleteConfirm: config.deleteConfirm,
       sharedTemplates: config.sharedTemplates,
-      // SN_TOOLS: null means every tool.
-      tools: {
-        offGroups: config.tools.offGroups,
-        unknownEntries: config.tools.unknown,
-      },
+      tools: { offGroups: config.tools.offGroups, unknownEntries: config.tools.unknown },
     };
     const ent = client.entitlement();
     return {
       serverVersion: VERSION,
       ...stats,
       policy,
-      plan: {
-        standardNotes: ent.plan,
-        degradedFeatures: degradedFeatures(ent),
-      },
+      plan: { standardNotes: ent.plan, degradedFeatures: degradedFeatures(ent) },
     };
   };
 
-  // Many clients (Lumo, for one) expose tools but not resources, so the
-  // sn://status data is also available as a tool.
+  // Many clients expose tools but not resources, so the status is also a tool.
   registerTool(
     "server_status",
     "Server and account status (\"am I on the free plan\", \"why can't you see my notes\"): plan and its limits, read-only mode, tag scope and whether each entry matched a tag, sync health. Same as sn://status.",
     {},
-    wrap(async () => statusPayload()),
+    respond(async () => statusPayload()),
   );
 
-  // vault_export writes DECRYPTED notes to disk — only registered when the
-  // operator opted in with SN_ALLOW_EXPORT.
+  // vault_export writes DECRYPTED notes to disk â€” only when the operator opted
+  // in with SN_ALLOW_EXPORT.
   if (config.allowExport) {
     const x = registerExportHandlers(client, config.exportDir);
     registerTool(
       "vault_export",
-      "Use this when the user asks for a backup or export of their notes as files. Writes decrypted notes as markdown files (plus index.json) into an absolute directory; `tag` limits it to one folder subtree. Protected notes are skipped. This writes PLAINTEXT to disk — confirm the destination with the user first.",
+      "Use this when the user asks for a backup or export of their notes as files. Writes decrypted notes as markdown files (plus index.json) into an absolute directory; `tag` limits it to one folder subtree. Protected notes are skipped. This writes PLAINTEXT to disk â€” confirm the destination with the user first.",
       exportInput.shape,
-      wrap(x.vault_export),
+      respond(x.vault_export),
     );
   }
 
   server.resource(
     "tags",
     "sn://tags",
-    { description: "Every tag with its note count — uncapped snapshot of the tag structure" },
+    { description: "Every tag with its note count â€” uncapped snapshot of the tag structure" },
     async (uri) => ({
       contents: [
-        {
-          uri: uri.href,
-          mimeType: "application/json",
-          text: JSON.stringify(await client.listTags()),
-        },
+        { uri: uri.href, mimeType: "application/json", text: JSON.stringify(await client.listTags()) },
       ],
     }),
   );
@@ -437,11 +399,7 @@ export async function startServer(): Promise<void> {
     { description: "Sync state, cache age, decrypt failures, and the active server policy" },
     async (uri) => ({
       contents: [
-        {
-          uri: uri.href,
-          mimeType: "application/json",
-          text: JSON.stringify(await statusPayload()),
-        },
+        { uri: uri.href, mimeType: "application/json", text: JSON.stringify(await statusPayload()) },
       ],
     }),
   );
@@ -455,17 +413,10 @@ export async function startServer(): Promise<void> {
       const note = await client.getNote(uuid);
       if (!note) throw new Error(`Note ${uuid} not found`);
       return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(note),
-          },
-        ],
+        contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(note) }],
       };
     },
   );
-
   server.prompt(
     "summarize-note",
     "Summarize one note concisely, main points and action items first. Arg: uuid of the note.",
@@ -490,23 +441,20 @@ export async function startServer(): Promise<void> {
     async () => {
       const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
       const recent = (
-        await client.listNotes({
-          limit: 200,
-          offset: 0,
-          includeTrashed: false,
-        })
+        await client.listNotes({ limit: 200, offset: 0, includeTrashed: false })
       ).filter((n) => Date.parse(n.updatedAt) >= cutoff);
       const listing =
-        recent
-          .map((n) => `- ${n.title} (${n.uuid}, updated ${n.updatedAt})`)
-          .join("\n") || "(no notes changed in the last 7 days)";
+        recent.map((n) => `- ${n.title} (${n.uuid}, updated ${n.updatedAt})`).join("\n") ||
+        "(no notes changed in the last 7 days)";
       return {
         messages: [
           {
             role: "user" as const,
             content: {
               type: "text" as const,
-              text: `These notes changed in the last 7 days:\n${listing}\n\nRead each one with notes_get, then create a new note titled "Weekly review — ${new Date().toISOString().slice(0, 10)}" summarizing the week, grouped by theme, referencing each source note by title.`,
+              text: `These notes changed in the last 7 days:\n${listing}\n\nRead each one with notes_get, then create a new note titled "Weekly review â€” ${new Date()
+                .toISOString()
+                .slice(0, 10)}" summarizing the week, grouped by theme, referencing each source note by title.`,
             },
           },
         ],
@@ -530,9 +478,8 @@ export async function startServer(): Promise<void> {
       }
       const untagged = notes.filter((n) => !tagged.has(n.uuid));
       const listing =
-        untagged
-          .map((n) => `- ${n.title} (${n.uuid}): ${(n.preview ?? "").slice(0, 80)}`)
-          .join("\n") || "(every note is tagged)";
+        untagged.map((n) => `- ${n.title} (${n.uuid}): ${(n.preview ?? "").slice(0, 80)}`).join("\n") ||
+        "(every note is tagged)";
       const tagNames = tags.map((t) => t.title).join(", ") || "(none yet)";
       return {
         messages: [
@@ -540,7 +487,7 @@ export async function startServer(): Promise<void> {
             role: "user" as const,
             content: {
               type: "text" as const,
-              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit — or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling notes_update with addTags for anything.`,
+              text: `Untagged notes:\n${listing}\n\nExisting tags: ${tagNames}.\n\nFor each untagged note, suggest which existing tag(s) fit â€” or propose a new tag name when none do. Show me the proposed mapping and wait for my confirmation before calling notes_update with addTags for anything.`,
             },
           },
         ],

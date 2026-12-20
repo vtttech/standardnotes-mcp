@@ -1,27 +1,32 @@
 import { createRequire } from "node:module";
 
-const require = createRequire(import.meta.url);
-// libsodium-wrappers-sumo ships a broken ESM build; force CJS load.
-const sodium = require("libsodium-wrappers-sumo") as typeof import("libsodium-wrappers-sumo");
+/**
+ * libsodium's sumo build has an ESM entry that Node cannot load directly,
+ * so it is pulled in through require() and initialised once.
+ */
+const requireCjs = createRequire(import.meta.url);
+const sodiumLib = requireCjs("libsodium-wrappers-sumo") as typeof import("libsodium-wrappers-sumo");
 
-let ready: Promise<void> | null = null;
+let initialised: Promise<void> | undefined;
 
-export async function sodiumReady(): Promise<typeof sodium> {
-  if (!ready) ready = sodium.ready;
-  await ready;
-  return sodium;
+/** Resolve the libsodium module once its WASM has finished loading. */
+export async function sodiumReady(): Promise<typeof sodiumLib> {
+  initialised ??= sodiumLib.ready;
+  await initialised;
+  return sodiumLib;
 }
 
+const ARGON2_OUTPUT_BYTES = 64;
+
+/** SHA-256 of a UTF-8 string, lowercase hex. */
 export async function sha256Hex(input: string): Promise<string> {
   const s = await sodiumReady();
   return s.to_hex(s.crypto_hash_sha256(input));
 }
 
 /**
- * Argon2id KDF per SN protocol 004.
- * - salt: 16 bytes
- * - memLimit / opsLimit from server key params
- * - output: 64 bytes (split 32/32 → masterKey / serverPassword, hex)
+ * Derive the 64-byte protocol-004 key material with Argon2id.
+ * The first and second 32-byte halves become the master key and the server password.
  */
 export async function argon2id64(
   password: string,
@@ -30,13 +35,12 @@ export async function argon2id64(
   memLimitBytes: number,
 ): Promise<Uint8Array> {
   const s = await sodiumReady();
-  if (saltBytes.length !== s.crypto_pwhash_SALTBYTES) {
-    throw new Error(
-      `salt must be ${s.crypto_pwhash_SALTBYTES} bytes, got ${saltBytes.length}`,
-    );
+  const expectedSalt = s.crypto_pwhash_SALTBYTES;
+  if (saltBytes.length !== expectedSalt) {
+    throw new Error(`salt must be ${expectedSalt} bytes, got ${saltBytes.length}`);
   }
   return s.crypto_pwhash(
-    64,
+    ARGON2_OUTPUT_BYTES,
     password,
     saltBytes,
     opsLimit,
@@ -45,6 +49,7 @@ export async function argon2id64(
   );
 }
 
+/** XChaCha20-Poly1305 with the authentication tag appended to the ciphertext. */
 export async function xchachaEncrypt(
   plaintext: Uint8Array,
   aad: Uint8Array,
@@ -52,49 +57,35 @@ export async function xchachaEncrypt(
   key: Uint8Array,
 ): Promise<Uint8Array> {
   const s = await sodiumReady();
-  return s.crypto_aead_xchacha20poly1305_ietf_encrypt(
-    plaintext,
-    aad,
-    null,
-    nonce,
-    key,
-  );
+  return s.crypto_aead_xchacha20poly1305_ietf_encrypt(plaintext, aad, null, nonce, key);
 }
 
+/** Open a sealed buffer produced by {@link xchachaEncrypt}. */
 export async function xchachaDecrypt(
-  ciphertext: Uint8Array,
+  sealed: Uint8Array,
   aad: Uint8Array,
   nonce: Uint8Array,
   key: Uint8Array,
 ): Promise<Uint8Array> {
   const s = await sodiumReady();
-  return s.crypto_aead_xchacha20poly1305_ietf_decrypt(
-    null,
-    ciphertext,
-    aad,
-    nonce,
-    key,
-  );
+  return s.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealed, aad, nonce, key);
 }
 
-export async function randomBytes(n: number): Promise<Uint8Array> {
-  const s = await sodiumReady();
-  return s.randombytes_buf(n);
+export async function randomBytes(count: number): Promise<Uint8Array> {
+  return (await sodiumReady()).randombytes_buf(count);
 }
 
 export async function fromHex(hex: string): Promise<Uint8Array> {
-  const s = await sodiumReady();
-  return s.from_hex(hex);
+  return (await sodiumReady()).from_hex(hex);
 }
 
 export async function toHex(bytes: Uint8Array): Promise<string> {
-  const s = await sodiumReady();
-  return s.to_hex(bytes);
+  return (await sodiumReady()).to_hex(bytes);
 }
 
-export async function fromBase64(b64: string): Promise<Uint8Array> {
+export async function fromBase64(encoded: string): Promise<Uint8Array> {
   const s = await sodiumReady();
-  return s.from_base64(b64, s.base64_variants.ORIGINAL);
+  return s.from_base64(encoded, s.base64_variants.ORIGINAL);
 }
 
 export async function toBase64(bytes: Uint8Array): Promise<string> {
@@ -102,10 +93,10 @@ export async function toBase64(bytes: Uint8Array): Promise<string> {
   return s.to_base64(bytes, s.base64_variants.ORIGINAL);
 }
 
-export async function stringToBytes(s: string): Promise<Uint8Array> {
-  return new TextEncoder().encode(s);
+export async function stringToBytes(text: string): Promise<Uint8Array> {
+  return new TextEncoder().encode(text);
 }
 
-export function bytesToString(b: Uint8Array): string {
-  return new TextDecoder().decode(b);
+export function bytesToString(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
 }

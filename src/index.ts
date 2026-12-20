@@ -2,9 +2,12 @@
 import { logger } from "./security/logger.js";
 import { startServer } from "./server.js";
 
-startServer().catch((err) => {
-  logger.error("Fatal startup error", {
-    message: err instanceof Error ? err.message : String(err),
-  });
-  process.exit(1);
+async function boot(): Promise<void> {
+  await startServer();
+}
+
+boot().catch((cause: unknown) => {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  logger.error("Startup failed", { detail });
+  process.exitCode = 1;
 });

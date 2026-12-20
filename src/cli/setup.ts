@@ -19,12 +19,14 @@ import {
 import { runLogin } from "./login.js";
 import { folderHint, parseFolderAnswer } from "./folders.js";
 import {
+  CLIENT_CHOICES as CHOICES,
   claudeCodeAddArgs,
   lumoFormText,
   detectInstalled,
   parseSelection,
   realProbes,
   runClaude,
+  type ClientChoice,
 } from "./clients.js";
 import { createClientFromSession } from "../sn/client.js";
 import { isMainModule } from "./isMain.js";
@@ -38,24 +40,6 @@ import { isMainModule } from "./isMain.js";
  * with a session already stored it goes straight to wiring, making it the
  * tool for changing client configs later.
  */
-
-type Wiring = "claude-desktop" | "claude-code" | "cursor" | "lumo" | "manual";
-
-interface ClientChoice {
-  label: string;
-  defaultName: string;
-  wiring: Wiring;
-}
-
-const CHOICES: ClientChoice[] = [
-  { label: "Claude (Desktop app)", defaultName: "claude", wiring: "claude-desktop" },
-  { label: "Claude Code (CLI)", defaultName: "claude", wiring: "claude-code" },
-  { label: "ChatGPT", defaultName: "chatgpt", wiring: "manual" },
-  { label: "Kimi Code (CLI)", defaultName: "kimi", wiring: "manual" },
-  { label: "Lumo (Proton)", defaultName: "lumo", wiring: "lumo" },
-  { label: "Cursor", defaultName: "cursor", wiring: "cursor" },
-  { label: "Other (enter a name)", defaultName: "", wiring: "manual" },
-];
 
 /** Config file setup writes for this client, when it writes one. */
 function configFileFor(choice: ClientChoice): string | null {
@@ -360,7 +344,7 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
       "\nThe name is what per-note rules match: a note with \"ai-" +
         `${wired[0]?.name ?? "lumo"}: no-access" in its frontmatter is hidden from that app.\n` +
         "To use a different name, change SN_CLIENT_NAME in the app's MCP settings.\n" +
-        "More in the README: Per-note rules, and Limiting an AI to tags.\n",
+        "More in docs/scopes-and-rules.md: Per-note rules, and Limiting an AI to tags.\n",
     );
   } finally {
     rl.close();
@@ -368,10 +352,26 @@ export async function runSetup(opts: { email?: string } = {}): Promise<void> {
 }
 
 if (isMainModule(import.meta.url)) {
-  // --config <path> picks the Claude Desktop config file outright.
-  const { configPath } = parseConfigFlag(process.argv.slice(2));
-  if (configPath !== undefined) process.env.SN_CLAUDE_CONFIG = configPath;
-  runSetup().catch((err) => {
+  (async () => {
+    const argv = process.argv.slice(2);
+    // --config <path> picks the Claude Desktop config file outright.
+    const { configPath } = parseConfigFlag(argv);
+    if (configPath !== undefined) process.env.SN_CLAUDE_CONFIG = configPath;
+    if (argv.includes("--web")) {
+      // The same setup in the browser: sign in (when needed), pick apps,
+      // name and tag scopes, write the configs.
+      const { runWebSetup } = await import("./webSetup.js");
+      const portIdx = argv.indexOf("--port");
+      const port = portIdx >= 0 ? Number(argv[portIdx + 1]) : undefined;
+      const outcome = await runWebSetup({
+        ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+        ...(argv.includes("--no-open") ? { openBrowser: () => undefined } : {}),
+      });
+      if (outcome.closedBy === "timeout") process.exitCode = 1;
+      return;
+    }
+    await runSetup();
+  })().catch((err) => {
     process.stderr.write(
       `${err instanceof Error ? err.message : String(err)}\n`,
     );

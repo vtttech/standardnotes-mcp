@@ -1,112 +1,120 @@
+/**
+ * Dev-only diagnostic: find one note (by uuid substring or title substring),
+ * print its raw stored fields and the decoded shape of its ciphertext.
+ * Not shipped in the npm package (excluded from `files`).
+ */
 import { loadSession } from "../sn/session.js";
 import * as http from "../sn/http.js";
-import {
-  decryptString,
-  type KeyParams004,
-  type RootKey,
-} from "../sn/protocol004.js";
+import { decryptString, type KeyParams004, type RootKey } from "../sn/protocol004.js";
 import { fromHex, sodiumReady } from "../sn/crypto.js";
+
+type Stored = NonNullable<Awaited<ReturnType<typeof loadSession>>>;
+
+async function rootKeyFrom(stored: Stored): Promise<RootKey> {
+  return {
+    masterKey: await fromHex(stored.masterKeyHex),
+    serverPassword: "",
+    keyParams: stored.keyParams as KeyParams004,
+  };
+}
+
+async function pullVault(stored: Stored): Promise<http.RawItem[]> {
+  const out: http.RawItem[] = [];
+  let syncToken: string | undefined;
+  let cursorToken: string | undefined;
+  do {
+    const page = await http.sync(
+      { serverUrl: stored.serverUrl, authToken: stored.sessionPayload.access_token },
+      { syncToken, cursorToken, limit: 150 },
+    );
+    out.push(...page.retrieved_items.filter((it) => !it.deleted));
+    syncToken = page.sync_token;
+    cursorToken = page.cursor_token;
+  } while (cursorToken);
+  return out;
+}
+
+/** Vault item keys, unwrapped with the root key: uuid of SN|ItemsKey -> raw key bytes. */
+async function unwrapItemKeys(items: http.RawItem[], rootKey: RootKey): Promise<Map<string, Uint8Array>> {
+  const keys = new Map<string, Uint8Array>();
+  for (const item of items) {
+    if (item.content_type !== "SN|ItemsKey") continue;
+    const wrapHex = await decryptString(item.enc_item_key, rootKey.masterKey, item.uuid);
+    const wrap = await fromHex(wrapHex);
+    const payload = JSON.parse(await decryptString(item.content, wrap, item.uuid)) as { itemsKey?: string };
+    if (payload.itemsKey) keys.set(item.uuid, await fromHex(payload.itemsKey));
+  }
+  return keys;
+}
+
+function base64ToText(b64: string): string {
+  return Buffer.from(b64, "base64").toString("utf8");
+}
+
+function printCipherShape(name: string, value: string): void {
+  const chunks = value.split(":");
+  process.stdout.write(
+    [
+      `--- ${name} ---`,
+      `segments: ${chunks.length}`,
+      `version: ${chunks[0]}`,
+      `aad: ${base64ToText(chunks[3] ?? "")}`,
+      `extra: ${chunks[4] ? base64ToText(chunks[4]) : "(none)"}`,
+      "",
+    ].join("\n"),
+  );
+}
 
 async function main(): Promise<void> {
   await sodiumReady();
   const email = process.env.SN_EMAIL;
   const needle = process.argv[2];
   if (!email) throw new Error("SN_EMAIL env required");
-  if (!needle)
-    throw new Error("Usage: npm run dump-note -- <uuid-or-title-substring>");
+  if (!needle) throw new Error("Usage: npm run dump-note -- <uuid-or-title-substring>");
 
   const stored = await loadSession(email);
   if (!stored) throw new Error("No session in keychain; run `npm run login`");
 
-  const rootKey: RootKey = {
-    masterKey: await fromHex(stored.masterKeyHex),
-    serverPassword: "",
-    keyParams: stored.keyParams as KeyParams004,
-  };
+  const rootKey = await rootKeyFrom(stored);
+  const items = await pullVault(stored);
+  const itemKeys = await unwrapItemKeys(items, rootKey);
+  const notes = items.filter((it) => it.content_type === "Note");
+  process.stdout.write(`Total notes on server: ${notes.length}\n`);
+  const lowerNeedle = needle.toLowerCase();
 
-  const raw: http.RawItem[] = [];
-  let cursorToken: string | undefined;
-  let syncToken: string | undefined;
-  while (true) {
-    const res = await http.sync(
-      {
-        serverUrl: stored.serverUrl,
-        authToken: stored.sessionPayload.access_token,
-      },
-      { syncToken, cursorToken, limit: 150 },
-    );
-    for (const it of res.retrieved_items) if (!it.deleted) raw.push(it);
-    syncToken = res.sync_token;
-    cursorToken = res.cursor_token;
-    if (!cursorToken) break;
-  }
+  for (const note of notes) {
+    const keyRef = note.items_key_id;
+    const keyBytes = keyRef ? itemKeys.get(keyRef) : undefined;
+    if (!keyBytes) continue;
 
-  const ikBytes = new Map<string, Uint8Array>();
-  for (const it of raw) {
-    if (it.content_type !== "SN|ItemsKey") continue;
-    const wrapHex = await decryptString(it.enc_item_key, rootKey.masterKey, it.uuid);
-    const wrap = await fromHex(wrapHex);
-    const contentJson = await decryptString(it.content, wrap, it.uuid);
-    const parsed = JSON.parse(contentJson) as { itemsKey?: string };
-    if (parsed.itemsKey) ikBytes.set(it.uuid, await fromHex(parsed.itemsKey));
-  }
-
-  const notes = raw.filter((i) => i.content_type === "Note");
-  console.log(`Total notes on server: ${notes.length}`);
-
-  for (const n of notes) {
-    const keyId = n.items_key_id;
-    if (!keyId) continue;
-    const ik = ikBytes.get(keyId);
-    if (!ik) continue;
-    const perHex = await decryptString(n.enc_item_key, ik, n.uuid);
-    const per = await fromHex(perHex);
-    const contentJson = await decryptString(n.content, per, n.uuid);
+    const perItemWrap = await fromHex(await decryptString(note.enc_item_key, keyBytes, note.uuid));
+    const body = await decryptString(note.content, perItemWrap, note.uuid);
     let title = "";
     try {
-      title = (JSON.parse(contentJson) as { title?: string }).title ?? "";
+      title = (JSON.parse(body) as { title?: string }).title ?? "";
     } catch {
-      // ignore
+      /* body is not a JSON object; the raw text prints at the end */
     }
-    const match =
-      n.uuid.includes(needle) ||
-      title.toLowerCase().includes(needle.toLowerCase());
-    if (!match) continue;
+    if (!note.uuid.includes(needle) && !title.toLowerCase().includes(lowerNeedle)) continue;
 
-    console.log("\n=== MATCH ===");
-    const redacted = { ...(n as unknown as Record<string, unknown>) };
-    delete redacted.content;
-    delete redacted.enc_item_key;
-    console.log("--- raw item fields (content/enc_item_key omitted) ---");
-    console.log(JSON.stringify(redacted, null, 2));
-    const cParts = n.content.split(":");
-    const eikParts = n.enc_item_key.split(":");
-    const decode = (b64: string) =>
-      Buffer.from(b64, "base64").toString("utf8");
-    console.log("--- encrypted structure ---");
-    console.log("content parts:", cParts.length);
-    console.log("content[0] version:", cParts[0]);
-    console.log("content[3] AAD JSON:", decode(cParts[3] ?? ""));
-    console.log(
-      "content[4] additional:",
-      cParts[4] ? decode(cParts[4]) : "(missing)",
-    );
-    console.log("enc_item_key parts:", eikParts.length);
-    console.log("enc_item_key[3] AAD JSON:", decode(eikParts[3] ?? ""));
-    console.log(
-      "enc_item_key[4] additional:",
-      eikParts[4] ? decode(eikParts[4]) : "(missing)",
-    );
-    console.log("--- decrypted content JSON ---");
+    process.stdout.write("\n=== MATCH ===\n");
+    const scrubbed: Record<string, unknown> = { ...note } as unknown as Record<string, unknown>;
+    delete scrubbed.content;
+    delete scrubbed.enc_item_key;
+    process.stdout.write("raw fields (ciphertext hidden):\n");
+    process.stdout.write(`${JSON.stringify(scrubbed, null, 2)}\n`);
+    printCipherShape("content", note.content);
+    printCipherShape("enc_item_key", note.enc_item_key);
+    process.stdout.write("--- decrypted ---\n");
     try {
-      console.log(JSON.stringify(JSON.parse(contentJson), null, 2));
+      process.stdout.write(`${JSON.stringify(JSON.parse(body), null, 2)}\n`);
     } catch {
-      console.log(contentJson);
+      process.stdout.write(`${body}\n`);
     }
   }
 }
 
-main().catch((e) => {
-  console.error("FATAL:", e);
+main().catch((problem: unknown) => {
+  process.stderr.write(`FATAL: ${problem instanceof Error ? problem.stack ?? problem.message : String(problem)}\n`);
   process.exit(1);
 });

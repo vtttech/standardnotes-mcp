@@ -1,91 +1,73 @@
 import type { DecryptedTag, TagReference } from "./protocol004.js";
 
 /**
- * Standard Notes stores tag folder hierarchy as a TagToParentTag reference
- * on the CHILD tag. See standardnotes/app packages/models .../Tag.ts
- * `parentId` getter and .../Reference/Functions.ts `isTagToParentTagReference`.
- *
- * Modern references carry `reference_type: "TagToParentTag"`. Payloads written
- * by older clients omit `reference_type` and just have `content_type: "SN|Tag"`;
- * historically that shape only ever meant "parent of" (there is no reverse
- * link from parent to children in SN), so we accept it.
- *
- * A reference with `reference_type` set to anything other than TagToParentTag
- * (e.g. TagToFile) is NOT a parent link even when content_type is SN|Tag —
- * so gate on the value, not just presence.
+ * A tag's folder parent is a TagToParentTag reference carried by the child.
+ * Older clients omit `reference_type` and only set `content_type: "SN|Tag"`,
+ * which historically meant "parent of" and nothing else. Any other
+ * `reference_type` on an SN|Tag reference is a different kind of link (for
+ * example TagToFile), so presence alone is not enough to call it a parent.
  */
-export function parentUuidOf(t: DecryptedTag): string | null {
-  for (const r of t.references) {
-    if (r.reference_type === "TagToParentTag") return r.uuid;
-    if (r.reference_type === undefined && r.content_type === "SN|Tag") {
-      return r.uuid;
-    }
+function isParentLink(reference: TagReference): boolean {
+  if (reference.reference_type === "TagToParentTag") return true;
+  return reference.reference_type === undefined && reference.content_type === "SN|Tag";
+}
+
+/** The parent tag's uuid, or null when the tag sits at the top level. */
+export function parentUuidOf(tag: DecryptedTag): string | null {
+  for (const reference of tag.references) {
+    if (isParentLink(reference)) return reference.uuid;
   }
   return null;
 }
 
-export function stripParentRefs(refs: TagReference[]): TagReference[] {
-  return refs.filter((r) => {
-    if (r.reference_type === "TagToParentTag") return false;
-    if (r.reference_type === undefined && r.content_type === "SN|Tag") {
-      return false;
-    }
-    return true;
-  });
+/** Drop parent references (modern and legacy) while keeping every other kind. */
+export function stripParentRefs(references: TagReference[]): TagReference[] {
+  return references.filter((reference) => !isParentLink(reference));
 }
 
+/** Build a TagToParentTag reference in the shape the official clients write. */
 export function makeParentRef(parentUuid: string): TagReference {
-  return {
-    uuid: parentUuid,
-    content_type: "SN|Tag",
-    reference_type: "TagToParentTag",
-  };
+  return { uuid: parentUuid, content_type: "SN|Tag", reference_type: "TagToParentTag" };
+}
+
+/** Parent -> children adjacency, built in one pass so subtree walks are O(n + edges). */
+function childrenByParent(tags: Map<string, DecryptedTag>): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const tag of tags.values()) {
+    const parent = parentUuidOf(tag);
+    if (parent === null) continue;
+    const siblings = index.get(parent);
+    if (siblings !== undefined) siblings.push(tag.uuid);
+    else index.set(parent, [tag.uuid]);
+  }
+  return index;
 }
 
 /**
- * All tag UUIDs in the subtree rooted at `rootUuid`, INCLUDING the root
- * itself. Order is BFS by depth but callers should treat the result as a
- * set. A pre-existing cycle in the vault (data corruption) is handled
- * defensively via a visited-set — no infinite loop, no throw.
- *
- * Returns an empty set when the root is unknown; a leaf tag returns just
- * its own uuid.
+ * Every tag uuid in the subtree rooted at `rootUuid`, including the root.
+ * Breadth-first; a pre-existing cycle terminates via the visited set. An
+ * unknown root yields an empty set, and a leaf yields just its own uuid.
  */
-export function subtreeTagUuids(
-  tags: Map<string, DecryptedTag>,
-  rootUuid: string,
-): Set<string> {
-  const result = new Set<string>();
-  if (!tags.has(rootUuid)) return result;
-  // One-pass parent → children index so BFS is O(n + edges) rather than
-  // O(n * depth) if we walked ancestors per tag.
-  const childrenByParent = new Map<string, string[]>();
-  for (const t of tags.values()) {
-    const p = parentUuidOf(t);
-    if (p === null) continue;
-    const list = childrenByParent.get(p);
-    if (list) list.push(t.uuid);
-    else childrenByParent.set(p, [t.uuid]);
+export function subtreeTagUuids(tags: Map<string, DecryptedTag>, rootUuid: string): Set<string> {
+  const found = new Set<string>();
+  if (!tags.has(rootUuid)) return found;
+  const children = childrenByParent(tags);
+  const pending: string[] = [rootUuid];
+  while (pending.length > 0) {
+    const current = pending.shift() as string;
+    if (found.has(current)) continue;
+    found.add(current);
+    const kids = children.get(current);
+    if (kids !== undefined) pending.push(...kids);
   }
-  const queue: string[] = [rootUuid];
-  while (queue.length > 0) {
-    const cur = queue.shift() as string;
-    if (result.has(cur)) continue;
-    result.add(cur);
-    const kids = childrenByParent.get(cur);
-    if (kids) queue.push(...kids);
-  }
-  return result;
+  return found;
 }
 
 /**
- * Would re-parenting `childUuid` under `newParentUuid` create a cycle?
- *
- * Walks up the ancestor chain from `newParentUuid`. If the walk ever visits
- * `childUuid`, the child is currently an ancestor of the proposed parent —
- * setting the link would close the loop. A pre-existing cycle in the vault
- * (data-corruption case) is detected and treated as "not our cycle" so a
- * legitimate re-parent can still repair a broken tree.
+ * Would making `childUuid` a child of `newParentUuid` close a loop? Walks the
+ * ancestor chain upward from `newParentUuid`; if it reaches `childUuid` the
+ * link would cycle. A pre-existing loop (corrupted data) is treated as "not
+ * ours" so a legitimate re-parent can still repair a broken tree.
  */
 export function wouldCreateCycle(
   tags: Map<string, DecryptedTag>,
@@ -93,14 +75,14 @@ export function wouldCreateCycle(
   newParentUuid: string,
 ): boolean {
   if (childUuid === newParentUuid) return true;
+  const visited = new Set<string>();
   let cursor: string | null = newParentUuid;
-  const seen = new Set<string>();
-  while (cursor) {
-    if (seen.has(cursor)) return false;
-    seen.add(cursor);
+  while (cursor !== null) {
+    if (visited.has(cursor)) return false;
+    visited.add(cursor);
     if (cursor === childUuid) return true;
-    const t = tags.get(cursor);
-    cursor = t ? parentUuidOf(t) : null;
+    const tag = tags.get(cursor);
+    cursor = tag === undefined ? null : parentUuidOf(tag);
   }
   return false;
 }
