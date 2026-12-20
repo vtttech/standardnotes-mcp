@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,49 @@ export interface ResolvedPaths {
   server: string;
 }
 
+/** What stableNodePath needs to know. Injectable so it can be tested. */
+export interface NodePathProbe {
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+  realpath?: (path: string) => string;
+}
+
+/** Homebrew's stable `node` links: Apple Silicon first, then Intel. */
+const HOMEBREW_NODE_LINKS = ["/opt/homebrew/bin/node", "/usr/local/bin/node"] as const;
+
+/**
+ * The Node binary to write into client configs.
+ *
+ * On macOS a Homebrew `node` runs from a versioned Cellar path
+ * (/opt/homebrew/Cellar/node/23.11.0/bin/node) that `brew upgrade node`
+ * removes, leaving every config written with it pointing at a missing binary.
+ * When the running binary is such a path and Homebrew's stable link resolves
+ * to the same file, the link is written instead
+ * (/opt/homebrew/bin/node, or /usr/local/bin/node on Intel). Anything else,
+ * or no matching link, keeps the running binary's own path.
+ */
+export function stableNodePath(execPath: string, probe: NodePathProbe = {}): string {
+  if ((probe.platform ?? process.platform) !== "darwin") return execPath;
+  if (!execPath.includes("/Cellar/")) return execPath;
+  const exists = probe.exists ?? existsSync;
+  const realpath = probe.realpath ?? realpathSync;
+  let target: string;
+  try {
+    target = realpath(execPath);
+  } catch {
+    return execPath;
+  }
+  for (const link of HOMEBREW_NODE_LINKS) {
+    if (!exists(link)) continue;
+    try {
+      if (realpath(link) === target) return link;
+    } catch {
+      // Unreadable link: not the binary we are running. Try the next one.
+    }
+  }
+  return execPath;
+}
+
 /** Absolute paths for node + the server entrypoint. */
 export function resolvePaths(): ResolvedPaths {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -34,7 +77,7 @@ export function resolvePaths(): ResolvedPaths {
   // from src/ via tsx (`npm run setup`).
   const fromSrc = here.replace(/\\/g, "/").endsWith("src/cli");
   const server = fromSrc ? resolve(here, "..", "..", "dist", "index.js") : resolve(here, "..", "index.js");
-  return { node: process.execPath, server };
+  return { node: stableNodePath(process.execPath), server };
 }
 
 /** The config file's name, the same in both Claude Desktop layouts. */

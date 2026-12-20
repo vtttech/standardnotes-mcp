@@ -21,6 +21,7 @@ import {
   installDesktop,
   locateDesktopConfig,
   parseConfigFlag,
+  stableNodePath,
 } from "./install.js";
 
 const fakePaths = { node: "/abs/path/to/node", server: "/abs/path/to/dist/index.js" };
@@ -46,6 +47,66 @@ describe("install â€” buildEntry", () => {
       SN_CLIENT_NAME: "claude",
       SN_READ_TAGS: "Work",
     });
+  });
+});
+
+describe("stableNodePath", () => {
+  const cellar = "/opt/homebrew/Cellar/node/23.11.0/bin/node";
+
+  it("on macOS replaces a Homebrew Cellar node with the stable link that points at it", () => {
+    expect(
+      stableNodePath(cellar, {
+        platform: "darwin",
+        exists: (p) => p === "/opt/homebrew/bin/node",
+        realpath: (p) => (p === "/opt/homebrew/bin/node" ? cellar : p),
+      }),
+    ).toBe("/opt/homebrew/bin/node");
+  });
+
+  it("falls back to the Intel link when only /usr/local/bin/node points at it", () => {
+    expect(
+      stableNodePath(cellar, {
+        platform: "darwin",
+        exists: (p) => p === "/usr/local/bin/node",
+        realpath: (p) => (p === "/usr/local/bin/node" ? cellar : p),
+      }),
+    ).toBe("/usr/local/bin/node");
+  });
+
+  it("keeps a node path that is not under a Cellar directory", () => {
+    expect(
+      stableNodePath("/usr/local/bin/node", {
+        platform: "darwin",
+        exists: () => true,
+        realpath: (p) => p,
+      }),
+    ).toBe("/usr/local/bin/node");
+    expect(stableNodePath("/usr/bin/node", { platform: "darwin" })).toBe("/usr/bin/node");
+  });
+
+  it("keeps the Cellar path when no stable link exists", () => {
+    expect(
+      stableNodePath(cellar, { platform: "darwin", exists: () => false, realpath: (p) => p }),
+    ).toBe(cellar);
+  });
+
+  it("keeps the Cellar path when the stable link points at a different binary", () => {
+    expect(
+      stableNodePath(cellar, {
+        platform: "darwin",
+        exists: () => true,
+        realpath: (p) => (p === "/opt/homebrew/bin/node" ? "/opt/homebrew/Cellar/node/22.9.0/bin/node" : p),
+      }),
+    ).toBe(cellar);
+  });
+
+  it("leaves other platforms alone, even on a Cellar-like path", () => {
+    expect(
+      stableNodePath(cellar, { platform: "linux", exists: () => true, realpath: (p) => p }),
+    ).toBe(cellar);
+    expect(
+      stableNodePath(cellar, { platform: "win32", exists: () => true, realpath: (p) => p }),
+    ).toBe(cellar);
   });
 });
 
