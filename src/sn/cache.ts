@@ -1,53 +1,43 @@
 /**
- * Local vault cache staleness policy.
+ * How long the in-memory vault snapshot may be served before it is refreshed.
  *
- * The SN client keeps decrypted notes/tags in memory and, historically,
- * only did a fullSync at process startup. When two long-running instances
- * of the server target the same account (e.g. a local CLI lane + a
- * remote Hermes lane), each is blind to the other's writes and can even
- * overwrite a newer revision with a stale one — see
- * `intakes/mcp-standardnotes-cache-staleness.md`.
- *
- * `ensureFresh` is the single choke-point that decides "do I need to
- * refresh the cache before serving this call?" — TTL for reads, forced
- * for writes.
+ * Two server processes on one account (say a terminal lane and a remote one)
+ * only see each other's writes after a refresh, and writing on top of a stale
+ * snapshot could overwrite a newer revision. `ensureFresh` is the single
+ * place that decides whether a call needs a refresh first: a TTL for reads,
+ * and an unconditional refresh before writes.
  */
 
 export const DEFAULT_CACHE_TTL_MS = 30_000;
 
 /**
- * TTL (ms) used by read-side ensureFresh calls. Overridable via
- * `SN_CACHE_TTL_MS`. Special values:
- *   0  → refresh before every read (strict, one extra roundtrip per call)
- *   -1 → never refresh (legacy "sync only at boot" behavior, kept as an
- *        emergency rollback lever)
- *
- * A non-numeric value falls back to the default rather than throwing,
- * to keep boot resilient to a fat-fingered env var.
+ * TTL for read paths, from SN_CACHE_TTL_MS:
+ *   0  - refresh before every read (strict, one extra roundtrip per call)
+ *   -1 - never refresh (the old "sync only at boot" behaviour, as a rollback)
+ * A value that is not a finite number falls back to the default instead of
+ * throwing, so a mistyped env var can never break startup.
  */
 export function cacheTtlMs(): number {
-  const raw = process.env.SN_CACHE_TTL_MS;
-  if (raw === undefined || raw === "") return DEFAULT_CACHE_TTL_MS;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : DEFAULT_CACHE_TTL_MS;
+  const configured = process.env.SN_CACHE_TTL_MS;
+  if (configured === undefined || configured === "") return DEFAULT_CACHE_TTL_MS;
+  const parsed = Number(configured);
+  return Number.isFinite(parsed) ? parsed : DEFAULT_CACHE_TTL_MS;
 }
 
 export interface Freshness {
-  /** ms timestamp of the last successful refresh, 0 if never. */
+  /** Milliseconds timestamp of the last successful refresh; 0 when never refreshed. */
   lastSyncAt: number;
 }
 
 /**
- * Trigger `refresh()` if the cache is older than maxAgeMs. Semantics:
- *   maxAgeMs <  0 → never refresh (caller opt-out)
- *   maxAgeMs == 0 → always refresh (caller wants unconditional freshness,
- *                    e.g. before a write)
- *   maxAgeMs >  0 → refresh only when `now - lastSyncAt > maxAgeMs`
+ * Run `refresh` when the snapshot is older than `maxAgeMs`:
+ *   negative  - never (the caller opts out)
+ *   zero      - always (a write needs a fresh base)
+ *   positive  - when `now - lastSyncAt > maxAgeMs`
  *
- * The function does NOT set `lastSyncAt` itself — that's `refresh()`'s
- * job (it typically calls the full sync routine, which owns the state
- * and updates it once the sync succeeds). This split keeps `ensureFresh`
- * testable without pulling in the whole client machinery.
+ * `lastSyncAt` is owned by the refresh callback (the sync routine updates it
+ * once a sync succeeds), which keeps this helper free of client state and
+ * directly testable.
  */
 export async function ensureFresh(
   state: Freshness,
@@ -56,7 +46,5 @@ export async function ensureFresh(
 ): Promise<void> {
   if (maxAgeMs < 0) return;
   const ageMs = Date.now() - state.lastSyncAt;
-  if (maxAgeMs === 0 || ageMs > maxAgeMs) {
-    await refresh();
-  }
+  if (maxAgeMs === 0 || ageMs > maxAgeMs) await refresh();
 }

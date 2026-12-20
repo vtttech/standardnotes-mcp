@@ -1,166 +1,154 @@
 import { describe, expect, it } from "vitest";
-import { randomBytes, sodiumReady, toHex } from "./crypto.js";
+import { randomBytes, toHex } from "./crypto.js";
 import {
   decryptItemsKey,
   decryptNote,
+  decryptString,
   deriveRootKey,
   encryptNote,
   encryptString,
-  parseEncryptedString,
-  decryptString,
   generateItemsKeyRaw,
+  parseEncryptedString,
   type KeyParams004,
+  type RootKey,
 } from "./protocol004.js";
 
-describe("protocol004 primitives", () => {
-  it("round-trips encryptString/decryptString with AAD", async () => {
-    await sodiumReady();
-    const key = await randomBytes(32);
-    const uuid = "11111111-1111-4111-8111-111111111111";
-    const ct = await encryptString("hello world", key, { u: uuid, v: "004", kp: "k" });
-    const pt = await decryptString(ct, key, uuid);
-    expect(pt).toBe("hello world");
+const UUID_A = "11111111-1111-4111-8111-111111111111";
+const UUID_B = "22222222-2222-4222-8222-222222222222";
+const ITEMS_KEY_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+async function freshKey(): Promise<Uint8Array> {
+  return randomBytes(32);
+}
+
+function rootFrom(masterKey: Uint8Array): RootKey {
+  return {
+    masterKey,
+    serverPassword: "00".repeat(32),
+    keyParams: { version: "004", identifier: "u", pw_nonce: "n" },
+  };
+}
+
+interface SealedNote {
+  uuid: string;
+  content_type: string;
+  content: string;
+  enc_item_key: string;
+  items_key_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Seal an arbitrary note document the way the official app would. */
+async function sealNoteDoc(
+  uuid: string,
+  doc: Record<string, unknown>,
+  itemsKey: { uuid: string; itemsKey: Uint8Array },
+): Promise<SealedNote> {
+  const perItem = await generateItemsKeyRaw();
+  const aad = { u: uuid, v: "004" };
+  return {
+    uuid,
+    content_type: "Note",
+    content: await encryptString(JSON.stringify(doc), perItem, aad),
+    enc_item_key: await encryptString(await toHex(perItem), itemsKey.itemsKey, aad),
+    items_key_id: itemsKey.uuid,
+    created_at: "",
+    updated_at: "",
+  };
+}
+
+describe("004 payload framing", () => {
+  it("seals and opens a string with the uuid bound in the AAD", async () => {
+    const key = await freshKey();
+    const sealed = await encryptString("hello world", key, { u: UUID_A, v: "004", kp: "k" });
+    expect(await decryptString(sealed, key, UUID_A)).toBe("hello world");
   });
 
-  it("detects wrong uuid in AAD", async () => {
-    const key = await randomBytes(32);
-    const ct = await encryptString("x", key, {
-      u: "11111111-1111-4111-8111-111111111111",
-      v: "004",
-      kp: "k",
-    });
-    await expect(
-      decryptString(ct, key, "22222222-2222-4222-8222-222222222222"),
-    ).rejects.toThrow(/AAD uuid mismatch/);
+  it("refuses to open a payload against another uuid", async () => {
+    const key = await freshKey();
+    const sealed = await encryptString("x", key, { u: UUID_A, v: "004", kp: "k" });
+    await expect(decryptString(sealed, key, UUID_B)).rejects.toThrow(/AAD uuid mismatch/);
   });
 
-  it("parseEncryptedString rejects wrong format", async () => {
+  it("refuses unknown versions, short payloads and asymmetric payloads", async () => {
     await expect(parseEncryptedString("003:a:b:c")).rejects.toThrow(/version/);
     await expect(parseEncryptedString("004:a:b")).rejects.toThrow(/4 or 5/);
-    await expect(parseEncryptedString("004_Asym:a:b:c")).rejects.toThrow(
-      /Asymmetric/,
-    );
+    await expect(parseEncryptedString("004_Asym:a:b:c")).rejects.toThrow(/Asymmetric/);
   });
 
-  it("parses 5-part payload with additionalData", async () => {
-    await sodiumReady();
-    const key = await randomBytes(32);
-    const uuid = "11111111-1111-4111-8111-111111111111";
-    const ct = await (
-      await import("./protocol004.js")
-    ).encryptString("x", key, { u: uuid, v: "004", kp: "k" });
-    expect(ct.split(":").length).toBe(5);
-    const parsed = await parseEncryptedString(ct);
+  it("writes five segments and treats a missing fifth as empty JSON", async () => {
+    const key = await freshKey();
+    const sealed = await encryptString("x", key, { u: UUID_A, v: "004", kp: "k" });
+    expect(sealed.split(":").length).toBe(5);
+    const parsed = await parseEncryptedString(sealed);
     expect(parsed.additionalDataB64).toBe("e30=");
   });
+});
 
-  it("deriveRootKey produces 32-byte master key and hex server password", async () => {
+describe("deriveRootKey", () => {
+  it("splits the stretched output into a 32-byte master key and a hex server password", async () => {
     const params: KeyParams004 = {
       version: "004",
       identifier: "user@example.com",
       pw_nonce: "deadbeef".repeat(8),
     };
-    const rk = await deriveRootKey("correct horse battery staple", params);
-    expect(rk.masterKey.length).toBe(32);
-    expect(rk.serverPassword).toMatch(/^[0-9a-f]{64}$/);
+    const root = await deriveRootKey("correct horse battery staple", params);
+    expect(root.masterKey.length).toBe(32);
+    expect(root.serverPassword).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("refuses non-004 protocol", async () => {
-    const params = {
-      version: "003",
-      identifier: "u",
-      pw_nonce: "x",
-    } as unknown as KeyParams004;
-    await expect(deriveRootKey("pw", params)).rejects.toThrow(/004/);
+  it("refuses pre-004 accounts", async () => {
+    const legacy = { version: "003", identifier: "u", pw_nonce: "x" } as unknown as KeyParams004;
+    await expect(deriveRootKey("pw", legacy)).rejects.toThrow(/004/);
   });
+});
 
-  it("round-trips a note through encryptNote → decryptNote", async () => {
-    await sodiumReady();
+describe("notes", () => {
+  it("round-trips encryptNote â†’ decryptNote with flags defaulting to false", async () => {
     const itemsKeyBytes = await generateItemsKeyRaw();
-    const itemsKeyUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const noteUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-
-    const encrypted = await encryptNote(
-      { uuid: noteUuid, title: "My title", text: "My body text", trashed: false },
-      { uuid: itemsKeyUuid, itemsKey: itemsKeyBytes },
+    const itemsKey = { uuid: ITEMS_KEY_UUID, itemsKey: itemsKeyBytes };
+    const sealed = await encryptNote(
+      { uuid: UUID_B, title: "My title", text: "My body text", trashed: false },
+      itemsKey,
     );
-
-    const fakeRaw = {
-      uuid: noteUuid,
-      content_type: "Note",
-      content: encrypted.content,
-      enc_item_key: encrypted.enc_item_key,
-      items_key_id: encrypted.items_key_id,
-      created_at: "",
-      updated_at: "",
-    };
-    const keyMap = new Map<string, Uint8Array>([[itemsKeyUuid, itemsKeyBytes]]);
-    const dec = await decryptNote(fakeRaw, keyMap);
+    const dec = await decryptNote(
+      { ...sealed, uuid: UUID_B, content_type: "Note", created_at: "", updated_at: "" },
+      new Map([[ITEMS_KEY_UUID, itemsKeyBytes]]),
+    );
     expect(dec.title).toBe("My title");
     expect(dec.text).toBe("My body text");
     expect(dec.trashed).toBe(false);
-    // Notes created via this project's encryptNote path are never protected
-    // or locked — the flags default to false in the decrypted output.
+    // Notes sealed by this server never carry protected/locked marks.
     expect(dec.protected).toBe(false);
     expect(dec.locked).toBe(false);
   });
 
-  it("surfaces the SN top-level `protected` and appData `locked` flags through decryptNote", async () => {
-    await sodiumReady();
-    // We don't have a protected-note creation path in this project, so we
-    // forge a payload that mimics what the SN app writes: top-level
-    // `protected: true` on the content, plus `appData["org.standardnotes.sn"].locked`.
-    // This pins the decryption contract — the tool layer relies on these
-    // flags to refuse reads/writes on user-protected notes.
+  it("reports SN's protected flag and the appData edit lock", async () => {
     const itemsKeyBytes = await generateItemsKeyRaw();
-    const itemsKeyUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const noteUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    const perItemKey = await generateItemsKeyRaw();
-    const aad = { u: noteUuid, v: "004" };
-
-    const enc_item_key = await encryptString(
-      await toHex(perItemKey),
-      itemsKeyBytes,
-      aad,
+    const itemsKey = { uuid: ITEMS_KEY_UUID, itemsKey: itemsKeyBytes };
+    const sealed = await sealNoteDoc(
+      UUID_B,
+      {
+        title: "Secret",
+        text: "very sensitive",
+        noteType: "plain-text",
+        protected: true,
+        appData: { "org.standardnotes.sn": { locked: true } },
+      },
+      itemsKey,
     );
-    const contentJson = JSON.stringify({
-      title: "Secret",
-      text: "very sensitive",
-      noteType: "plain-text",
-      protected: true,
-      appData: { "org.standardnotes.sn": { locked: true } },
-    });
-    const content = await encryptString(contentJson, perItemKey, aad);
-
-    const fakeRaw = {
-      uuid: noteUuid,
-      content_type: "Note",
-      content,
-      enc_item_key,
-      items_key_id: itemsKeyUuid,
-      created_at: "",
-      updated_at: "",
-    };
-    const keyMap = new Map<string, Uint8Array>([[itemsKeyUuid, itemsKeyBytes]]);
-    const dec = await decryptNote(fakeRaw, keyMap);
+    const dec = await decryptNote(sealed, new Map([[ITEMS_KEY_UUID, itemsKeyBytes]]));
     expect(dec.protected).toBe(true);
     expect(dec.locked).toBe(true);
-    // Content is still decrypted — gating against the flags is the tool
-    // layer's job; the protocol layer just reports what's on the wire.
+    // The protocol layer only reports the flags; gating belongs to the tool layer.
     expect(dec.title).toBe("Secret");
     expect(dec.text).toBe("very sensitive");
   });
 
-  it("preserves references and unmodelled content keys through an edit", async () => {
-    await sodiumReady();
-    // Simulates a note the SN app wrote with a NoteToNote link, a file
-    // link, extra appData and editor settings — then an MCP edit of its
-    // text. Nothing but the edited fields may change.
+  it("keeps references, other appData domains and unknown keys through an edit", async () => {
     const itemsKeyBytes = await generateItemsKeyRaw();
-    const itemsKeyUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const noteUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    const perItemKey = await generateItemsKeyRaw();
-    const aad = { u: noteUuid, v: "004" };
+    const itemsKey = { uuid: ITEMS_KEY_UUID, itemsKey: itemsKeyBytes };
     const refs = [
       {
         uuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -168,48 +156,30 @@ describe("protocol004 primitives", () => {
         reference_type: "NoteToNote",
       },
     ];
-    const contentJson = JSON.stringify({
-      title: "Linked",
-      text: "before",
-      noteType: "plain-text",
-      references: refs,
-      spellcheck: false,
-      appData: {
-        "org.standardnotes.sn": { prefersPlainEditor: true, pinned: false },
-        "com.example.ext": { foo: 1 },
-      },
-    });
-    const keyMap = new Map<string, Uint8Array>([[itemsKeyUuid, itemsKeyBytes]]);
-    const dec = await decryptNote(
+    const sealed = await sealNoteDoc(
+      UUID_B,
       {
-        uuid: noteUuid,
-        content_type: "Note",
-        content: await encryptString(contentJson, perItemKey, aad),
-        enc_item_key: await encryptString(await toHex(perItemKey), itemsKeyBytes, aad),
-        items_key_id: itemsKeyUuid,
-        created_at: "",
-        updated_at: "",
+        title: "Linked",
+        text: "before",
+        noteType: "plain-text",
+        references: refs,
+        spellcheck: false,
+        appData: {
+          "org.standardnotes.sn": { prefersPlainEditor: true, pinned: false },
+          "com.example.ext": { foo: 1 },
+        },
       },
-      keyMap,
+      itemsKey,
     );
+    const keyMap = new Map([[ITEMS_KEY_UUID, itemsKeyBytes]]);
+    const dec = await decryptNote(sealed, keyMap);
     expect(dec.references).toEqual(refs);
     expect(dec.extra).toMatchObject({ spellcheck: false });
     expect(dec.extra).not.toHaveProperty("text");
 
-    const reenc = await encryptNote(
-      { ...dec, text: "after" },
-      { uuid: itemsKeyUuid, itemsKey: itemsKeyBytes },
-    );
+    const reenc = await encryptNote({ ...dec, text: "after" }, itemsKey);
     const again = await decryptNote(
-      {
-        uuid: noteUuid,
-        content_type: "Note",
-        content: reenc.content,
-        enc_item_key: reenc.enc_item_key,
-        items_key_id: reenc.items_key_id,
-        created_at: "",
-        updated_at: "",
-      },
+      { ...reenc, uuid: UUID_B, content_type: "Note", created_at: "", updated_at: "" },
       keyMap,
     );
     expect(again.text).toBe("after");
@@ -220,67 +190,43 @@ describe("protocol004 primitives", () => {
     expect(appData["org.standardnotes.sn"].prefersPlainEditor).toBe(true);
     expect(typeof appData["org.standardnotes.sn"].client_updated_at).toBe("string");
   });
+});
 
-  it("round-trips an items_key (wrapping key + content.itemsKey)", async () => {
-    await sodiumReady();
-    const masterKey = await randomBytes(32);
-    const wrappingKey = await generateItemsKeyRaw(); // K1
-    const realItemsKey = await generateItemsKeyRaw(); // K2
-    const itemsKeyUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-    const aad = { u: itemsKeyUuid, v: "004", kp: { version: "004" } };
+describe("items keys", () => {
+  it("unwraps both layers down to the items key bytes", async () => {
+    const masterKey = await freshKey();
+    const wrappingKey = await generateItemsKeyRaw();
+    const realItemsKey = await generateItemsKeyRaw();
+    const aad = { u: ITEMS_KEY_UUID, v: "004", kp: { version: "004" } };
 
-    // enc_item_key: hex(K1) encrypted under masterKey
-    const enc_item_key = await encryptString(await toHex(wrappingKey), masterKey, aad);
-    // content: {itemsKey: hex(K2), ...} encrypted under K1
-    const content = await encryptString(
-      JSON.stringify({ version: "004", itemsKey: await toHex(realItemsKey) }),
-      wrappingKey,
-      aad,
-    );
-
-    const fakeRootKey = {
-      masterKey,
-      serverPassword: "00".repeat(32),
-      keyParams: { version: "004" as const, identifier: "u", pw_nonce: "n" },
+    const item = {
+      uuid: ITEMS_KEY_UUID,
+      content_type: "SN|ItemsKey",
+      enc_item_key: await encryptString(await toHex(wrappingKey), masterKey, aad),
+      content: await encryptString(
+        JSON.stringify({ version: "004", itemsKey: await toHex(realItemsKey) }),
+        wrappingKey,
+        aad,
+      ),
     };
-    const k = await decryptItemsKey(
-      {
-        uuid: itemsKeyUuid,
-        content_type: "SN|ItemsKey",
-        content,
-        enc_item_key,
-      },
-      fakeRootKey,
-    );
-    expect(k.uuid).toBe(itemsKeyUuid);
-    expect(await toHex(k.itemsKey)).toBe(await toHex(realItemsKey));
+    const unwrapped = await decryptItemsKey(item, rootFrom(masterKey));
+    expect(unwrapped.uuid).toBe(ITEMS_KEY_UUID);
+    expect(await toHex(unwrapped.itemsKey)).toBe(await toHex(realItemsKey));
   });
 
-  it("raises a named error (not a bare SyntaxError) when decrypted content isn't JSON", async () => {
-    await sodiumReady();
-    const masterKey = await randomBytes(32);
+  it("names the item when the decrypted content is not JSON", async () => {
+    const masterKey = await freshKey();
     const wrappingKey = await generateItemsKeyRaw();
-    const itemsKeyUuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-    const aad = { u: itemsKeyUuid, v: "004", kp: { version: "004" } };
-
-    const enc_item_key = await encryptString(
-      await toHex(wrappingKey),
-      masterKey,
-      aad,
-    );
-    // Correctly AEAD-sealed (authentic) but the plaintext is not valid JSON.
-    const content = await encryptString("definitely not json", wrappingKey, aad);
-
-    const fakeRootKey = {
-      masterKey,
-      serverPassword: "00".repeat(32),
-      keyParams: { version: "004" as const, identifier: "u", pw_nonce: "n" },
+    const aad = { u: ITEMS_KEY_UUID, v: "004", kp: { version: "004" } };
+    const item = {
+      uuid: ITEMS_KEY_UUID,
+      content_type: "SN|ItemsKey",
+      enc_item_key: await encryptString(await toHex(wrappingKey), masterKey, aad),
+      // Authentic ciphertext, but the plaintext is not a JSON document.
+      content: await encryptString("definitely not json", wrappingKey, aad),
     };
-    await expect(
-      decryptItemsKey(
-        { uuid: itemsKeyUuid, content_type: "SN|ItemsKey", content, enc_item_key },
-        fakeRootKey,
-      ),
-    ).rejects.toThrow(/items_key content for .* is not valid JSON/);
+    await expect(decryptItemsKey(item, rootFrom(masterKey))).rejects.toThrow(
+      /items_key content for .* is not valid JSON/,
+    );
   });
 });

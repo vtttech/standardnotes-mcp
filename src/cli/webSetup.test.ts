@@ -32,7 +32,7 @@ function baseDeps(over: Partial<WebSetupDeps> = {}): Partial<WebSetupDeps> {
     login: async (_email, password) => {
       if (password !== "good") throw new Error("Invalid credentials");
     },
-    listTags: async () => ["Work", "Personal"],
+    vault: async () => ({ tags: ["Work", "Personal"], plan: "unknown" }),
     detected: () => new Set(["claude-desktop", "cursor"] as const),
     cursorConfigPath: () => cursorPath,
     addToClaudeCode: () => ({ ok: true, output: "" }),
@@ -214,6 +214,146 @@ describe("web setup wizard", () => {
       { label: "Claude Code (CLI)", ok: false },
       { label: "Lumo (Proton)", ok: true },
     ]);
+  });
+
+  it("warns at the end when the connecting apps already open notes in a plugin editor", async () => {
+    await writeFile(
+      desktopPath,
+      JSON.stringify({
+        mcpServers: {
+          "standardnotes-mcp": {
+            command: "old",
+            env: { SN_EMAIL: "a@b.co", SN_NEW_NOTE_EDITOR: "frontmatter-md-editor" },
+          },
+        },
+      }),
+    );
+    const w = await start();
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("One more thing — install the Frontmatter MD Editor plugin");
+    expect(done).toContain("frontmatter-md-editor.json");
+    expect(done).toContain("Preferences → Plugins → Install Custom Plugin");
+    await w.post("/close", {});
+    await w.promise;
+
+    // The unmanaged env key survives the rewrite, as before.
+    const written = JSON.parse(await readFile(desktopPath, "utf8")) as {
+      mcpServers: Record<string, { env: Record<string, string> }>;
+    };
+    expect(written.mcpServers["standardnotes-mcp"]?.env.SN_NEW_NOTE_EDITOR).toBe("frontmatter-md-editor");
+  });
+
+  it("recommends the Frontmatter MD Editor plugin with its install URL on a fresh setup", async () => {
+    const w = await start();
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("Recommended: the Frontmatter MD Editor plugin");
+    expect(done).toContain("https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json");
+    await w.post("/close", {});
+    await w.promise;
+  });
+
+  it("on a free Standard Notes plan the plugin card says the server ignores SN_NEW_NOTE_EDITOR", async () => {
+    await writeFile(
+      desktopPath,
+      JSON.stringify({
+        mcpServers: {
+          "standardnotes-mcp": {
+            command: "old",
+            env: { SN_EMAIL: "a@b.co", SN_NEW_NOTE_EDITOR: "frontmatter-md-editor" },
+          },
+        },
+      }),
+    );
+    const w = await start({ vault: async () => ({ tags: null, plan: "free" }) });
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("Your plugin editor setting — not used on this plan");
+    expect(done).toContain("the server ignores it and new notes are saved as plain text");
+    expect(done).toContain("not required for the AI permissions to work");
+    await w.post("/close", {});
+    await w.promise;
+  });
+
+  it("on a paid plan a fresh setup sets SN_NEW_NOTE_EDITOR and tells the user to install the plugin", async () => {
+    const w = await start({ vault: async () => ({ tags: ["Work"], plan: "paid" }) });
+    await w.post("/apps", { app: "0" }); // Claude Desktop
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("One more thing — install the Frontmatter MD Editor plugin");
+    await w.post("/close", {});
+    await w.promise;
+    const written = JSON.parse(await readFile(desktopPath, "utf8")) as {
+      mcpServers: Record<string, { env: Record<string, string> }>;
+    };
+    expect(written.mcpServers["standardnotes-mcp"]?.env.SN_NEW_NOTE_EDITOR).toBe("frontmatter-md-editor");
+  });
+
+  it("on a free plan a fresh setup leaves SN_NEW_NOTE_EDITOR out", async () => {
+    const w = await start({ vault: async () => ({ tags: ["Work"], plan: "free" }) });
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    await w.post("/close", {});
+    await w.promise;
+    const written = JSON.parse(await readFile(desktopPath, "utf8")) as {
+      mcpServers: Record<string, { env: Record<string, string> }>;
+    };
+    expect(written.mcpServers["standardnotes-mcp"]?.env.SN_NEW_NOTE_EDITOR).toBeUndefined();
+  });
+
+  it("on a paid plan an editor already in the app's config is kept, not replaced", async () => {
+    await writeFile(
+      desktopPath,
+      JSON.stringify({
+        mcpServers: {
+          "standardnotes-mcp": {
+            command: "old",
+            env: { SN_EMAIL: "a@b.co", SN_NEW_NOTE_EDITOR: "some-other-editor" },
+          },
+        },
+      }),
+    );
+    const w = await start({ vault: async () => ({ tags: ["Work"], plan: "paid" }) });
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("One more thing — your plugin editor");
+    await w.post("/close", {});
+    await w.promise;
+    const written = JSON.parse(await readFile(desktopPath, "utf8")) as {
+      mcpServers: Record<string, { env: Record<string, string> }>;
+    };
+    expect(written.mcpServers["standardnotes-mcp"]?.env.SN_NEW_NOTE_EDITOR).toBe("some-other-editor");
+  });
+
+  it("on a free plan a fresh setup does not recommend installing the plugin", async () => {
+    const w = await start({ vault: async () => ({ tags: ["Work"], plan: "free" }) });
+    await w.post("/apps", { app: "0" });
+    await w.post("/scope", { name: "claude", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("Frontmatter MD Editor plugin — optional, paid plans only");
+    expect(done).toContain("free Standard Notes plan");
+    expect(done).not.toContain("Recommended: the Frontmatter MD Editor plugin");
+    expect(done).not.toContain("frontmatter-md-editor.json");
+    await w.post("/close", {});
+    await w.promise;
+  });
+
+  it("shows macOS home-folder paths in the copy-paste guidance on a Mac", async () => {
+    const w = await start({ platform: () => "darwin" });
+    await w.post("/apps", { app: ["3", "6"] }); // Kimi Code (CLI) + Other
+    await w.post("/scope", { name: "kimi", tag: [] });
+    await w.post("/scope", { name: "other-app", tag: [] });
+    const done = await text(await w.get("/done"));
+    expect(done).toContain("~/.kimi/mcp.json");
+    expect(done).toContain("for example ~/mcp.json");
+    expect(done).not.toContain("C:\\Users");
+    await w.post("/close", {});
+    await w.promise;
   });
 
   it("closes and reports a timeout when nobody finishes", async () => {

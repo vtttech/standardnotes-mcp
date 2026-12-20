@@ -1,18 +1,22 @@
 {
   "compilerOptions": {
+    // Runtime + module shape for the ESM build.
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // Output layout.
     "outDir": "dist",
     "rootDir": "src",
+    "sourceMap": true,
+    "declaration": false,
+    // Strictness.
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
+    // Interop + JSON import (package.json version).
     "esModuleInterop": true,
     "resolveJsonModule": true,
-    "skipLibCheck": true,
-    "declaration": false,
-    "sourceMap": true
+    "skipLibCheck": true
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/__fixtures__/**"]

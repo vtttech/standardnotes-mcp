@@ -132,9 +132,14 @@ export function parseSelection(raw: string, count: number, detected: number[]): 
 }
 
 /**
- * Arguments for `claude mcp add`, in the documented order: options, then the
- * server name, then `--` and the command to run. `--scope user` makes the
- * server available in every project, not just the current folder.
+ * Arguments for `claude mcp add`: options, then the server name, then `--` and
+ * the command to run. `--scope user` makes the server available in every
+ * project, not just the current folder.
+ *
+ * The name must come BEFORE the --env flags: `claude mcp add` reads every value
+ * after --env as another KEY=VALUE, so a name placed after them was taken for an
+ * environment variable and the server was never added ("required option
+ * --env missing value" / a junk env entry).
  */
 export function claudeCodeAddArgs(
   paths: ResolvedPaths,
@@ -146,8 +151,8 @@ export function claudeCodeAddArgs(
     "add",
     "--scope",
     "user",
-    ...envArgs,
     "standardnotes-mcp",
+    ...envArgs,
     "--",
     paths.node,
     paths.server,

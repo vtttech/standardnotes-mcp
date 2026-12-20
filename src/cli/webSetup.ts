@@ -43,6 +43,7 @@ import {
   type Detectable,
 } from "./clients.js";
 import { createClientFromLogin, createClientFromSession } from "../sn/client.js";
+import type { Plan } from "../sn/entitlement.js";
 
 const serverUrl = (): string => process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
 
@@ -52,8 +53,14 @@ export interface WebSetupDeps {
   storedEmails(): Promise<string[]>;
   /** Log in with the password (and MFA code when the account needs one). Stores the keychain session. */
   login(email: string, password: string, mfa: string): Promise<void>;
-  /** Folder titles in the vault, or null when they can't be read. */
-  listTags(email: string): Promise<string[] | null>;
+  /**
+   * Folder titles in the vault (null when they can't be read) and the
+   * account's Standard Notes plan, which decides whether a plugin editor
+   * (SN_NEW_NOTE_EDITOR) applies at all.
+   */
+  vault(email: string): Promise<{ tags: string[] | null; plan: Plan }>;
+  /** The OS this runs on; decides the example paths shown for copy-paste clients. */
+  platform(): NodeJS.Platform;
   detected(): Set<Detectable>;
   desktopConfigPath(): string | null;
   cursorConfigPath(): string;
@@ -63,6 +70,7 @@ export interface WebSetupDeps {
     paths: ResolvedPaths;
     clientName?: string;
     readTags?: string[];
+    newNoteEditor?: string;
   }): Promise<InstallResult>;
   installJson(opts: { configPath: string; entry: InstallEntry }): Promise<InstallResult>;
   addToClaudeCode(env: Record<string, string>): { ok: boolean; output: string };
@@ -79,14 +87,16 @@ const realDeps: WebSetupDeps = {
       return mfa;
     });
   },
-  listTags: async (email) => {
+  vault: async (email) => {
     try {
       const client = await createClientFromSession({ serverUrl: serverUrl(), email });
-      return (await client.listTags()).map((t) => t.title);
+      const tags = (await client.listTags()).map((t) => t.title);
+      return { tags, plan: client.entitlement().plan };
     } catch {
-      return null;
+      return { tags: null, plan: "unknown" };
     }
   },
+  platform: () => process.platform,
   detected: () => {
     try {
       return detectInstalled(realProbes(desktopConfigPath));
@@ -132,6 +142,8 @@ export interface WebSetupOptions {
 export interface WiredResult {
   label: string;
   ok: boolean;
+  /** Nothing was written: the user pastes the settings into the app themselves. */
+  manual?: boolean;
   lines: string[];
   code?: { hint: string; text: string };
 }
@@ -154,6 +166,10 @@ interface State {
   answers: Record<string, Answer>;
   tagList: string[] | null;
   tagListLoaded: boolean;
+  /** An SN_NEW_NOTE_EDITOR value found in the connecting apps' current settings, if any. */
+  pluginEditor: string | null;
+  /** The account's Standard Notes plan, read with the vault's tags. */
+  plan: Plan;
   results: WiredResult[];
 }
 
@@ -161,52 +177,100 @@ const esc = (s: unknown): string =>
   String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 
 const STYLE = `
-:root{color-scheme:dark}
+:root{color-scheme:light}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;justify-content:center;align-items:flex-start;padding:44px 24px;background:#101418;color:#e7edf2;
-  font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-.card{width:100%;max-width:1040px;background:#171d24;border:1px solid #2a3440;border-radius:16px;
-  padding:34px 40px;box-shadow:0 14px 48px rgba(0,0,0,.45)}
+body{margin:0;min-height:100vh;display:flex;justify-content:center;align-items:flex-start;padding:44px 24px;background:#f8f9fc;color:#313944;
+  font:16px/1.55 "Avenir Next","Lato",system-ui,-apple-system,"Segoe UI",sans-serif}
+.card{width:100%;max-width:1200px;min-width:0;background:#fff;border:1px solid #ccd2da;border-radius:12px;
+  padding:40px 48px;box-shadow:0 12px 32px rgba(24,24,24,.08)}
 .card.narrow{max-width:480px}
-h1{font-size:23px;margin:0 0 6px}
-.lede{margin:0 0 20px;color:#93a3b3;font-size:14.5px}
-label{display:block;font-size:14px;color:#b7c4d0;margin:14px 0 6px}
-input[type=text],input[type=email],input[type=password]{width:100%;padding:11px 13px;border-radius:8px;border:1px solid #33404d;background:#0e1318;color:#e7edf2;font:inherit}
-input:focus{outline:2px solid #4c8dd6;outline-offset:1px;border-color:#4c8dd6}
-button{margin-top:20px;width:100%;padding:12px 16px;border-radius:8px;border:0;background:#3b7dd8;color:#fff;font:600 16px inherit;cursor:pointer}
-button.ghost{background:#1d2732;color:#cbd7e2;border:1px solid #33404d}
-.note{margin-top:16px;padding:11px 14px;border-radius:8px;background:#111820;border:1px solid #223040;color:#93a3b3;font-size:13px}
-.err{background:#2a1517;border-color:#5c2a2e;color:#f0b4ba}
-.ok{background:#12251a;border-color:#245636;color:#b9e6c6}
-code{font-family:ui-monospace,Consolas,monospace;color:#cbd7e2}
-.addr{color:#6f8194;font-size:12.5px;margin-top:14px}
-.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-top:10px}
-.chk{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border:1px solid #223040;border-radius:8px;background:#111820;margin:0}
-.chk input{margin-top:4px;accent-color:#3b7dd8}
-.chk .lbl{flex:1;font-size:14.5px}
-.chk .hint{display:block;color:#7f8fa0;font-size:12px}
-.pill{font-size:11px;border:1px solid #245636;color:#9fdcb4;border-radius:999px;padding:1px 8px;margin-left:6px;white-space:nowrap}
-.cols{display:grid;grid-template-columns:minmax(260px,1fr) 1.25fr;gap:26px;align-items:start;margin-top:4px}
-.tags{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;margin-top:8px}
-.row{display:flex;gap:12px;align-items:stretch}
+h1{font-size:26px;margin:0 0 8px;color:#181818;letter-spacing:-.01em}
+.lede{margin:0 0 20px;color:#63666b;font-size:15px}
+label{display:block;font-size:14px;color:#313944;margin:14px 0 6px}
+input[type=text],input[type=email],input[type=password]{width:100%;padding:11px 13px;border-radius:6px;border:1px solid #ccd2da;background:#fff;color:#181818;font:inherit}
+input:focus{outline:2px solid #086dd6;outline-offset:1px;border-color:#086dd6}
+button{margin-top:20px;width:100%;padding:12px 16px;border-radius:6px;border:0;background:#086dd6;color:#fff;font:600 16px inherit;cursor:pointer}
+button:hover{background:#0e5cc9}
+button.ghost{background:#fff;color:#086dd6;border:1px solid #ccd2da}
+button.ghost:hover{background:#f8f9fc}
+.note{margin-top:16px;padding:12px 15px;border-radius:8px;background:#f8f9fc;border:1px solid #ccd2da;color:#313944;font-size:14px;overflow-wrap:anywhere}
+.note b{color:#181818}
+.err{background:#fdecea;border-color:#ef473e;color:#b3261e}
+.ok{background:#e8f7f0;border-color:#1aa772;color:#137a53}
+code{font-family:ui-monospace,Consolas,monospace;color:#313944;overflow-wrap:anywhere}
+.addr{color:#63666b;font-size:12.5px;margin-top:14px}
+.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:10px;margin-top:10px}
+.chk{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border:1px solid #ccd2da;border-radius:8px;background:#fff;margin:0;min-width:0}
+.chk input{margin-top:4px;accent-color:#086dd6}
+.chk .lbl{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14.5px;color:#181818}
+.chk .hint{display:block;color:#63666b;font-size:12px}
+.pill{font-size:11px;border:1px solid #1aa772;color:#137a53;background:#e8f7f0;border-radius:999px;padding:1px 8px;margin-left:6px;white-space:nowrap}
+.section{margin-top:22px;padding-top:22px;border-top:1px solid #dfe2e5;min-width:0}
+.section:first-of-type{margin-top:4px;padding-top:0;border-top:0}
+.section>label:first-child{margin-top:0}
+.filter{width:100%;padding:9px 12px;border-radius:6px;border:1px solid #ccd2da;background:#fff;color:#181818;font:inherit;margin-top:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chips:empty{display:none}
+.chip{all:unset;cursor:pointer;background:#e7f0fb;border:1px solid #9cc3ee;color:#086dd6;font-size:12.5px;padding:3px 9px;border-radius:999px}
+.chip:hover{background:#d6e3fc}
+.taglist{margin-top:10px;max-height:300px;overflow:auto;border:1px solid #ccd2da;border-radius:8px;background:#fff;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:0 8px;padding:8px}
+.tagrow{display:flex;gap:8px;align-items:center;margin:0;padding:5px 6px;border-radius:6px;font-size:13.5px;cursor:pointer;color:#181818;min-width:0}
+.tagrow:hover{background:#f8f9fc}
+.tagrow input{margin:0;accent-color:#086dd6}
+.tagrow .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pickmeta{color:#63666b;font-size:12.5px;margin-top:8px}
+.row{display:flex;gap:12px;align-items:stretch;min-width:0}
+.row>*{min-width:0}
 .row button{margin-top:22px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));gap:14px;margin-top:6px}
-.cards .note{margin-top:0}
-pre{white-space:pre-wrap;word-break:break-word;background:#0e1318;border:1px solid #223040;border-radius:8px;padding:12px;font-size:12.5px;color:#cbd7e2;margin:8px 0 0}
+.appcards{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;margin-top:18px;min-width:0}
+.appcard{min-width:0;overflow-wrap:anywhere;background:#f8f9fc;border:1px solid #ccd2da;border-radius:12px;padding:22px 26px}
+.apphead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin-bottom:10px;font-size:19px;color:#181818}
+.pill.manual{border-color:#2b6fcf;color:#086dd6;background:#e7f0fb}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px}
+.step{font-size:12.5px;padding:4px 11px;border-radius:999px;border:1px solid #ccd2da;color:#63666b;background:#fff}
+.step.now{border-color:#086dd6;color:#086dd6;background:#e7f0fb;font-weight:600}
+.step.done{border-color:#1aa772;color:#137a53;background:#e8f7f0}
+.explain{margin-top:14px;padding:14px 18px;border-radius:10px;background:#f8f9fc;border:1px solid #ccd2da;color:#313944;font-size:13.5px;line-height:1.65;overflow-wrap:anywhere}
+.explain b{color:#181818}
+.explain ul{margin:8px 0 0;padding-left:18px}
+.explain li{margin-top:5px}
+.legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;color:#63666b;font-size:12.5px}
+.appline{color:#313944;font-size:14.5px;line-height:1.6;margin-top:8px;overflow-wrap:anywhere;word-break:break-word}
+.codehint{color:#63666b;font-size:13.5px;margin-top:14px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;overflow-x:auto;background:#f8f9fc;border:1px solid #ccd2da;border-radius:8px;padding:14px;font-size:13.5px;line-height:1.5;color:#313944;margin:8px 0 0}
 button.copy{margin-top:8px;width:auto;padding:6px 12px;font-size:12.5px}
-.path{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#cbd7e2;word-break:break-all}
-a{color:#7db4f0}
-@media (max-width:820px){body{padding:20px 12px}.card{padding:24px 20px}.cols{grid-template-columns:1fr}}`;
+.path{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#313944;overflow-wrap:anywhere;word-break:break-all;max-width:100%}
+a{color:#086dd6}
+.spinner-overlay{position:fixed;inset:0;background:rgba(255,255,255,.86);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:20;padding:20px}
+.spinner{width:44px;height:44px;border:4px solid #e2e8ef;border-top-color:#086dd6;border-radius:50%;animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spinner-text{color:#181818;font-size:15.5px;text-align:center;max-width:480px}
+.spinner-sub{color:#63666b;font-size:13px;text-align:center;max-width:440px;line-height:1.5}
+@media (max-width:820px){body{padding:20px 12px}.card{padding:24px 20px}}`;
 
 let lastNonce = "";
 
-function page(body: string, narrow = false): string {
+function page(body: string, narrow = false, js = ""): string {
   lastNonce = randomBytes(16).toString("base64url");
   const script = `<script nonce="${lastNonce}">
 document.querySelectorAll("button.copy").forEach((b) => b.addEventListener("click", () => {
   const v = b.getAttribute("data-copy") || "";
   navigator.clipboard.writeText(v).then(() => { b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200); });
-}));</script>`;
+}));
+document.querySelectorAll("form[data-busy]").forEach((f) => f.addEventListener("submit", () => {
+  const steps = (f.getAttribute("data-busy") || "").split("|").filter(Boolean);
+  if (!steps.length) return;
+  const overlay = document.createElement("div");
+  overlay.className = "spinner-overlay";
+  overlay.innerHTML = '<div class="spinner"></div><div class="spinner-text"></div><div class="spinner-sub"></div>';
+  document.body.appendChild(overlay);
+  overlay.querySelector(".spinner-sub").textContent = f.getAttribute("data-busy-sub") || "";
+  const text = overlay.querySelector(".spinner-text");
+  let i = 0;
+  text.textContent = steps[0];
+  setInterval(() => { i = (i + 1) % steps.length; text.textContent = steps[i]; }, 2600);
+}));
+${js}</script>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Standard Notes — setup</title><style>${STYLE}</style></head><body><main class="card${narrow ? " narrow" : ""}">${body}${script}</main></body></html>`;
 }
 
@@ -234,29 +298,42 @@ const appHint = (c: ClientChoice): string =>
   c.wiring === "claude-desktop"
     ? "Writes its MCP config file, with a timestamped backup of the old one."
     : c.wiring === "claude-code"
-      ? "Runs `claude mcp add --scope user` for you."
+      ? "Runs `claude mcp add --scope user` for you — the entry also covers the Claude extension in VS Code."
       : c.wiring === "cursor"
         ? "Writes Cursor's mcp.json, with a backup."
         : c.wiring === "lumo"
           ? "Shows the fields to fill in Lumo's Add MCP server form."
           : "Copy-ready settings to paste.";
 
+/** The four-step progress strip shown at the top of every page. */
+function stepsBar(current: 1 | 2 | 3 | 4): string {
+  const labels = ["Sign in", "Choose apps", "Name & tags", "Done"] as const;
+  return `<div class="steps">${labels
+    .map((label, i) => {
+      const n = i + 1;
+      const cls = n === current ? "step now" : n < current ? "step done" : "step";
+      return `<span class="${cls}">${n} · ${esc(label)}</span>`;
+    })
+    .join("")}</div>`;
+}
+
 function loginPage(opts: { token: string; error?: string; email?: string }): string {
   const email = opts.email ?? process.env.SN_EMAIL ?? "";
   return page(
     `
+    ${stepsBar(1)}
     <h1>Sign in to Standard Notes</h1>
     <p class="lede">This page is served by your own computer — the address bar reads <code>127.0.0.1</code>, not standardnotes.com. The password goes to this process, then to <code>${esc(serverUrl())}</code>, and is discarded; the session is stored in your OS keychain.</p>
-    <form method="post" action="/login?t=${opts.token}">
+    ${opts.error ? `<div class="note err" role="alert">${esc(opts.error)}</div>` : ""}
+    <form method="post" action="/login?t=${opts.token}" data-busy="Signing in to Standard Notes…|Deriving your encryption keys…|Syncing your vault…|Decrypting your notes and tags…" data-busy-sub="One-time key derivation plus a full vault sync — this can take a few seconds.">
       <label for="email">Email</label>
       <input id="email" name="email" type="email" autocomplete="username" value="${esc(email)}" required autofocus>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <label for="mfa">Two-factor code <span style="color:#6f8194">(only if enabled)</span></label>
-      <input id="mfa" name="mfa" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16">
+      <label for="mfa">Two-factor code <span style="color:#63666b">(only if 2FA is enabled on your account)</span></label>
+      <input id="mfa" name="mfa" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="6-digit code">
       <button type="submit">Sign in</button>
-    </form>
-    ${opts.error ? `<div class="note err">${esc(opts.error)}</div>` : ""}`,
+    </form>`,
     true,
   );
 }
@@ -271,6 +348,7 @@ function accountPage(opts: { token: string; emails: string[] }): string {
     .join("");
   return page(
     `
+    ${stepsBar(1)}
     <h1>Which Standard Notes account?</h1>
     <p class="lede">Several sessions are stored in your keychain. Pick the one this setup is for.</p>
     <form method="post" action="/account?t=${opts.token}">
@@ -304,15 +382,79 @@ function appsPage(opts: {
       <span class="hint">${esc(appHint(c))}${current}</span></span></label>`;
   }).join("");
   return page(`
+    ${stepsBar(2)}
     <h1>Which AI apps should use Standard Notes?</h1>
-    <p class="lede">Signed in as <code>${esc(opts.email)}</code>. Tick the apps to connect — connected or found ones are already ticked.</p>
-    <form method="post" action="/apps?t=${opts.token}">
+    <p class="lede">Signed in as <code>${esc(opts.email)}</code>. This wizard connects AI apps to your Standard Notes vault by writing each app's MCP settings, so the app can use your notes through the <code>standardnotes-mcp</code> server.</p>
+    <div class="explain">
+      <b>What this wizard does, step by step</b>
+      <ul>
+        <li><b>Sign in — done.</b> Your Standard Notes session is kept in this computer's keychain (Windows Credential Manager, macOS Keychain), never in an app's settings file.</li>
+        <li><b>This step — choose apps.</b> Every app whose check box you select gets a <code>standardnotes-mcp</code> entry in its MCP settings. Apps found on this computer, or already connected, come with their check box already selected; an app whose check box is clear is left alone.</li>
+        <li><b>Next — a name and tag scope per app.</b> The name appears in per-note rules: a note with <code>ai-claude: no-access</code> in its frontmatter is hidden from the app named claude. The tag scope decides which notes the AI can see and change.</li>
+        <li><b>Last — write, then quit and reopen.</b> Existing config files are backed up first; the final screen shows exactly what was written and where. Nothing is written until the last Connect.</li>
+      </ul>
+      <div style="margin-top:10px">Those settings files only get your email, the app's name and its tag scope — no password. The server reads the keychain when it starts.</div>
+    </div>
+    <form method="post" action="/apps?t=${opts.token}" data-busy="Checking your apps…|Reading your tags…" data-busy-sub="Loading your tag list so you can pick what each app may see.">
       <div class="apps">${items}</div>
+      <div class="legend">
+        <span><span class="pill">connected</span> already has an entry — "Currently:" shows what it sees today</span>
+        <span><span class="pill">found on this computer</span> installed here</span>
+        <span>no badge — not detected; select its check box if you use it</span>
+      </div>
       <button type="submit">Continue</button>
     </form>
     ${opts.error ? `<div class="note err">${esc(opts.error)}</div>` : ""}
-    <p class="addr">Apps that already have an entry show what they see now; a re-run keeps everything you don't change.</p>`);
+    <p class="addr">Step 2 of 4 — choose apps. A re-run keeps everything you don't change.</p>`);
 }
+
+const PICK_JS = `
+(function () {
+  // The frontmatter-key hint follows the Name field as it is typed.
+  var nameInput = document.getElementById("name");
+  var fmnote = document.getElementById("fmnote");
+  var fmkey = document.getElementById("fmkey");
+  var fmclient = document.getElementById("fmclient");
+  if (nameInput && fmnote && fmkey && fmclient) {
+    var fallback = fmnote.getAttribute("data-default") || "claude";
+    var syncNote = function () {
+      var n = nameInput.value.trim() || fallback;
+      fmkey.textContent = "ai-" + n + ": no-access";
+      fmclient.textContent = n;
+    };
+    nameInput.addEventListener("input", syncNote);
+    syncNote();
+  }
+  var list = document.getElementById("taglist");
+  var filter = document.getElementById("tagfilter");
+  var meta = document.getElementById("pickmeta");
+  var chips = document.getElementById("chips");
+  if (!list || !filter || !meta || !chips) return;
+  var boxes = function () { return Array.prototype.slice.call(list.querySelectorAll("input[type=checkbox]")); };
+  var refresh = function () {
+    var all = boxes();
+    var sel = all.filter(function (b) { return b.checked; });
+    meta.textContent = sel.length ? sel.length + " selected of " + all.length : "none selected — the whole vault";
+    chips.textContent = "";
+    sel.forEach(function (b) {
+      var c = document.createElement("button");
+      c.type = "button";
+      c.className = "chip";
+      c.textContent = b.value + " ×";
+      c.title = "Remove " + b.value;
+      c.addEventListener("click", function () { b.checked = false; refresh(); });
+      chips.appendChild(c);
+    });
+  };
+  filter.addEventListener("input", function () {
+    var q = filter.value.trim().toLowerCase();
+    Array.prototype.forEach.call(list.querySelectorAll(".tagrow"), function (row) {
+      row.style.display = !q || (row.getAttribute("data-name") || "").indexOf(q) >= 0 ? "" : "none";
+    });
+  });
+  list.addEventListener("change", refresh);
+  refresh();
+})();`;
 
 function scopePage(opts: {
   token: string;
@@ -326,27 +468,33 @@ function scopePage(opts: {
   error?: string;
 }): string {
   const chosen = new Set(opts.chosen);
-  const tagItems = opts.tags
+  const tagRows = opts.tags
     .map(
       (t) =>
-        `<label class="chk"><input type="checkbox" name="tag" value="${esc(t)}"${chosen.has(t) ? " checked" : ""}><span class="lbl">${esc(t)}</span></label>`,
+        `<label class="tagrow" data-name="${esc(t.toLowerCase())}"><input type="checkbox" name="tag" value="${esc(t)}"${chosen.has(t) ? " checked" : ""}><span class="t" title="${esc(t)}">${esc(t)}</span></label>`,
     )
     .join("");
+  const fallbackName = opts.app.defaultName || "claude";
+  const noteName = opts.name || fallbackName;
   const last = opts.step === opts.total;
-  return page(`
+  return page(
+    `
+    ${stepsBar(3)}
     <h1>${esc(opts.app.label)}</h1>
-    <p class="lede">App ${opts.step} of ${opts.total}. Two questions, then it is wired.${opts.current ?? ""}</p>
+    <p class="lede">App ${opts.step} of ${opts.total}.<br>Give this app a name and select the check box for each tag it may see — nothing is written until you press Connect on the last app.${opts.current ? `<br>${opts.current.trim()}` : ""}</p>
     <form method="post" action="/scope?t=${opts.token}">
-      <div class="cols">
-        <div>
-          <label for="name">Name for this app (letters, digits, dashes)</label>
-          <input id="name" name="name" type="text" value="${esc(opts.name)}" required>
-          <div class="note">Per-note rules match this name: a note with <code>ai-${esc(opts.name || opts.app.defaultName || "claude")}: no-access</code> in its frontmatter is hidden from this app.</div>
-        </div>
-        <div>
-          <label>Which tags may it see? <span style="color:#6f8194">(tick none = the whole vault)</span></label>
-          <div class="tags">${tagItems}</div>
-        </div>
+      <div class="section">
+        <label for="name">Name for this app (letters, digits, dashes)</label>
+        <input id="name" name="name" type="text" value="${esc(opts.name)}" required>
+        <div class="note" id="fmnote" data-default="${esc(fallbackName)}"><b>How to set access by frontmatter key:</b><br>
+          Add the key <code id="fmkey">ai-${esc(noteName)}: no-access</code> to the frontmatter block and the AI client "<span id="fmclient">${esc(noteName)}</span>" cannot see the note.</div>
+      </div>
+      <div class="section">
+        <label for="tagfilter">Which tags may it see? <span style="color:#63666b">(if no tags are selected, this AI can see your whole vault, unless blocked by per note frontmatter)</span></label>
+        <input id="tagfilter" class="filter" type="text" placeholder="Filter ${opts.tags.length} tags…" autocomplete="off">
+        <div class="chips" id="chips"></div>
+        <div class="taglist" id="taglist">${tagRows}</div>
+        <div class="pickmeta" id="pickmeta"></div>
       </div>
       <div class="row">
         <button class="ghost" type="submit" name="back" value="1">Back</button>
@@ -354,25 +502,106 @@ function scopePage(opts: {
       </div>
     </form>
     ${opts.error ? `<div class="note err">${esc(opts.error)}</div>` : ""}
-    <p class="addr">Step 3 of 3 — name and tag scope.</p>`);
+    <p class="addr">Step 3 of 3 — name and tag scope.</p>`,
+    false,
+    PICK_JS,
+  );
 }
 
-function donePage(opts: { token: string; email: string; results: WiredResult[] }): string {
+const FRONTMATTER_PLUGIN_URL =
+  "https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json";
+
+/** Editor identifier of the companion plugin (SN_NEW_NOTE_EDITOR), paid accounts only. */
+const FRONTMATTER_EDITOR_ID = "frontmatter-md-editor";
+
+/** The plugin's install URL with a Copy button. */
+function pluginUrl(): string {
+  return `<pre>${esc(FRONTMATTER_PLUGIN_URL)}</pre>
+    <button class="copy" type="button" data-copy="${esc(FRONTMATTER_PLUGIN_URL)}">Copy</button>`;
+}
+
+/**
+ * The frontmatter editor reminder shown at the end of setup. On a free
+ * Standard Notes plan the server ignores SN_NEW_NOTE_EDITOR and new notes
+ * stay plain text, so the card says so instead of asking for an install.
+ */
+function pluginEditorCard(pluginEditor: string | null, plan: Plan): string {
+  const free = plan === "free";
+  const notRequired =
+    "The plugin is not required for the AI permissions to work — the server enforces frontmatter rules whether or not it is installed.";
+  if (pluginEditor !== null && pluginEditor !== "") {
+    if (free) {
+      return `<div class="note" style="border-color:#2b6fcf">
+        <b>Your plugin editor setting — not used on this plan</b>
+        <div class="appline">Your settings have <code>SN_NEW_NOTE_EDITOR=${esc(pluginEditor)}</code>, but this account is on the free Standard Notes plan, so the server ignores it and new notes are saved as plain text — nothing needs changing.</div>
+        <div class="appline"><b>Custom plugins are for paid Standard Notes accounts only.</b> ${notRequired}</div>
+        ${
+          pluginEditor === "frontmatter-md-editor"
+            ? `<div class="appline">If this account moves to a paid plan later, install it in Standard Notes: <b>Preferences → Plugins → Install Custom Plugin</b>, then paste:</div>
+        ${pluginUrl()}`
+            : ""
+        }
+      </div>`;
+    }
+    if (pluginEditor === "frontmatter-md-editor") {
+      return `<div class="note" style="border-color:#2b6fcf">
+        <b>One more thing — install the Frontmatter MD Editor plugin</b>
+        <div class="appline">Your settings open new notes in that plugin (<code>SN_NEW_NOTE_EDITOR=frontmatter-md-editor</code>). Until it is installed, those notes open in Standard Notes' Plain editor — the text is intact, and they switch to the plugin once it is installed.</div>
+        <div class="appline">In Standard Notes: <b>Preferences → Plugins → Install Custom Plugin</b>, then paste:</div>
+        ${pluginUrl()}
+        <div class="appline"><b>Custom plugins are for paid Standard Notes accounts only.</b> ${notRequired}</div>
+      </div>`;
+    }
+    return `<div class="note" style="border-color:#2b6fcf">
+      <b>One more thing — your plugin editor</b>
+      <div class="appline">Your settings open new notes in the plugin editor <code>${esc(pluginEditor)}</code> (<code>SN_NEW_NOTE_EDITOR</code>). Make sure that plugin is installed in Standard Notes. Custom plugins are for paid Standard Notes accounts only; the plugin is not required for the AI permissions to work.</div>
+    </div>`;
+  }
+  if (free) {
+    return `<div class="note" style="border-color:#2b6fcf">
+      <b>Frontmatter MD Editor plugin — optional, paid plans only</b>
+      <div class="appline">Standard Notes shows frontmatter as plain text. The companion <b>Frontmatter MD Editor</b> plugin renders the note and folds the frontmatter into a bar with its AI permission badges — it reads frontmatter by the same rules as this server.</div>
+      <div class="appline">This account is on the free Standard Notes plan, so the plugin can't be installed and nothing here needs doing — new notes stay plain text. <b>Custom plugins are for paid Standard Notes accounts only.</b></div>
+      <div class="appline">${notRequired} On a free account frontmatter shows as text at the top of the note.</div>
+    </div>`;
+  }
+  return `<div class="note" style="border-color:#2b6fcf">
+    <b>Recommended: the Frontmatter MD Editor plugin</b>
+    <div class="appline">Standard Notes shows frontmatter as plain text. The companion <b>Frontmatter MD Editor</b> plugin renders the note and folds the frontmatter into a bar with its AI permission badges — it reads frontmatter by the same rules as this server.</div>
+    <div class="appline">In Standard Notes: <b>Preferences → Plugins → Install Custom Plugin</b>, then paste:</div>
+    ${pluginUrl()}
+    <div class="appline"><b>Custom plugins are for paid Standard Notes accounts only.</b> ${notRequired} To have new notes open in it, add <code>SN_NEW_NOTE_EDITOR=frontmatter-md-editor</code> to an app's env.</div>
+  </div>`;
+}
+
+function donePage(opts: {
+  token: string;
+  email: string;
+  results: WiredResult[];
+  pluginEditor: string | null;
+  plan: Plan;
+}): string {
   const cards = opts.results
     .map((r) => {
-      const lines = r.lines.map((l) => `<div class="note">${esc(l.trim())}</div>`).join("");
+      const lines = r.lines.map((l) => `<div class="appline">${esc(l.trim())}</div>`).join("");
       const code = r.code
-        ? `<div class="note">${esc(r.code.hint)}</div><pre>${esc(r.code.text)}</pre><button class="copy" type="button" data-copy="${esc(r.code.text)}">Copy</button>`
+        ? `<div class="codehint">${esc(r.code.hint)}</div><pre>${esc(r.code.text)}</pre><button class="copy" type="button" data-copy="${esc(r.code.text)}">Copy</button>`
         : "";
-      const badge = r.ok ? '<span class="pill">done</span>' : '<span class="pill" style="border-color:#5c2a2e;color:#f0b4ba">needs a hand</span>';
-      return `<div class="note" style="border-color:#30485c"><b>${esc(r.label)}</b>${badge}${lines}${code}</div>`;
+      const badge = !r.ok
+        ? '<span class="pill" style="border-color:#ef473e;color:#b3261e;background:#fdecea">needs a hand</span>'
+        : r.manual
+          ? '<span class="pill manual">manual steps</span>'
+          : '<span class="pill">done</span>';
+      return `<div class="appcard"><div class="apphead"><b>${esc(r.label)}</b>${badge}</div>${lines}${code}</div>`;
     })
     .join("");
   return page(`
+    ${stepsBar(4)}
     <h1>${opts.results.every((r) => r.ok) ? "Connected" : "Partly connected"}</h1>
     <p class="lede">Signed in as <code>${esc(opts.email)}</code>. What happened, per app:</p>
-    <div class="cards">${cards}</div>
+    <div class="appcards">${cards}</div>
     <div class="note ok">Quit and reopen each app above so it picks up the new settings. Then ask it about your notes — <code>server_status</code> confirms the sync.</div>
+    ${pluginEditorCard(opts.pluginEditor, opts.plan)}
     <form method="post" action="/close?t=${opts.token}"><button type="submit">Close</button></form>`);
 }
 
@@ -420,13 +649,57 @@ async function existingFor(deps: WebSetupDeps, c: ClientChoice): Promise<Record<
   }
 }
 
+/** Where a copy-paste client's settings live, in plain words plus an example path. */
+function manualGuidance(app: ClientChoice, platform: NodeJS.Platform): { lines: string[]; hint: string } {
+  const win = platform === "win32";
+  const sep = win ? "\\" : "/";
+  const home = win ? "C:\\Users\\<you>" : "~";
+  const kimiExample = `${home}${sep}.kimi${sep}mcp.json`;
+  if (app.label === "ChatGPT") {
+    return {
+      lines: [
+        "ChatGPT does not read a config file on this computer: MCP connectors are added in ChatGPT's own settings (Plugins / Connectors) and take a hosted URL.",
+        "This server runs locally over stdio. To use it with ChatGPT you would bridge it to a URL (for example with `npx -y mcp-remote`), or pick an app that runs local servers: Claude Desktop, Cursor, Claude Code or Cline.",
+        "The entry below is what such a bridge or client would run:",
+      ],
+      hint: "Server entry (JSON)",
+    };
+  }
+  if (app.label.startsWith("Kimi")) {
+    return {
+      lines: [
+        `Kimi keeps its MCP servers in its own folder, ~/.kimi/ - for example ${kimiExample}.`,
+        "Save the JSON below as mcp.json there and start Kimi with `kimi --mcp-config-file <that file>`, or add the server from a terminal: `kimi mcp add --transport stdio standardnotes-mcp -- <node> <dist/index.js>`.",
+      ],
+      hint: `mcp.json (example path: ${kimiExample})`,
+    };
+  }
+  return {
+    lines: [
+      `Where ${app.label}'s settings go depends on the app: look for an MCP server list in its settings, or a JSON settings file with an "mcpServers" object.`,
+      win
+        ? `Common spots: the app's own folder under %APPDATA%, or a file named mcp.json in your home folder (for example ${home}${sep}mcp.json).`
+        : `Common spots: the app's own folder under ~/Library/Application Support (macOS) or ~/.config (Linux), or a file named mcp.json in your home folder (for example ${home}${sep}mcp.json).`,
+      "Add this entry there:",
+    ],
+    hint: "MCP server config (JSON)",
+  };
+}
+
 /** Write one app's settings (or prepare the copy-ready text for the manual ones). */
 async function wireOne(deps: WebSetupDeps, state: State, app: ClientChoice): Promise<WiredResult> {
   const paths = deps.paths();
   const email = state.email ?? "";
   const answer = state.answers[app.label] ?? { name: "", readTags: [] };
   const clientName = answer.name || undefined;
-  const entry = buildEntry(paths, email, clientName, answer.readTags);
+  // Paid accounts: new notes default to the Frontmatter MD Editor plugin, unless
+  // this app already names an editor (an existing SN_NEW_NOTE_EDITOR is kept
+  // as-is — it is not one of the managed keys the re-run rewrites). Free
+  // accounts cannot install plugins, so nothing is added for them.
+  const existingEnv = await existingFor(deps, app);
+  const hasEditor = (existingEnv?.SN_NEW_NOTE_EDITOR ?? "") !== "";
+  const newNoteEditor = state.plan === "paid" && !hasEditor ? FRONTMATTER_EDITOR_ID : undefined;
+  const entry = buildEntry(paths, email, clientName, answer.readTags, newNoteEditor);
   try {
     if (app.wiring === "claude-desktop") {
       const r = await deps.installDesktop({
@@ -434,6 +707,7 @@ async function wireOne(deps: WebSetupDeps, state: State, app: ClientChoice): Pro
         paths,
         ...(clientName !== undefined ? { clientName } : {}),
         readTags: answer.readTags,
+        ...(newNoteEditor !== undefined ? { newNoteEditor } : {}),
       });
       return { label: app.label, ok: true, lines: desktopInstallLines(r) };
     }
@@ -467,16 +741,21 @@ async function wireOne(deps: WebSetupDeps, state: State, app: ClientChoice): Pro
       return {
         label: app.label,
         ok: true,
-        lines: ["Fill these into Lumo's Add MCP server form (one value per field):"],
+        manual: true,
+        lines: [
+          "Lumo takes its MCP servers from a form inside the Lumo app itself (no config file): open MCP settings, choose Add MCP server, and copy each field from below.",
+        ],
         code: { hint: "Lumo's settings", text: lumoFormText(entry) },
       };
     }
+    const guidance = manualGuidance(app, deps.platform());
     const json = JSON.stringify({ mcpServers: { "standardnotes-mcp": entry } }, null, 2);
     return {
       label: app.label,
       ok: true,
-      lines: [`Add this to ${app.label}'s MCP server config:`],
-      code: { hint: "MCP server config (JSON)", text: json },
+      manual: true,
+      lines: guidance.lines,
+      code: { hint: guidance.hint, text: json },
     };
   } catch (err) {
     return {
@@ -502,6 +781,8 @@ export async function runWebSetup(opts: WebSetupOptions = {}): Promise<WebSetupO
     answers: {},
     tagList: null,
     tagListLoaded: false,
+    pluginEditor: null,
+    plan: "unknown",
     results: [],
   };
 
@@ -580,7 +861,9 @@ export async function runWebSetup(opts: WebSetupOptions = {}): Promise<WebSetupO
           try {
             await deps.login(email, password, mfa);
           } catch (err) {
-            send(400, loginPage({ token, email, error: err instanceof Error ? err.message : String(err) }));
+            const message = err instanceof Error ? err.message : String(err);
+            log(`  sign-in failed: ${message}`);
+            send(400, loginPage({ token, email, error: message }));
             return;
           }
           state.email = email;
@@ -654,7 +937,9 @@ export async function runWebSetup(opts: WebSetupOptions = {}): Promise<WebSetupO
           }
           if (!state.tagListLoaded) {
             state.tagListLoaded = true;
-            state.tagList = await deps.listTags(state.email);
+            const v = await deps.vault(state.email);
+            state.tagList = v.tags;
+            state.plan = v.plan;
           }
           const priorAnswer = state.answers[app.label];
           const existingEnv = priorAnswer === undefined ? await existingFor(deps, app) : null;
@@ -694,16 +979,36 @@ export async function runWebSetup(opts: WebSetupOptions = {}): Promise<WebSetupO
             send(400, scopePage({ ...view, name: wantName, error: "Letters, digits and dashes only." }));
             return;
           }
-          const readTags = form
-            .getAll("tag")
-            .map((t) => t.trim())
-            .filter((t) => t !== "");
+          const readTags = [
+            ...new Set(
+              form
+                .getAll("tag")
+                .map((t) => t.trim())
+                .filter((t) => t !== ""),
+            ),
+          ];
           state.answers[app.label] = { name: wantName, readTags };
           log(`  ${app.label}: name=${wantName}, sees ${readTags.length ? readTags.join(",") : "the whole vault"}`);
           if (state.idx + 1 < state.choices.length) {
             state.idx++;
             redirect("/scope");
             return;
+          }
+          // Does any of these apps already open new notes in a plugin editor?
+          // If so, that plugin has to be installed in Standard Notes too.
+          state.pluginEditor = null;
+          for (const c of state.choices) {
+            const env = await existingFor(deps, c);
+            const editor = env?.SN_NEW_NOTE_EDITOR;
+            if (editor !== undefined && editor !== "" && state.pluginEditor === null) {
+              state.pluginEditor = editor;
+            }
+          }
+          // A paid account whose apps name no editor gets the Frontmatter MD
+          // Editor for new notes (written by wireOne), so the end card tells the
+          // user to install it. Free accounts get nothing here.
+          if (state.pluginEditor === null && state.plan === "paid") {
+            state.pluginEditor = FRONTMATTER_EDITOR_ID;
           }
           // Last app: write every selected app's settings now.
           state.results = [];
@@ -719,7 +1024,16 @@ export async function runWebSetup(opts: WebSetupOptions = {}): Promise<WebSetupO
             redirect("/apps");
             return;
           }
-          send(200, donePage({ token, email: state.email ?? "", results: state.results }));
+          send(
+            200,
+            donePage({
+              token,
+              email: state.email ?? "",
+              results: state.results,
+              pluginEditor: state.pluginEditor,
+              plan: state.plan,
+            }),
+          );
           return;
         }
         if (url.pathname === "/close" && form !== null) {

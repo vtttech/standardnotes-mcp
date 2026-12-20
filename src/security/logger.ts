@@ -2,19 +2,24 @@ import { redact, redactString } from "./redact.js";
 
 type Level = "debug" | "info" | "warn" | "error";
 
-function write(level: Level, msg: string, meta?: unknown): void {
-  const line =
-    meta === undefined
-      ? `[${level}] ${redactString(msg)}`
-      : `[${level}] ${redactString(msg)} ${JSON.stringify(redact(meta))}`;
-  process.stderr.write(line + "\n");
+function emit(level: Level, message: string, context?: unknown): void {
+  let row = `[${level}] ${redactString(message)}`;
+  if (context !== undefined) row += ` ${JSON.stringify(redact(context))}`;
+  process.stderr.write(`${row}\n`);
 }
 
 export const logger = {
-  debug: (msg: string, meta?: unknown) => {
-    if (process.env.DEBUG) write("debug", msg, meta);
+  debug(message: string, context?: unknown): void {
+    if (!process.env.DEBUG) return;
+    emit("debug", message, context);
   },
-  info: (msg: string, meta?: unknown) => write("info", msg, meta),
-  warn: (msg: string, meta?: unknown) => write("warn", msg, meta),
-  error: (msg: string, meta?: unknown) => write("error", msg, meta),
+  info(message: string, context?: unknown): void {
+    emit("info", message, context);
+  },
+  warn(message: string, context?: unknown): void {
+    emit("warn", message, context);
+  },
+  error(message: string, context?: unknown): void {
+    emit("error", message, context);
+  },
 };

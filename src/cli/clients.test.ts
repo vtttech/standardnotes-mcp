@@ -67,7 +67,7 @@ describe("parseSelection", () => {
 });
 
 describe("claudeCodeAddArgs", () => {
-  it("puts options first, then the name, then -- and the command, for every project", () => {
+  it("puts the name before the --env flags, then -- and the command, for every project", () => {
     const args = claudeCodeAddArgs(
       { node: "/usr/bin/node", server: "/opt/sn/dist/index.js" },
       { SN_EMAIL: "a@b.co", SN_CLIENT_NAME: "claude", SN_READ_TAGS: "Work,Client Work" },
@@ -77,17 +77,20 @@ describe("claudeCodeAddArgs", () => {
       "add",
       "--scope",
       "user",
+      "standardnotes-mcp",
       "--env",
       "SN_EMAIL=a@b.co",
       "--env",
       "SN_CLIENT_NAME=claude",
       "--env",
       "SN_READ_TAGS=Work,Client Work",
-      "standardnotes-mcp",
       "--",
       "/usr/bin/node",
       "/opt/sn/dist/index.js",
     ]);
+    // `claude mcp add` reads everything after --env as another KEY=VALUE, so a
+    // name placed after the flags was swallowed as an environment variable.
+    expect(args.indexOf("standardnotes-mcp")).toBeLessThan(args.indexOf("--env"));
   });
 });
 

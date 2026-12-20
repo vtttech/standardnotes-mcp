@@ -1,21 +1,20 @@
 /**
- * Standard Notes protocol 004 framing.
+ * Standard Notes protocol 004: payload framing and item encryption.
  *
- * Payload content format (string):
- *   "004:<nonce_hex>:<ciphertext_b64>:<aad_b64>"
+ * An encrypted string is
+ *   004:<nonce hex>:<ciphertext base64>:<AAD base64>[:<extra base64>]
+ * where the trailing segment is absent on older payloads (and reads as "e30=").
+ * XChaCha20-Poly1305 authenticates the *base64 text* of the AAD segment, not
+ * the decoded JSON inside it.
  *
- * AAD is a JSON object, authenticated as associated data of XChaCha20-Poly1305:
- *   { u: <item_uuid>, v: "004", kp: <keyParams_for_items_keys | items_key_uuid_for_others> }
+ * Key hierarchy:
+ *   password --Argon2id--> 64 bytes = master key (32) | server password (32, hex)
+ *   SN|ItemsKey.enc_item_key  sealed by the master key; AAD.kp = account key params
+ *   SN|ItemsKey.content       sealed by the key inside enc_item_key; holds the real items key
+ *   other items' enc_item_key sealed by the items key; AAD.kp = that items key's uuid
+ *   other items' content      sealed by the per-item key from enc_item_key; AAD = {u, v}
  *
- * Keys:
- *   - rootKey: derived from user password via Argon2id. 64 bytes split into
- *     masterKey (first 32, hex) and serverPassword (last 32, hex).
- *   - items_key items are encrypted with rootKey.masterKey. Their AAD kp
- *     contains the account keyParams.
- *   - other items are encrypted with the referenced items_key.itemsKey.
- *     Their AAD kp contains the items_key uuid as a string.
- *
- * Spec reference: https://standardnotes.com/help/security/encryption
+ * Public protocol description: https://standardnotes.com/help/security/encryption
  */
 
 import {
@@ -33,9 +32,15 @@ import {
 } from "./crypto.js";
 import type { NoteType } from "./types.js";
 
+const PROTOCOL = "004";
 const SN_APP_DOMAIN = "org.standardnotes.sn";
+const NONCE_LENGTH = 24;
+const KEY_LENGTH = 32;
+/** base64 of "{}" â€” the placeholder the official clients write as the optional segment. */
+const EMPTY_EXTRA_B64 = "e30=";
 
-const EDITOR_IDENTIFIERS: Partial<Record<NoteType, string>> = {
+/** Editor identifiers the official apps use for the built-in rich note types. */
+const EDITOR_BY_TYPE: Partial<Record<NoteType, string>> = {
   markdown: "org.standardnotes.advanced-markdown-editor",
   super: "com.standardnotes.super-editor",
   code: "org.standardnotes.code-editor",
@@ -55,97 +60,78 @@ export interface RootKey {
   keyParams: KeyParams004;
 }
 
-const NONCE_BYTES = 24;
-const KEY_BYTES = 32;
+// Fixed Argon2id cost parameters from the protocol 004 specification.
+const ARGON_OPS_LIMIT = 5;
+const ARGON_MEM_BYTES = 64 * 1024 * 1024;
 
-export async function deriveRootKey(
-  password: string,
-  keyParams: KeyParams004,
-): Promise<RootKey> {
-  if (keyParams.version !== "004") {
+/**
+ * Stretch the account password into the protocol 004 root key material.
+ * The salt is the first 16 bytes (32 hex chars) of SHA-256 over
+ * "<identifier>:<pw_nonce>", with the identifier kept exactly as the server sent it.
+ */
+export async function deriveRootKey(password: string, keyParams: KeyParams004): Promise<RootKey> {
+  if (keyParams.version !== PROTOCOL) {
     throw new Error(
       `Only protocol 004 is supported; got version ${keyParams.version}. ` +
         "Upgrade your account via the Standard Notes app first.",
     );
   }
-  // Use identifier verbatim as returned by the server (do not lowercase).
-  const saltInput = `${keyParams.identifier}:${keyParams.pw_nonce}`;
-  const saltHex = (await sha256Hex(saltInput)).substring(0, 32);
-  const saltBytes = await fromHex(saltHex);
-
-  // SN 004 fixed Argon2id parameters (see whitepaper):
-  const OPS_LIMIT = 5;
-  const MEM_LIMIT = 64 * 1024 * 1024;
-
-  const derived = await argon2id64(password, saltBytes, OPS_LIMIT, MEM_LIMIT);
-  const masterKey = derived.slice(0, KEY_BYTES);
-  const serverPasswordBytes = derived.slice(KEY_BYTES, KEY_BYTES * 2);
-  const serverPassword = await toHex(serverPasswordBytes);
-  return { masterKey, serverPassword, keyParams };
+  const saltSeed = `${keyParams.identifier}:${keyParams.pw_nonce}`;
+  const saltBytes = await fromHex((await sha256Hex(saltSeed)).substring(0, 32));
+  const stretched = await argon2id64(password, saltBytes, ARGON_OPS_LIMIT, ARGON_MEM_BYTES);
+  return {
+    masterKey: stretched.slice(0, KEY_LENGTH),
+    serverPassword: await toHex(stretched.slice(KEY_LENGTH, KEY_LENGTH * 2)),
+    keyParams,
+  };
 }
 
 export interface ParsedPayload {
   version: string;
   nonce: Uint8Array;
   ciphertext: Uint8Array;
-  /** The raw base64 string of authenticated_data — this IS what xchacha20 uses as AAD. */
+  /** The base64 text of the AAD segment â€” this string's bytes are the AEAD associated data. */
   aadB64: string;
-  /** Decoded JSON of authenticated_data (for inspection: u, v, kp). */
+  /** The decoded AAD JSON (u = item uuid, v = version, kp = key reference). */
   aad: Record<string, unknown>;
   additionalDataB64: string;
 }
 
-// 004 symmetric payload format: "version:nonce:ciphertext:aad[:additionalData]"
-// The 5th (additionalData) is optional; older payloads omit it.
-export async function parseEncryptedString(
-  content: string,
-): Promise<ParsedPayload> {
-  if (content.startsWith("004_Asym:")) {
-    throw new Error(
-      "Asymmetric 004 payload (shared vault invite) is not supported",
-    );
+/** Split and decode a "004:..." payload string. */
+export async function parseEncryptedString(content: string): Promise<ParsedPayload> {
+  if (content.startsWith(`${PROTOCOL}_Asym:`)) {
+    throw new Error("Asymmetric 004 payload (shared vault invite) is not supported");
   }
-  const parts = content.split(":");
-  if (parts.length !== 4 && parts.length !== 5) {
-    throw new Error(
-      `Invalid 004 payload: expected 4 or 5 parts, got ${parts.length}`,
-    );
+  const segments = content.split(":");
+  if (segments.length !== 4 && segments.length !== 5) {
+    throw new Error(`Invalid 004 payload: expected 4 or 5 parts, got ${segments.length}`);
   }
-  const [version, nonceHex, ctB64, aadB64] = parts as [
-    string,
-    string,
-    string,
-    string,
-  ];
-  const additionalDataB64 = parts[4] ?? "e30=";
-  if (version !== "004") {
+  const version = segments[0] as string;
+  if (version !== PROTOCOL) {
     throw new Error(`Unsupported payload version: ${version}`);
   }
-  const aadDecodedBytes = await fromBase64(aadB64);
-  const aadJson = bytesToString(aadDecodedBytes);
+  const aadB64 = segments[3] as string;
   let aad: Record<string, unknown>;
   try {
-    aad = JSON.parse(aadJson) as Record<string, unknown>;
+    aad = JSON.parse(bytesToString(await fromBase64(aadB64))) as Record<string, unknown>;
   } catch {
     throw new Error("004 payload AAD is not valid JSON");
   }
   return {
     version,
-    nonce: await fromHex(nonceHex),
-    ciphertext: await fromBase64(ctB64),
+    nonce: await fromHex(segments[1] as string),
+    ciphertext: await fromBase64(segments[2] as string),
     aadB64,
     aad,
-    additionalDataB64,
+    additionalDataB64: segments[4] ?? EMPTY_EXTRA_B64,
   };
 }
 
 /**
- * `JSON.parse` for already-decrypted item content. The plaintext is
- * AEAD-authenticated (XChaCha20-Poly1305) — only data encrypted under our own
- * key reaches here, so it can't be attacker-forged — but a genuinely corrupt
- * item would make `JSON.parse` throw an opaque `SyntaxError`. Wrapping it names
- * the offending item and kind, so the per-item `catch` in `fullSync` skips it
- * cleanly instead of surfacing a context-free parser error.
+ * JSON.parse for content that has already been authenticated and decrypted.
+ * Only items sealed under our own keys reach this point, so a parse failure
+ * means a corrupt item, not tampering â€” name the item instead of letting a
+ * bare SyntaxError escape into the caller's per-item error handling.
  */
 function parseDecryptedContent<T>(json: string, kind: string, uuid: string): T {
   try {
@@ -155,45 +141,44 @@ function parseDecryptedContent<T>(json: string, kind: string, uuid: string): T {
   }
 }
 
+/** Open one "004:..." payload with `key` and check that its AAD names `expectedUuid`. */
 export async function decryptString(
   content: string,
   key: Uint8Array,
   expectedUuid: string,
 ): Promise<string> {
-  const p = await parseEncryptedString(content);
-  if (p.aad["u"] !== expectedUuid) {
-    throw new Error(
-      `Payload AAD uuid mismatch: expected ${expectedUuid}, got ${String(p.aad["u"])}`,
-    );
+  const payload = await parseEncryptedString(content);
+  const named = payload.aad["u"];
+  if (named !== expectedUuid) {
+    throw new Error(`Payload AAD uuid mismatch: expected ${expectedUuid}, got ${String(named)}`);
   }
-  // AAD for xchacha20 = UTF-8 bytes of the base64 string itself (SN convention).
-  const aadBytes = await stringToBytes(p.aadB64);
-  const plain = await xchachaDecrypt(p.ciphertext, aadBytes, p.nonce, key);
+  const aadBytes = await stringToBytes(payload.aadB64);
+  const plain = await xchachaDecrypt(payload.ciphertext, aadBytes, payload.nonce, key);
   return bytesToString(plain);
 }
 
+/** Seal `plaintext` as a 5-segment "004:..." payload bound to `aadObject`. */
 export async function encryptString(
   plaintext: string,
   key: Uint8Array,
   aadObject: Record<string, unknown>,
 ): Promise<string> {
-  const nonce = await randomBytes(NONCE_BYTES);
-  const aadJson = JSON.stringify(aadObject);
-  const aadB64 = await toBase64(await stringToBytes(aadJson));
-  // AAD for xchacha20 = bytes of the base64 string, not of the JSON itself.
-  const aadForAead = await stringToBytes(aadB64);
-  const ct = await xchachaEncrypt(
+  const nonce = await randomBytes(NONCE_LENGTH);
+  const aadB64 = await toBase64(await stringToBytes(JSON.stringify(aadObject)));
+  const sealed = await xchachaEncrypt(
     await stringToBytes(plaintext),
-    aadForAead,
+    await stringToBytes(aadB64),
     nonce,
     key,
   );
-  const EMPTY_ADDITIONAL = "e30=";
-  return `004:${await toHex(nonce)}:${await toBase64(ct)}:${aadB64}:${EMPTY_ADDITIONAL}`;
+  const nonceHex = await toHex(nonce);
+  const sealedB64 = await toBase64(sealed);
+  return `${PROTOCOL}:${nonceHex}:${sealedB64}:${aadB64}:${EMPTY_EXTRA_B64}`;
 }
 
+/** 32 random bytes, suitable as an items key or a per-item key. */
 export async function generateItemsKeyRaw(): Promise<Uint8Array> {
-  return randomBytes(KEY_BYTES);
+  return randomBytes(KEY_LENGTH);
 }
 
 export interface EncryptedItemInput {
@@ -216,41 +201,32 @@ export interface DecryptedItemsKey {
 }
 
 /**
- * Decrypts an items_key item (content_type = "SN|ItemsKey").
+ * Decrypt a content_type "SN|ItemsKey" item.
  *
- *   - enc_item_key : encrypted under rootKey.masterKey → yields hex of a
- *                    "wrapping" key K1 used only to decrypt this item's `content`.
- *   - content      : encrypted under K1 → JSON whose `itemsKey` field contains
- *                    the ACTUAL items_key (K2) used to wrap other items.
- *
- * Only K2 is kept and exposed as the items_key for note decryption.
+ * Two layers: `enc_item_key` is opened by the root key's master key and yields
+ * a hex wrapping key; `content`, opened by that wrapping key, is JSON whose
+ * `itemsKey` field is the vault items key that seals every other item.
  */
 export async function decryptItemsKey(
   item: EncryptedItemInput,
   rootKey: RootKey,
 ): Promise<DecryptedItemsKey> {
-  const wrappingKeyHex = await decryptString(
-    item.enc_item_key,
-    rootKey.masterKey,
+  const wrapKeyHex = await decryptString(item.enc_item_key, rootKey.masterKey, item.uuid);
+  const wrapKey = await fromHex(wrapKeyHex);
+  const json = await decryptString(item.content, wrapKey, item.uuid);
+  const body = parseDecryptedContent<{ version?: string; itemsKey?: string }>(
+    json,
+    "items_key",
     item.uuid,
   );
-  const wrappingKey = await fromHex(wrappingKeyHex);
-
-  const contentJson = await decryptString(item.content, wrappingKey, item.uuid);
-  const content = parseDecryptedContent<{
-    version?: string;
-    itemsKey?: string;
-  }>(contentJson, "items_key", item.uuid);
-  if (content.version && content.version !== "004") {
-    throw new Error(`items_key has non-004 version: ${content.version}`);
+  if (body.version !== undefined && body.version !== PROTOCOL) {
+    throw new Error(`items_key has non-004 version: ${body.version}`);
   }
-  if (!content.itemsKey || !/^[0-9a-f]{64}$/i.test(content.itemsKey)) {
-    throw new Error(
-      `items_key content missing valid 'itemsKey' field for ${item.uuid}`,
-    );
+  const keyHex = body.itemsKey;
+  if (keyHex === undefined || !/^[0-9a-f]{64}$/i.test(keyHex)) {
+    throw new Error(`items_key content missing valid 'itemsKey' field for ${item.uuid}`);
   }
-  const itemsKey = await fromHex(content.itemsKey);
-  return { uuid: item.uuid, itemsKey, version: "004" };
+  return { uuid: item.uuid, itemsKey: await fromHex(keyHex), version: "004" };
 }
 
 export interface DecryptedNote {
@@ -260,37 +236,23 @@ export interface DecryptedNote {
   createdAt: string;
   updatedAt: string;
   trashed: boolean;
-  // Top-level `protected` on the note content — SN requires re-auth in the
-  // app before showing content. We surface this so the tool layer can refuse
-  // to leak it to an LLM context.
+  /** SN requires re-auth in the app before showing a protected note; kept out of AI context. */
   protected: boolean;
-  // Edit-lock under appData["org.standardnotes.sn"].locked — read-only flag,
-  // content stays readable, only writes are forbidden.
+  /** Edit lock from appData["org.standardnotes.sn"].locked: readable, never writable. */
   locked: boolean;
-  // SN sidebar state flags. Preserved through updates (encryptNote rebuilds
-  // the content object, so anything not carried here would be silently
-  // stripped on every MCP edit).
   archived: boolean;
   pinned: boolean;
   noteType: NoteType;
   updated_at_timestamp: number;
   created_at_timestamp: number;
-  // SN references on the note itself (NoteToNote links made in the app,
-  // and any future reference types). Re-emitted verbatim on every write so
-  // an MCP edit never strips links the user created in the SN app.
+  /** SN's own reference list (NoteToNote links and friends), re-emitted on every write. */
   references: TagReference[];
-  // Every other key of the decrypted content object (appData, editor
-  // settings, spellcheck, protected, …) minus the fields this server
-  // manages explicitly. Merged back on write so nothing we don't model is
-  // silently dropped.
+  /** Every content key this server does not model; merged back on write so edits never strip state. */
   extra: Record<string, unknown>;
 }
 
-/**
- * Content keys encryptNote manages itself. Everything else from the
- * decrypted content is preserved through `DecryptedNote.extra`.
- */
-const MANAGED_NOTE_KEYS = new Set([
+/** Content keys the encrypt/decrypt pair owns; everything else travels in `extra`. */
+const OWNED_NOTE_KEYS: ReadonlySet<string> = new Set([
   "title",
   "text",
   "noteType",
@@ -302,15 +264,38 @@ const MANAGED_NOTE_KEYS = new Set([
   "preview_html",
 ]);
 
+/** Plain object guard used for untrusted content fields. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Keep references that carry a uuid and a content type, verbatim. */
 function parseReferences(raw: unknown): TagReference[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(
-    (r): r is TagReference =>
-      typeof r === "object" &&
-      r !== null &&
-      typeof (r as TagReference).uuid === "string" &&
-      typeof (r as TagReference).content_type === "string",
+    (entry): entry is TagReference =>
+      isRecord(entry) && typeof entry.uuid === "string" && typeof entry.content_type === "string",
   );
+}
+
+/** Tag references are rebuilt from the three known fields only. */
+function parseTagReferences(raw: unknown): TagReference[] {
+  if (!Array.isArray(raw)) return [];
+  const kept: TagReference[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    if (typeof entry.uuid !== "string" || typeof entry.content_type !== "string") continue;
+    const ref: TagReference = { uuid: entry.uuid, content_type: entry.content_type };
+    if (typeof entry.reference_type === "string") ref.reference_type = entry.reference_type;
+    kept.push(ref);
+  }
+  return kept;
+}
+
+export interface EncryptedNotePayload {
+  content: string;
+  enc_item_key: string;
+  items_key_id: string;
 }
 
 export async function decryptNote(
@@ -318,25 +303,16 @@ export async function decryptNote(
   itemsKeyByUuid: Map<string, Uint8Array>,
 ): Promise<DecryptedNote> {
   const keyId = item.items_key_id;
-  if (!keyId) {
+  if (keyId === undefined || keyId === null || keyId === "") {
     throw new Error(`Note ${item.uuid} has no items_key_id`);
   }
   const itemsKey = itemsKeyByUuid.get(keyId);
-  if (!itemsKey) {
+  if (itemsKey === undefined) {
     throw new Error(`Unknown items_key ${keyId} for note ${item.uuid}`);
   }
-  const itemKeyHex = await decryptString(
-    item.enc_item_key,
-    itemsKey,
-    item.uuid,
-  );
-  const perItemKey = await fromHex(itemKeyHex);
-  const contentJson = await decryptString(
-    item.content,
-    perItemKey,
-    item.uuid,
-  );
-  const content = parseDecryptedContent<{
+  const perItemKey = await fromHex(await decryptString(item.enc_item_key, itemsKey, item.uuid));
+  const json = await decryptString(item.content, perItemKey, item.uuid);
+  const doc = parseDecryptedContent<{
     title?: string;
     text?: string;
     trashed?: boolean;
@@ -346,44 +322,52 @@ export async function decryptNote(
     appData?: Record<string, Record<string, unknown> | undefined>;
     noteType?: string;
     references?: unknown;
-  }>(contentJson, "note", item.uuid);
+  }>(json, "note", item.uuid);
+
   const extra: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(content as Record<string, unknown>)) {
-    if (!MANAGED_NOTE_KEYS.has(k)) extra[k] = v;
+  for (const [key, value] of Object.entries(doc as unknown as Record<string, unknown>)) {
+    if (!OWNED_NOTE_KEYS.has(key)) extra[key] = value;
   }
-  // SN stores the edit-lock under the appData domain "org.standardnotes.sn".
-  // Anything else (legacy keys, future extension points) we deliberately
-  // ignore here — the field is exposed only as a boolean to the tool layer.
-  const snAppData = content.appData?.["org.standardnotes.sn"];
-  const locked =
-    typeof snAppData === "object" &&
-    snAppData !== null &&
-    (snAppData as { locked?: unknown }).locked === true;
+  // The edit lock lives under the SN appData domain; other domains are not interpreted.
+  const snDomain = doc.appData?.[SN_APP_DOMAIN];
+  const locked = isRecord(snDomain) && snDomain["locked"] === true;
+
   return {
     uuid: item.uuid,
-    title: content.title ?? "",
-    text: content.text ?? "",
-    trashed: content.trashed === true,
-    protected: content.protected === true,
+    title: doc.title ?? "",
+    text: doc.text ?? "",
+    trashed: doc.trashed === true,
+    protected: doc.protected === true,
     locked,
-    archived: content.archived === true,
-    pinned: content.pinned === true,
-    noteType: (content.noteType as NoteType | undefined) ?? "plain-text",
+    archived: doc.archived === true,
+    pinned: doc.pinned === true,
+    noteType: (doc.noteType as NoteType | undefined) ?? "plain-text",
     createdAt: item.created_at ?? "",
     updatedAt: item.updated_at ?? "",
     created_at_timestamp: item.created_at_timestamp ?? 0,
     updated_at_timestamp: item.updated_at_timestamp ?? 0,
-    references: parseReferences(content.references),
+    references: parseReferences(doc.references),
     extra,
   };
 }
 
-export interface EncryptedNotePayload {
-  content: string;
-  enc_item_key: string;
-  items_key_id: string;
+const PREVIEW_LIMIT = 160;
+
+/** Rebuild appData keeping every domain, with SN's client_updated_at refreshed. */
+function withFreshTimestamp(appData: unknown): Record<string, unknown> {
+  const whole = isRecord(appData) ? appData : {};
+  const snPart = isRecord(whole[SN_APP_DOMAIN]) ? (whole[SN_APP_DOMAIN] as Record<string, unknown>) : {};
+  return {
+    ...whole,
+    [SN_APP_DOMAIN]: { ...snPart, client_updated_at: new Date().toISOString() },
+  };
 }
 
+/**
+ * Seal a note for sync. `itemsKey` is the vault items key (uuid + raw bytes).
+ * Flags that are false are left out of the content object, matching the
+ * official clients; unmodelled keys from the decrypted original ride along.
+ */
 export async function encryptNote(
   note: {
     uuid: string;
@@ -393,7 +377,7 @@ export async function encryptNote(
     archived?: boolean;
     pinned?: boolean;
     noteType?: NoteType;
-    /** Existing references to keep (edits). Omit/[] for new notes. */
+    /** References to keep (edits); omitted or [] for a new note. */
     references?: TagReference[];
     /** Unmodelled content keys from the decrypted original (edits). */
     extra?: Record<string, unknown>;
@@ -401,82 +385,42 @@ export async function encryptNote(
   itemsKey: { uuid: string; itemsKey: Uint8Array },
 ): Promise<EncryptedNotePayload> {
   const perItemKey = await generateItemsKeyRaw();
-  // AAD for items-key-encrypted payloads MUST be {u, v} only.
-  // `kp` is reserved for root-key-encrypted payloads (items_keys themselves).
-  // Including it here causes the SN app to fail AEAD verification and drop the note.
-  const aad = { u: note.uuid, v: "004" };
+  // Items sealed under an items key take exactly {u, v} as AAD; `kp` is only
+  // for items keys themselves and makes the official app drop the item.
+  const aad = { u: note.uuid, v: PROTOCOL };
 
-  const resolvedType = note.noteType ?? "plain-text";
-  // The editor that opens the note. An existing editorIdentifier (kept in
-  // `extra`) always wins, so edits never switch a note away from the editor
-  // the user chose: custom plugins (noteType "unknown"), Markdown Visual,
-  // checklists. Callers drop it from `extra` when the note type is changed
-  // on purpose. Otherwise the well-known editor for the type is used; for
-  // `rich-text` / `task` / `spreadsheet` / `authentication` none is set,
-  // since `noteType` is enough and a wrong identifier would mask the type.
-  const extraEditor = (note.extra ?? {}).editorIdentifier;
-  const editorIdentifier =
-    typeof extraEditor === "string" && extraEditor !== ""
-      ? extraEditor
-      : EDITOR_IDENTIFIERS[resolvedType];
-  const previewPlain =
-    resolvedType === "plain-text" || resolvedType === "markdown"
-      ? note.text.slice(0, 160)
-      : undefined;
-  // Start from the unmodelled keys of the original so edits never strip
-  // app state we don't manage, then lay the managed fields on top.
+  const noteType = note.noteType ?? "plain-text";
   const extra = note.extra ?? {};
-  const prevAppData =
-    typeof extra.appData === "object" && extra.appData !== null
-      ? (extra.appData as Record<string, unknown>)
-      : {};
-  const prevSnDomain =
-    typeof prevAppData[SN_APP_DOMAIN] === "object" &&
-    prevAppData[SN_APP_DOMAIN] !== null
-      ? (prevAppData[SN_APP_DOMAIN] as Record<string, unknown>)
-      : {};
-  const contentObj: Record<string, unknown> = {
+  // An existing editor choice (kept in extra) always wins over the type default.
+  const keptEditor = extra["editorIdentifier"];
+  const editor =
+    typeof keptEditor === "string" && keptEditor !== "" ? keptEditor : EDITOR_BY_TYPE[noteType];
+
+  const doc: Record<string, unknown> = {
     ...extra,
-    text: note.text,
     title: note.title,
-    noteType: resolvedType,
+    text: note.text,
+    noteType,
     references: note.references ?? [],
-    appData: {
-      ...prevAppData,
-      [SN_APP_DOMAIN]: {
-        ...prevSnDomain,
-        client_updated_at: new Date().toISOString(),
-      },
-    },
+    appData: withFreshTimestamp(extra["appData"]),
   };
-  if (editorIdentifier) contentObj.editorIdentifier = editorIdentifier;
-  if (previewPlain !== undefined) contentObj.preview_plain = previewPlain;
-  if (note.trashed) contentObj.trashed = true;
-  if (note.archived) contentObj.archived = true;
-  if (note.pinned) contentObj.pinned = true;
-  const contentJson = JSON.stringify(contentObj);
+  if (editor !== undefined) doc["editorIdentifier"] = editor;
+  if (noteType === "plain-text" || noteType === "markdown") {
+    doc["preview_plain"] = note.text.slice(0, PREVIEW_LIMIT);
+  }
+  if (note.trashed === true) doc["trashed"] = true;
+  if (note.archived === true) doc["archived"] = true;
+  if (note.pinned === true) doc["pinned"] = true;
 
-  const content = await encryptString(contentJson, perItemKey, aad);
-  const enc_item_key = await encryptString(
-    await toHex(perItemKey),
-    itemsKey.itemsKey,
-    aad,
-  );
-
-  return {
-    content,
-    enc_item_key,
-    items_key_id: itemsKey.uuid,
-  };
+  const content = await encryptString(JSON.stringify(doc), perItemKey, aad);
+  const enc_item_key = await encryptString(await toHex(perItemKey), itemsKey.itemsKey, aad);
+  return { content, enc_item_key, items_key_id: itemsKey.uuid };
 }
 
 export interface TagReference {
   uuid: string;
   content_type: string;
-  // Present on modern SN references (see standardnotes/app
-  // packages/models .../Reference/ContenteReferenceType.ts). The parent-of
-  // link uses `reference_type: "TagToParentTag"`. Legacy note-on-tag refs
-  // written by older clients have no `reference_type` at all.
+  /** e.g. "TagToParentTag" for a nested tag's parent; older references omit it. */
   reference_type?: string;
 }
 
@@ -495,50 +439,20 @@ export async function decryptTag(
   itemsKeyByUuid: Map<string, Uint8Array>,
 ): Promise<DecryptedTag> {
   const keyId = item.items_key_id;
-  if (!keyId) {
+  if (keyId === undefined || keyId === null || keyId === "") {
     throw new Error(`Tag ${item.uuid} has no items_key_id`);
   }
   const itemsKey = itemsKeyByUuid.get(keyId);
-  if (!itemsKey) {
+  if (itemsKey === undefined) {
     throw new Error(`Unknown items_key ${keyId} for tag ${item.uuid}`);
   }
-  const itemKeyHex = await decryptString(
-    item.enc_item_key,
-    itemsKey,
-    item.uuid,
-  );
-  const perItemKey = await fromHex(itemKeyHex);
-  const contentJson = await decryptString(
-    item.content,
-    perItemKey,
-    item.uuid,
-  );
-  const content = parseDecryptedContent<{
-    title?: string;
-    references?: Array<{
-      uuid?: string;
-      content_type?: string;
-      reference_type?: string;
-    }>;
-  }>(contentJson, "tag", item.uuid);
-  const references: TagReference[] = Array.isArray(content.references)
-    ? content.references
-        .filter(
-          (r): r is { uuid: string; content_type: string; reference_type?: string } =>
-            typeof r?.uuid === "string" && typeof r?.content_type === "string",
-        )
-        .map((r) => {
-          const out: TagReference = { uuid: r.uuid, content_type: r.content_type };
-          if (typeof r.reference_type === "string") {
-            out.reference_type = r.reference_type;
-          }
-          return out;
-        })
-    : [];
+  const perItemKey = await fromHex(await decryptString(item.enc_item_key, itemsKey, item.uuid));
+  const json = await decryptString(item.content, perItemKey, item.uuid);
+  const doc = parseDecryptedContent<{ title?: string; references?: unknown }>(json, "tag", item.uuid);
   return {
     uuid: item.uuid,
-    title: content.title ?? "",
-    references,
+    title: doc.title ?? "",
+    references: parseTagReferences(doc.references),
     createdAt: item.created_at ?? "",
     updatedAt: item.updated_at ?? "",
     created_at_timestamp: item.created_at_timestamp ?? 0,
@@ -553,59 +467,37 @@ export interface EncryptedTagPayload {
 }
 
 export async function encryptTag(
-  tag: {
-    uuid: string;
-    title: string;
-    references: TagReference[];
-  },
+  tag: { uuid: string; title: string; references: TagReference[] },
   itemsKey: { uuid: string; itemsKey: Uint8Array },
 ): Promise<EncryptedTagPayload> {
   const perItemKey = await generateItemsKeyRaw();
-  // Same AAD rule as notes: {u, v} only. `kp` would cause the official app
-  // to drop the item silently (see project memory "SN 004 AAD rule").
-  const aad = { u: tag.uuid, v: "004" };
-
-  const contentObj: Record<string, unknown> = {
+  // Same AAD rule as notes: {u, v} only, or the official app discards the item.
+  const aad = { u: tag.uuid, v: PROTOCOL };
+  const doc = {
     title: tag.title,
     references: tag.references,
-    appData: {
-      [SN_APP_DOMAIN]: {
-        client_updated_at: new Date().toISOString(),
-      },
-    },
+    appData: { [SN_APP_DOMAIN]: { client_updated_at: new Date().toISOString() } },
   };
-  const contentJson = JSON.stringify(contentObj);
-
-  const content = await encryptString(contentJson, perItemKey, aad);
-  const enc_item_key = await encryptString(
-    await toHex(perItemKey),
-    itemsKey.itemsKey,
-    aad,
-  );
-
-  return {
-    content,
-    enc_item_key,
-    items_key_id: itemsKey.uuid,
-  };
+  const content = await encryptString(JSON.stringify(doc), perItemKey, aad);
+  const enc_item_key = await encryptString(await toHex(perItemKey), itemsKey.itemsKey, aad);
+  return { content, enc_item_key, items_key_id: itemsKey.uuid };
 }
 
+/**
+ * Super notes store a Lexical document as JSON. Plain text handed to a Super
+ * note is wrapped in the minimal root > paragraph > text document the editor
+ * accepts; text that already is such a document passes through untouched.
+ */
 export function normalizeSuperText(text: string): string {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(text);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      "root" in parsed &&
-      (parsed as { root?: unknown }).root &&
-      typeof (parsed as { root: unknown }).root === "object" &&
-      (parsed as { root: { type?: unknown } }).root.type === "root" &&
-      Array.isArray((parsed as { root: { children?: unknown } }).root.children)
-    ) {
-      return text;
-    }
+    parsed = JSON.parse(text);
   } catch {
-    // fall through to wrap
+    parsed = undefined;
+  }
+  const root = isRecord(parsed) && isRecord(parsed["root"]) ? parsed["root"] : undefined;
+  if (root !== undefined && root["type"] === "root" && Array.isArray(root["children"])) {
+    return text;
   }
   return JSON.stringify({
     root: {
@@ -637,4 +529,3 @@ export function normalizeSuperText(text: string): string {
     },
   });
 }
-

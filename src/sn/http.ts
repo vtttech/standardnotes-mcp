@@ -5,84 +5,26 @@ import { logger } from "../security/logger.js";
 import { redactString } from "../security/redact.js";
 import type { KeyParams004 } from "./protocol004.js";
 
-const require = createRequire(import.meta.url);
-const { version: PKG_VERSION } = require("../../package.json") as {
-  version: string;
-};
+const requireJson = createRequire(import.meta.url);
+const { version: PKG_VERSION } = requireJson("../../package.json") as { version: string };
 
-// Do NOT spoof a browser User-Agent. Between v0.3.2 (2026-02) and v0.5.0
-// (2026-07) we sent a Chrome UA + Origin/Referer to slip past Cloudflare's
-// JS challenge, and it worked. It stopped working around 2026-08: CF now
-// scores "claims to be Chrome but has a non-browser TLS fingerprint" as
-// impersonation and challenges HARDER — HTTP 403, `cf-mitigated: challenge`.
-// An honest UA that identifies the project passes cleanly on the same edge
-// (see issue #6, reproduced from a residential IP on 2026-08-04).
-//
-// If login ever returns "Non-JSON response ... Just a moment ...", the fix
-// is NOT to reintroduce browser spoofing — that direction is closed. Check
-// first that api.standardnotes.com hasn't added a new gate (e.g. requiring
-// a header we're not sending, or a stricter version floor in X-SNJS-Version
-// / X-Application-Version) by comparing against upstream github.com/
-// jonhadfield/gosn-v2 (common/client_headers.go).
-const HONEST_UA = `standardnotes-mcp/${PKG_VERSION}`;
-const X_CLIENT = HONEST_UA;
+/**
+ * Request identity. A browser-looking User-Agent now backfires: Cloudflare
+ * treats "claims Chrome but has a server TLS fingerprint" as impersonation and
+ * challenges harder, while an honest UA naming this project passes the same
+ * edge (issue #6). Keep it truthful.
+ */
+const CLIENT_NAME = `standardnotes-mcp/${PKG_VERSION}`;
 
-// Standard Notes' api-gateway (since ~2026-05) rejects any request missing
-// these two version headers with HTTP 400 "Your client version is no longer
-// supported. Please update Standard Notes to the latest version." The gateway
-// gates on these headers — NOT on the body `api` field. Bump them when the
-// gateway raises its floor again (symptom: login suddenly 400s with that exact
-// message). Current accepted values tracked upstream by github.com/jonhadfield/
-// gosn-v2 (common/client_headers.go), which hit the same wall.
+// The api-gateway rejects requests missing these version headers with HTTP 400
+// "your client version is no longer supported". It gates on the headers, not
+// the body `api` field. Raise them together when the gateway raises its floor.
 const SNJS_VERSION = "2.211.7";
 const APP_VERSION = "Desktop-3.201.27";
 
 export interface HttpConfig {
   serverUrl: string;
   authToken?: string;
-}
-
-let dispatcher: Dispatcher | undefined;
-let dispatcherInitialized = false;
-
-// Cloudflare in front of api.standardnotes.com flags HTTP/1.1 clients as bots
-// regardless of headers — modern browsers/curl negotiate h2. Node's fetch
-// defaults to h1.1, which fails the JS challenge. allowH2 makes undici
-// negotiate ALPN h2 with the server, falling back to h1.1 if unsupported
-// (so self-hosted servers without h2 still work).
-function getDispatcher(): Dispatcher {
-  if (dispatcherInitialized && dispatcher) return dispatcher;
-  dispatcherInitialized = true;
-
-  const expected = process.env.SN_CERT_FINGERPRINT;
-  const agentOpts: ConstructorParameters<typeof Agent>[0] = { allowH2: true };
-
-  if (expected) {
-    const expectedNorm = expected.replace(/:/g, "").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(expectedNorm)) {
-      throw new Error(
-        "SN_CERT_FINGERPRINT must be a SHA-256 fingerprint (64 hex chars, colons optional)",
-      );
-    }
-    agentOpts.connect = {
-      checkServerIdentity: (_host, cert) => {
-        const got = (cert.fingerprint256 ?? "")
-          .replace(/:/g, "")
-          .toLowerCase();
-        if (got !== expectedNorm) {
-          return new Error(
-            `TLS cert pinning mismatch: server presented fingerprint ` +
-              `${got || "<missing>"} but SN_CERT_FINGERPRINT expects ${expectedNorm}`,
-          );
-        }
-        return undefined;
-      },
-    };
-    logger.info("TLS cert pinning enabled via SN_CERT_FINGERPRINT");
-  }
-
-  dispatcher = new Agent(agentOpts);
-  return dispatcher;
 }
 
 export interface LoginParamsResponse {
@@ -126,38 +68,43 @@ export interface SyncResponse {
   sync_token: string;
   cursor_token?: string;
   integrity_hash?: string;
-  /** Envelope metadata the api-gateway attaches (account roles etc.). */
+  /** The api-gateway's envelope metadata (account roles, files server). */
   meta?: ResponseMeta;
 }
 
 /**
- * The `meta` block SN's api-gateway attaches to authenticated responses
- * (standardnotes/server packages/api-gateway HttpServiceProxy). `roles`
- * is how official clients learn the account's plan: CORE_USER for free,
- * PLUS_USER / PRO_USER for paid. Read-only — we never send it back.
+ * The `meta` block the api-gateway attaches to authenticated responses. Its
+ * `auth.roles` tells the account plan: CORE_USER free, PLUS_USER/PRO_USER paid.
+ * Read-only; we never echo it back.
  */
 export interface ResponseMeta {
   auth?: { userUuid?: string; roles?: Array<{ uuid?: string; name: string }> };
   server?: { filesServerUrl?: string };
 }
 
+/** Reduce the gateway's `meta` to the fields we actually read. */
 export function parseResponseMeta(raw: unknown): ResponseMeta | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
-  const r = raw as Record<string, unknown>;
+  const root = raw as Record<string, unknown>;
   const out: ResponseMeta = {};
-  const auth = r.auth as Record<string, unknown> | undefined;
-  if (auth && typeof auth === "object" && Array.isArray(auth.roles)) {
-    out.auth = {
-      roles: auth.roles
-        .filter(
-          (x): x is { name: string } =>
-            typeof x === "object" && x !== null && typeof (x as { name?: unknown }).name === "string",
-        )
-        .map((x) => ({ name: x.name })),
-    };
+
+  const auth = root.auth as Record<string, unknown> | undefined;
+  if (auth !== undefined && typeof auth === "object" && Array.isArray(auth.roles)) {
+    const roles: Array<{ name: string }> = [];
+    for (const role of auth.roles) {
+      if (
+        typeof role === "object" &&
+        role !== null &&
+        typeof (role as { name?: unknown }).name === "string"
+      ) {
+        roles.push({ name: (role as { name: string }).name });
+      }
+    }
+    out.auth = { roles };
   }
-  const server = r.server as Record<string, unknown> | undefined;
-  if (server && typeof server === "object" && typeof server.filesServerUrl === "string") {
+
+  const server = root.server as Record<string, unknown> | undefined;
+  if (server !== undefined && typeof server === "object" && typeof server.filesServerUrl === "string") {
     out.server = { filesServerUrl: server.filesServerUrl };
   }
   return out;
@@ -168,24 +115,18 @@ export interface MfaRequiredError extends Error {
   mfaKey: string;
 }
 
-/**
- * How long one request may take. Without a limit, a Standard Notes outage
- * that accepts the connection but never answers would hang the AI's tool
- * call (and server startup) indefinitely.
- */
+/** Upper bound on a single request, so an outage cannot hang a tool call forever. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
- * Whether an error means Standard Notes couldn't be reached or answered
- * with a server-side failure (5xx, timeout, network error), as opposed to
- * refusing the request. These are worth retrying later; nothing about the
- * request itself was wrong.
+ * True when the failure is on Standard Notes' side (5xx, timeout, network
+ * error) rather than the request being refused â€” worth retrying later.
  */
 export function isUnavailable(err: unknown): boolean {
   if (err instanceof SnApiError) return err.status >= 500;
   if (!(err instanceof Error)) return false;
   if (err.name === "TimeoutError" || err.name === "AbortError") return true;
-  // undici reports network failures (DNS, refused, reset) as TypeError "fetch failed".
+  // undici reports DNS/refused/reset failures as TypeError "fetch failed".
   return err instanceof TypeError && /fetch failed/i.test(err.message);
 }
 
@@ -209,176 +150,192 @@ interface SnError {
 
 interface SnEnvelope<T> {
   meta?: unknown;
-  // Auth endpoints (/v2/login, /v2/login-params) return errors at the top
-  // level; the sync/items endpoints nest them under `data`. Accept both.
+  // Auth endpoints put the error at the top level; sync endpoints nest it
+  // under `data`. Accept both.
   error?: SnError;
   data?: (T & { error?: SnError }) | undefined;
 }
 
-async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
-  return (await snFetchWithMeta<T>(url, init)).data;
-}
+// Cloudflare fronting api.standardnotes.com scores plain HTTP/1.1 as a bot;
+// negotiating ALPN h2 (falling back to h1.1 for self-hosted servers) passes it.
+let sharedDispatcher: Dispatcher | undefined;
+let dispatcherBuilt = false;
 
-async function snFetchWithMeta<T>(
-  url: string,
-  init: RequestInit,
-): Promise<{ data: T; meta: ResponseMeta | undefined }> {
-  const headers = new Headers(init.headers);
-  // Honest UA (see HONEST_UA declaration above). Do NOT reintroduce
-  // browser-UA spoofing here — Cloudflare now challenges impersonators
-  // harder than honest non-browser clients.
-  if (!headers.has("User-Agent")) headers.set("User-Agent", HONEST_UA);
-  if (!headers.has("X-Client")) headers.set("X-Client", X_CLIENT);
-  // Required by the SN api-gateway (see SNJS_VERSION / APP_VERSION above).
-  if (!headers.has("X-SNJS-Version")) {
-    headers.set("X-SNJS-Version", SNJS_VERSION);
-  }
-  if (!headers.has("X-Application-Version")) {
-    headers.set("X-Application-Version", APP_VERSION);
-  }
-  if (!headers.has("Accept")) {
-    headers.set("Accept", "application/json, text/plain, */*");
-  }
-  if (!headers.has("Accept-Language")) {
-    headers.set("Accept-Language", "en-US,en;q=0.9");
-  }
-  const finalInit = {
-    ...init,
-    headers,
-    dispatcher: getDispatcher(),
-    signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  };
-  // Two-step cast via unknown: @types/node ≥26 makes DOM Headers extend
-  // SpecIterableIterator (with .map/.filter/.take/.drop), while undici's own
-  // Headers type is still the older shape. TS then rejects a direct
-  // `finalInit as Parameters<typeof fetch>[1]` cast even though the runtime
-  // shapes are compatible. `as unknown as` is the standard escape hatch
-  // sanctioned by the TS diagnostic ("If this was intentional, convert the
-  // expression to 'unknown' first.").
-  const res = await fetch(
-    url,
-    finalInit as unknown as Parameters<typeof fetch>[1],
-  );
-  if (res.status === 429) {
-    const retryAfter = res.headers.get("retry-after");
-    const hint = retryAfter ? ` Retry after ${retryAfter}s.` : "";
-    throw new SnApiError(
-      `Rate limited by Standard Notes server (HTTP 429).${hint} ` +
-        `Wait before retrying — do not loop.`,
-      "rate-limited",
-      429,
-      retryAfter ? { retryAfter } : undefined,
-    );
-  }
-  const text = await res.text();
-  let body: SnEnvelope<T>;
-  try {
-    body = text ? (JSON.parse(text) as SnEnvelope<T>) : {};
-  } catch {
-    const snippet = redactString(text.slice(0, 200))
-      .replace(/\s+/g, " ")
-      .trim();
-    // An SnApiError so the status travels with it: a 5xx page from a proxy
-    // (Cloudflare, the SN gateway) means Standard Notes is unavailable.
-    throw new SnApiError(
-      `Non-JSON response from ${url} (status ${res.status})` +
-        (snippet ? `: ${snippet}` : ""),
-      undefined,
-      res.status,
-      undefined,
-    );
-  }
-  const data = body.data as SnEnvelope<T>["data"];
-  // SN puts the error at the top level on auth endpoints, under `data` on sync.
-  const err = body.error ?? data?.error;
-  if (!res.ok || err) {
-    let message = err?.message ?? `HTTP ${res.status}`;
-    // No structured message (unknown shape, or an error object without one):
-    // attach a redacted snippet of the raw body so the failure is diagnosable
-    // instead of an opaque "HTTP 400".
-    if (!err?.message) {
-      const snippet = redactString(text.slice(0, 200))
-        .replace(/\s+/g, " ")
-        .trim();
-      if (snippet && snippet !== "{}") message += `: ${snippet}`;
+function requestDispatcher(): Dispatcher {
+  if (dispatcherBuilt && sharedDispatcher !== undefined) return sharedDispatcher;
+  dispatcherBuilt = true;
+
+  const agentOptions: ConstructorParameters<typeof Agent>[0] = { allowH2: true };
+  const fingerprint = process.env.SN_CERT_FINGERPRINT;
+  if (fingerprint !== undefined) {
+    const want = fingerprint.replace(/:/g, "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want)) {
+      throw new Error(
+        "SN_CERT_FINGERPRINT must be a SHA-256 fingerprint (64 hex chars, colons optional)",
+      );
     }
-    throw new SnApiError(message, err?.tag, res.status, err?.payload);
+    agentOptions.connect = {
+      checkServerIdentity: (_host, certificate) => {
+        const have = (certificate.fingerprint256 ?? "").replace(/:/g, "").toLowerCase();
+        if (have !== want) {
+          return new Error(
+            `TLS cert pinning mismatch: server presented fingerprint ` +
+              `${have || "<missing>"} but SN_CERT_FINGERPRINT expects ${want}`,
+          );
+        }
+        return undefined;
+      },
+    };
+    logger.info("TLS cert pinning enabled via SN_CERT_FINGERPRINT");
   }
-  return { data: (data ?? ({} as T)) as T, meta: parseResponseMeta(body.meta) };
+
+  sharedDispatcher = new Agent(agentOptions);
+  return sharedDispatcher;
 }
 
-// ----- PKCE helpers (Standard Notes custom flavor — NOT RFC 7636) -----
-//
-// verifier  = hex(32 random bytes) — 64 lowercase hex chars
-// challenge = base64url_nopad( utf8( hex(sha256( utf8(verifier) )) ) )
-// The server stores the challenge during /v2/login-params, then recomputes
-// from the submitted verifier on /v2/login.
+// ----- PKCE helpers (Standard Notes' own flavour, not RFC 7636) -----
+// verifier  = 64 lowercase hex chars (32 random bytes)
+// challenge = base64url without padding of the hex SHA-256 of the verifier
 
 export function generateCodeVerifier(): string {
   return randomBytes(32).toString("hex");
 }
 
 export function computeCodeChallenge(verifier: string): string {
-  const shaHex = createHash("sha256").update(verifier, "utf8").digest("hex");
-  return Buffer.from(shaHex, "utf8").toString("base64url");
+  const digest = createHash("sha256").update(verifier, "utf8").digest("hex");
+  return Buffer.from(digest, "utf8").toString("base64url");
 }
 
-// ----- Auth endpoints -----
+/** Apply the default identity + version headers without stomping caller overrides. */
+function withDefaultHeaders(base: Headers): Headers {
+  const headers = new Headers(base);
+  if (!headers.has("User-Agent")) headers.set("User-Agent", CLIENT_NAME);
+  if (!headers.has("X-Client")) headers.set("X-Client", CLIENT_NAME);
+  if (!headers.has("X-SNJS-Version")) headers.set("X-SNJS-Version", SNJS_VERSION);
+  if (!headers.has("X-Application-Version")) headers.set("X-Application-Version", APP_VERSION);
+  if (!headers.has("Accept")) headers.set("Accept", "application/json, text/plain, */*");
+  if (!headers.has("Accept-Language")) headers.set("Accept-Language", "en-US,en;q=0.9");
+  return headers;
+}
 
+async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
+  return (await snFetchWithMeta<T>(url, init)).data;
+}
+
+function collapseWhitespace(text: string): string {
+  return redactString(text.slice(0, 200)).replace(/\s+/g, " ").trim();
+}
+
+async function snFetchWithMeta<T>(
+  url: string,
+  init: RequestInit,
+): Promise<{ data: T; meta: ResponseMeta | undefined }> {
+  const request = {
+    ...init,
+    headers: withDefaultHeaders(new Headers(init.headers)),
+    dispatcher: requestDispatcher(),
+    signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  };
+
+  // The runtime shapes of DOM Headers and undici's Headers are compatible, but
+  // @types/node >= 26 and undici's own types disagree; the unknown hop is the
+  // sanctioned escape hatch.
+  const response = await fetch(url, request as unknown as Parameters<typeof fetch>[1]);
+
+  if (response.status === 429) {
+    const retryAfter = response.headers.get("retry-after");
+    const hint = retryAfter !== null ? ` Retry after ${retryAfter}s.` : "";
+    throw new SnApiError(
+      `Rate limited by Standard Notes server (HTTP 429).${hint} Wait before retrying â€” do not loop.`,
+      "rate-limited",
+      429,
+      retryAfter !== null ? { retryAfter } : undefined,
+    );
+  }
+
+  const text = await response.text();
+  let envelope: SnEnvelope<T>;
+  try {
+    envelope = text ? (JSON.parse(text) as SnEnvelope<T>) : {};
+  } catch {
+    const snippet = collapseWhitespace(text);
+    throw new SnApiError(
+      `Non-JSON response from ${url} (status ${response.status})` +
+        (snippet ? `: ${snippet}` : ""),
+      undefined,
+      response.status,
+      undefined,
+    );
+  }
+
+  const data = envelope.data;
+  const error = envelope.error ?? data?.error;
+  if (!response.ok || error !== undefined) {
+    let message = error?.message ?? `HTTP ${response.status}`;
+    if (error?.message === undefined) {
+      const snippet = collapseWhitespace(text);
+      if (snippet && snippet !== "{}") message += `: ${snippet}`;
+    }
+    throw new SnApiError(message, error?.tag, response.status, error?.payload);
+  }
+
+  return { data: (data ?? ({} as T)) as T, meta: parseResponseMeta(envelope.meta) };
+}
+
+// ----- Authentication endpoints -----
+
+/**
+ * Fetch the account's key params (and, when extraBody carries an MFA code,
+ * the MFA-verified params). On an account with two-factor auth the server
+ * verifies the code inside this handler, so a retry re-posts here with
+ * `{ [mfa_key]: code }`, not to /v2/login.
+ */
 export async function getLoginParams(
   cfg: HttpConfig,
   email: string,
   codeChallenge: string,
-  // Server-side, MFA is verified inside the /v2/login-params handler
-  // (BaseAuthController.pkceParams calls verifyMFA before returning key
-  // params), NOT inside /v2/login. So on an mfa-required failure the client
-  // must re-call THIS endpoint with `{ [mfa_key]: code }` in the body — that
-  // is what `extraBody` carries. Empty/omitted = first attempt.
   extraBody?: Record<string, string>,
 ): Promise<LoginParamsResponse> {
-  const body = await snFetch<LoginParamsResponse>(
-    `${cfg.serverUrl}/v2/login-params`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        email,
-        api: "20200115",
-        code_challenge: codeChallenge,
-        ...extraBody,
-      }),
-    },
-  );
-  if (body.version !== "004" || !body.pw_nonce || !body.identifier) {
+  const params = await snFetch<LoginParamsResponse>(`${cfg.serverUrl}/v2/login-params`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email,
+      api: "20200115",
+      code_challenge: codeChallenge,
+      ...extraBody,
+    }),
+  });
+  if (params.version !== "004" || !params.pw_nonce || !params.identifier) {
     throw new Error(
       "Account is not on protocol 004 or server returned unexpected shape. " +
         "Upgrade via the Standard Notes app and retry.",
     );
   }
-  return body;
+  return params;
 }
 
+/**
+ * Exchange the derived server password + PKCE verifier for a session.
+ * MFA is not re-checked here (the gateway already verified it during
+ * /v2/login-params), so the request carries no MFA field.
+ */
 export async function login(
   cfg: HttpConfig,
   email: string,
   serverPassword: string,
   codeVerifier: string,
 ): Promise<LoginResponse> {
-  // The server does NOT re-verify MFA at /v2/login (pkceSignIn skips
-  // verifyMFA — see BaseAuthController). MFA is gated upstream at
-  // /v2/login-params; once we've cleared it there, this call carries no
-  // MFA payload.
-  const payload: Record<string, unknown> = {
-    email,
-    password: serverPassword,
-    code_verifier: codeVerifier,
-    api: "20200115",
-    ephemeral: false,
-  };
   return snFetch<LoginResponse>(`${cfg.serverUrl}/v2/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      email,
+      password: serverPassword,
+      code_verifier: codeVerifier,
+      api: "20200115",
+      ephemeral: false,
+    }),
   });
 }
 
@@ -396,10 +353,10 @@ export async function sync(
     limit: params.limit ?? 150,
     items: params.items ?? [],
   };
-  if (params.syncToken) payload["sync_token"] = params.syncToken;
-  if (params.cursorToken) payload["cursor_token"] = params.cursorToken;
+  if (params.syncToken !== undefined) payload.sync_token = params.syncToken;
+  if (params.cursorToken !== undefined) payload.cursor_token = params.cursorToken;
 
-  const { data: res, meta } = await snFetchWithMeta<SyncResponse>(`${cfg.serverUrl}/v1/items`, {
+  const { data: page, meta } = await snFetchWithMeta<SyncResponse>(`${cfg.serverUrl}/v1/items`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -407,18 +364,20 @@ export async function sync(
     },
     body: JSON.stringify(payload),
   });
+
   logger.debug("sync page", {
-    retrieved: res.retrieved_items?.length ?? 0,
-    saved: res.saved_items?.length ?? 0,
-    hasCursor: Boolean(res.cursor_token),
+    retrieved: page.retrieved_items?.length ?? 0,
+    saved: page.saved_items?.length ?? 0,
+    hasCursor: Boolean(page.cursor_token),
   });
+
   return {
-    retrieved_items: res.retrieved_items ?? [],
-    saved_items: res.saved_items ?? [],
-    conflicts: res.conflicts ?? [],
-    sync_token: res.sync_token,
-    cursor_token: res.cursor_token,
-    integrity_hash: res.integrity_hash,
+    retrieved_items: page.retrieved_items ?? [],
+    saved_items: page.saved_items ?? [],
+    conflicts: page.conflicts ?? [],
+    sync_token: page.sync_token,
+    cursor_token: page.cursor_token,
+    integrity_hash: page.integrity_hash,
     meta,
   };
 }
@@ -441,6 +400,8 @@ export async function refreshSession(
     }),
   });
 }
+
+// ----- Revisions -----
 
 export interface RevisionMeta {
   uuid: string;
@@ -467,10 +428,7 @@ export async function listRevisions(
 ): Promise<RevisionMeta[]> {
   const res = await snFetch<{ revisions?: RevisionMeta[] }>(
     `${cfg.serverUrl}/v2/items/${itemUuid}/revisions`,
-    {
-      method: "GET",
-      headers: { Authorization: `Bearer ${cfg.authToken}` },
-    },
+    { method: "GET", headers: { Authorization: `Bearer ${cfg.authToken}` } },
   );
   return res.revisions ?? [];
 }
@@ -482,10 +440,7 @@ export async function getRevision(
 ): Promise<RevisionPayload> {
   const res = await snFetch<{ revision: RevisionPayload }>(
     `${cfg.serverUrl}/v2/items/${itemUuid}/revisions/${revisionUuid}`,
-    {
-      method: "GET",
-      headers: { Authorization: `Bearer ${cfg.authToken}` },
-    },
+    { method: "GET", headers: { Authorization: `Bearer ${cfg.authToken}` } },
   );
   return res.revision;
 }

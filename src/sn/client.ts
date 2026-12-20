@@ -44,11 +44,7 @@ import { isToolError, ToolError } from "../security/errors.js";
 import { assertSafeRegex } from "../security/regex.js";
 import { continuesBlock, getSectionBody, insertIntoSection, outline } from "./markdownSections.js";
 import { searchDecryptedNotes } from "./search.js";
-import {
-  evaluatePredicate,
-  isPredicateJson,
-  notePredicateTarget,
-} from "./predicates.js";
+import { evaluatePredicate, isPredicateJson, notePredicateTarget } from "./predicates.js";
 import {
   resolveScope,
   scopeAllows,
@@ -78,18 +74,15 @@ import {
   type Entitlement,
 } from "./entitlement.js";
 
-/** A template as notes_create_from_template sees it (see getTemplate). */
+/** What notes_create_from_template needs from one template note (see getTemplate). */
 export interface TemplateNote {
   uuid: string;
   title: string;
   text: string;
   noteType: NoteType;
-  /**
-   * The plugin editor the template lives in (e.g. frontmatter-md-editor), so a
-   * note created from it opens in the same one. Absent for type-only templates.
-   */
+  /** The plugin editor the template lives in (e.g. frontmatter-md-editor). */
   editor?: string;
-  /** The template's folders this client can see; empty when none. */
+  /** Folders this client can see; empty when there are none. */
   visibleTagUuids: string[];
 }
 
@@ -99,11 +92,10 @@ export interface SnClient {
     offset: number;
     includeTrashed: boolean;
     tag?: string;
-    // When filtering by tag, also match notes tagged with any descendant
-    // (SN sidebar "folder" behavior). Off by default so existing callers
-    // keep the strict direct-tag semantics.
+    // With a tag filter, also match notes under descendant folders (SN
+    // sidebar "folder" behaviour). Off unless the caller opts in.
     includeDescendants?: boolean;
-    /** false = leave `preview` out of each row (bulk listings). Default true. */
+    /** false drops `preview` from every row (bulk listings). Default true. */
     preview?: boolean;
   }): Promise<NoteSummary[]>;
   stats(): Promise<VaultStats>;
@@ -122,7 +114,6 @@ export interface SnClient {
       title: string;
       text: string;
       noteType?: NoteType;
-      /** Open the new note in this plugin editor (paid plans only). */
       editor?: string;
       tags?: string[];
     }>,
@@ -172,9 +163,7 @@ export interface SnClient {
     replacements: ReplacementSpec[];
   }): Promise<ReplaceInResult>;
   getSection(noteUuid: string, sectionPath: string): Promise<string>;
-  getOutline(
-    noteUuid: string,
-  ): Promise<Array<{ level: number; title: string; path: string[] }>>;
+  getOutline(noteUuid: string): Promise<Array<{ level: number; title: string; path: string[] }>>;
   updateFrontmatter(input: {
     uuid: string;
     operation: "set" | "delete";
@@ -185,23 +174,13 @@ export interface SnClient {
   listTags(): Promise<TagSummary[]>;
   getTag(uuid: string): Promise<Tag | null>;
   createTag(input: { title: string; parent?: string }): Promise<string>;
-  // `parent`: undefined = leave the parent link alone;
-  //          string   = re-parent under that tag UUID;
-  //          null     = move the tag back to the top level.
-  updateTag(input: {
-    uuid: string;
-    title?: string;
-    parent?: string | null;
-  }): Promise<void>;
+  // parent: undefined = keep the link; string = re-parent; null = top level.
+  updateTag(input: { uuid: string; title?: string; parent?: string | null }): Promise<void>;
   deleteTag(uuid: string): Promise<void>;
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
   listNoteRevisions(noteUuid: string): Promise<
-    Array<{
-      uuid: string;
-      createdAt: string;
-      updatedAt: string;
-    }>
+    Array<{ uuid: string; createdAt: string; updatedAt: string }>
   >;
   getNoteRevision(
     noteUuid: string,
@@ -214,33 +193,17 @@ export interface SnClient {
     noteType: NoteType;
     revisionCreatedAt: string;
   }>;
-  restoreNoteRevision(
-    noteUuid: string,
-    revisionUuid: string,
-  ): Promise<SizeDelta>;
-  listNotesCreatedBetween(
-    startMs: number,
-    endMs: number,
-  ): Promise<NoteSummary[]>;
+  restoreNoteRevision(noteUuid: string, revisionUuid: string): Promise<SizeDelta>;
+  listNotesCreatedBetween(startMs: number, endMs: number): Promise<NoteSummary[]>;
   listTasks(opts: {
     includeDone: boolean;
     tag?: string;
     noteUuid?: string;
     limit: number;
   }): Promise<
-    Array<{
-      noteUuid: string;
-      noteTitle: string;
-      line: number;
-      text: string;
-      done: boolean;
-    }>
+    Array<{ noteUuid: string; noteTitle: string; line: number; text: string; done: boolean }>
   >;
-  toggleTask(
-    noteUuid: string,
-    line: number,
-    done: boolean,
-  ): Promise<SizeDelta>;
+  toggleTask(noteUuid: string, line: number, done: boolean): Promise<SizeDelta>;
   runPredicateQuery(
     predicate: unknown,
     opts: { limit: number; offset: number; preview?: boolean },
@@ -251,44 +214,24 @@ export interface SnClient {
   /** uuids of the visible tags a visible note is filed under. */
   getNoteTagUuids(uuid: string): Promise<string[]>;
   /**
-   * Notes filed under the templates folder: every tag whose uuid or title
-   * matches `tag`, at any depth, plus its subfolders. Unlike a normal tag
-   * filter, the folder itself may sit outside SN_READ_TAGS (on a free plan
-   * "Templates" cannot be nested under the scope root). By default only
-   * notes this client can already see are returned. With `shared`
-   * (SN_SHARED_TEMPLATES) templates outside SN_READ_TAGS are included too.
-   * Either way, denied folders and `ai: no-access` notes never appear, and
-   * trashed notes are skipped. null when no folder matches.
+   * Notes under the templates folder: every tag whose uuid or title matches
+   * `tag`, at any depth, plus subfolders. By default only notes this client
+   * can already see; `shared` (SN_SHARED_TEMPLATES) includes templates
+   * outside SN_READ_TAGS too. Denied folders and `ai: no-access` notes never
+   * appear; trashed notes are skipped. null when nothing matches.
    */
   listTemplateNotes(tag: string, opts?: { shared?: boolean }): Promise<NoteSummary[] | null>;
-  /**
-   * One template from that same set, for notes_create_from_template: just
-   * what rendering needs, plus the template's folders this client can see
-   * (empty for a shared template outside its scope). Never exposes the
-   * template to any other tool, and nothing here can write to it. null when
-   * the note is not in the set.
-   */
-  getTemplate(
-    tag: string,
-    uuid: string,
-    opts?: { shared?: boolean },
-  ): Promise<TemplateNote | null>;
-  /**
-   * uuids of the SN_READ_TAGS roots that resolved, or null when no
-   * allowlist is configured. Lets a tool file a new note inside the scope
-   * when it has no other in-scope folder to use.
-   */
+  /** One template from that set, for notes_create_from_template. */
+  getTemplate(tag: string, uuid: string, opts?: { shared?: boolean }): Promise<TemplateNote | null>;
+  /** uuids of the SN_READ_TAGS roots that resolved, or null without an allowlist. */
   scopeRootUuids(): string[] | null;
-  /** How each SN_READ_TAGS / SN_DENY_TAGS entry resolved against the vault. */
+  /** How each SN_READ_TAGS / SN_DENY_TAGS entry resolved. */
   scopeReport(): ScopeReport | null;
-  /** Whether the vault has been loaded (false while Standard Notes was unreachable at startup). */
+  /** Whether the vault has loaded (false while Standard Notes was unreachable at startup). */
   ready(): boolean;
   /** Outgoing links, backlinks and unresolved [[wikilinks]] of one note. */
   getLinks(uuid: string): Promise<NoteLinks>;
-  /**
-   * Link `uuid` → `target`: a [[wikilink]] in the text (plain-text and
-   * markdown notes, every plan) plus a native SN link on paid plans.
-   */
+  /** Link `uuid` â†’ `target`: a [[wikilink]] plus a native SN link on paid plans. */
   linkNotes(input: {
     uuid: string;
     target: string;
@@ -304,21 +247,18 @@ export interface SnClientConfig {
   /** Frontmatter AI governance enforcement (SN_GOVERNANCE). Default true. */
   governance?: boolean;
   /**
-   * Identity of the connected AI client, used for per-client governance
-   * keys (ai-<name>). Called lazily per check: SN_CLIENT_NAME when set,
-   * otherwise the name the client reports in the MCP handshake.
+   * Identity of the connected AI client, for per-client governance keys
+   * (ai-<name>). Called lazily: SN_CLIENT_NAME, else the MCP handshake name.
    */
   clientName?: () => string | null;
   /**
-   * SN_NEW_NOTE_EDITOR: editor identifier (e.g. a custom plugin) for new
-   * notes created without an explicit noteType. Paid accounts only:
-   * Standard Notes doesn't let free accounts install custom plugins, so
-   * free accounts keep the plain-text default.
+   * SN_NEW_NOTE_EDITOR: editor identifier for new notes created without an
+   * explicit type. Paid accounts only (free accounts keep plain text).
    */
   newNoteEditor?: string | null;
 }
 
-interface ClientState {
+interface VaultState {
   serverUrl: string;
   email: string;
   authToken: string;
@@ -330,26 +270,18 @@ interface ClientState {
   tagsCache: Map<string, DecryptedTag>;
   encryptedItemsRaw: Map<string, http.RawItem>;
   syncToken: string | null;
-  // Timestamp (ms) of the last successful fullSync — drives ensureFresh's
-  // TTL check. Set to 0 before the first sync so ensureFresh always fires.
+  // ms timestamp of the last successful full sync; 0 until the first one.
   lastSyncAt: number;
-  // UUIDs whose payload failed to decrypt on the most recent fullSync
-  // pass. Reset at the start of every fullSync so a fix upstream (e.g. an
-  // items_key that arrives on a later sync page) can clear the count.
+  // uuids whose payload failed to decrypt on the last pass; reset each full sync.
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
   scope: TagScopeConfig;
   governance: boolean;
   clientName: () => string | null;
   newNoteEditor: string | null;
-  // Account role names from the latest authenticated response's
-  // meta.auth.roles (CORE_USER = free; PLUS_USER / PRO_USER = paid).
-  // null until the first response that carries them.
+  // Account role names from meta.auth.roles (CORE_USER = free; PLUS/PRO = paid).
   roles: string[] | null;
 }
-
-// Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
-// unit-tested without spinning up the full crypto+http stack.
 
 export async function createClientFromLogin(
   config: SnClientConfig,
@@ -359,10 +291,9 @@ export async function createClientFromLogin(
   if (!password) throw new Error("password required");
   const codeVerifier = http.generateCodeVerifier();
   const codeChallenge = http.computeCodeChallenge(codeVerifier);
-  // Standard Notes verifies MFA inside the /v2/login-params handler — when 2FA
-  // is enabled, this first call fails with `mfa-required` and we must re-call
-  // login-params with `{ [mfa_key]: code }`. The /v2/login endpoint itself does
-  // NOT recheck MFA, so the prompt belongs around this call, not around login().
+  // SN verifies MFA inside /v2/login-params: with 2FA enabled the first call
+  // fails "mfa-required" and we re-post with { [mfa_key]: code }. /v2/login
+  // does NOT re-check MFA, so the prompt lives here.
   let params: http.LoginParamsResponse;
   try {
     params = await http.getLoginParams(
@@ -371,17 +302,14 @@ export async function createClientFromLogin(
       codeChallenge,
     );
   } catch (err) {
-    if (!(err instanceof http.SnApiError) || err.tag !== "mfa-required") {
-      throw err;
-    }
+    if (!(err instanceof http.SnApiError) || err.tag !== "mfa-required") throw err;
     if (!mfaPrompt) {
       throw new Error(
         "Two-factor authentication is enabled on this account. " +
           "Run `standardnotes-mcp-login` interactively (it wires the MFA prompt).",
       );
     }
-    const mfaKey =
-      (err.payload as { mfa_key?: string } | undefined)?.mfa_key ?? "";
+    const mfaKey = (err.payload as { mfa_key?: string } | undefined)?.mfa_key ?? "";
     if (!mfaKey) {
       throw new Error(
         "Server requested 2FA but did not return an mfa_key field. " +
@@ -389,9 +317,7 @@ export async function createClientFromLogin(
       );
     }
     const code = (await mfaPrompt()).trim();
-    if (!code) {
-      throw new Error("Empty 2FA code; aborting login.");
-    }
+    if (!code) throw new Error("Empty 2FA code; aborting login.");
     params = await http.getLoginParams(
       { serverUrl: config.serverUrl },
       config.email,
@@ -399,6 +325,7 @@ export async function createClientFromLogin(
       { [mfaKey]: code },
     );
   }
+
   const keyParams: KeyParams004 = {
     version: "004",
     identifier: params.identifier,
@@ -414,27 +341,11 @@ export async function createClientFromLogin(
     codeVerifier,
   );
 
-  const state: ClientState = {
-    serverUrl: config.serverUrl,
-    email: config.email,
+  const state = freshState(config, {
     authToken: loginRes.session.access_token,
     refreshToken: loginRes.session.refresh_token,
     rootKey,
-    itemsKeys: new Map(),
-    defaultItemsKeyUuid: null,
-    notesCache: new Map(),
-    tagsCache: new Map(),
-    encryptedItemsRaw: new Map(),
-    syncToken: null,
-    lastSyncAt: 0,
-    decryptFailedNotes: new Set(),
-    decryptFailedTags: new Set(),
-    scope: config.scope ?? { readTags: null, denyTags: [] },
-    governance: config.governance ?? true,
-    clientName: config.clientName ?? (() => null),
-    newNoteEditor: config.newNoteEditor ?? null,
-    roles: null,
-  };
+  });
 
   await saveSession(config.email, {
     serverUrl: config.serverUrl,
@@ -457,51 +368,29 @@ export async function createClientFromSession(
 ): Promise<SnClient> {
   const stored = await loadSession(config.email);
   if (!stored) {
-    throw new Error(
-      "No session found. Run `standardnotes-mcp-login` to authenticate first.",
-    );
+    throw new Error("No session found. Run `standardnotes-mcp-login` to authenticate first.");
   }
   if (!stored.masterKeyHex || !/^[0-9a-f]{64}$/i.test(stored.masterKeyHex)) {
     throw new Error(
       "Stored session is missing a valid masterKey; run `standardnotes-mcp-login` again.",
     );
   }
-  const keyParams = stored.keyParams as KeyParams004;
   const rootKey: RootKey = {
     masterKey: await fromHex(stored.masterKeyHex),
     serverPassword: "",
-    keyParams,
+    keyParams: stored.keyParams as KeyParams004,
   };
-  const state: ClientState = {
+  const state = freshState(config, {
     serverUrl: stored.serverUrl,
     email: stored.email,
     authToken: stored.sessionPayload.access_token,
     refreshToken: stored.sessionPayload.refresh_token,
     rootKey,
-    itemsKeys: new Map(),
-    defaultItemsKeyUuid: null,
-    notesCache: new Map(),
-    tagsCache: new Map(),
-    encryptedItemsRaw: new Map(),
-    // Always start with a null syncToken on cold boot — incremental sync
-    // skips items_keys (they rarely change), and we have nothing in
-    // encryptedItemsRaw to fall back on after a fresh process. The
-    // stored syncToken remains in the persisted session for future
-    // reuse if we ever start caching the encrypted vault snapshot too.
-    syncToken: null,
-    lastSyncAt: 0,
-    decryptFailedNotes: new Set(),
-    decryptFailedTags: new Set(),
-    scope: config.scope ?? { readTags: null, denyTags: [] },
-    governance: config.governance ?? true,
-    clientName: config.clientName ?? (() => null),
-    newNoteEditor: config.newNoteEditor ?? null,
-    roles: null,
-  };
-  // A failed first sync doesn't stop the server: an AI app that can't start
-  // it just drops it, and the user has to restart the app. Instead the
-  // server starts, every tool call syncs first (and reports sn_unavailable
-  // or the real error), and an outage is retried in the background.
+  });
+
+  // A failed first sync must not stop the server: an AI app that cannot start
+  // it just drops it and the user has to relaunch. Instead we start anyway;
+  // every tool call syncs first, and an outage is retried in the background.
   try {
     await fullSync(state);
   } catch (err) {
@@ -517,7 +406,40 @@ export async function createClientFromSession(
   return buildClient(state);
 }
 
-async function persistSession(state: ClientState): Promise<void> {
+function freshState(
+  config: SnClientConfig,
+  session: {
+    serverUrl?: string;
+    email?: string;
+    authToken: string;
+    refreshToken: string;
+    rootKey: RootKey;
+  },
+): VaultState {
+  return {
+    serverUrl: session.serverUrl ?? config.serverUrl,
+    email: session.email ?? config.email,
+    authToken: session.authToken,
+    refreshToken: session.refreshToken,
+    rootKey: session.rootKey,
+    itemsKeys: new Map(),
+    defaultItemsKeyUuid: null,
+    notesCache: new Map(),
+    tagsCache: new Map(),
+    encryptedItemsRaw: new Map(),
+    syncToken: null,
+    lastSyncAt: 0,
+    decryptFailedNotes: new Set(),
+    decryptFailedTags: new Set(),
+    scope: config.scope ?? { readTags: null, denyTags: [] },
+    governance: config.governance ?? true,
+    clientName: config.clientName ?? (() => null),
+    newNoteEditor: config.newNoteEditor ?? null,
+    roles: null,
+  };
+}
+
+async function persistSession(state: VaultState): Promise<void> {
   await saveSession(state.email, {
     serverUrl: state.serverUrl,
     email: state.email,
@@ -532,7 +454,7 @@ async function persistSession(state: ClientState): Promise<void> {
   });
 }
 
-async function refreshTokens(state: ClientState): Promise<void> {
+async function refreshTokens(state: VaultState): Promise<void> {
   logger.info("Access token rejected (401); refreshing");
   let fresh: http.SessionTokens;
   try {
@@ -542,8 +464,7 @@ async function refreshTokens(state: ClientState): Promise<void> {
       state.refreshToken,
     );
   } catch (refreshErr) {
-    // An outage during the refresh says nothing about the session: don't
-    // send the user off to log in again for it.
+    // A network outage during refresh says nothing about the session validity.
     if (http.isUnavailable(refreshErr)) throw refreshErr;
     throw new Error(
       "Session refresh failed; run `standardnotes-mcp-login` to re-authenticate. " +
@@ -556,8 +477,8 @@ async function refreshTokens(state: ClientState): Promise<void> {
 }
 
 /**
- * Standard Notes is down or not answering: a clear, retryable error for the
- * AI instead of a raw 503 page or a timeout stack.
+ * Standard Notes is down or not answering: a clear, retryable error for the AI
+ * instead of a raw 503 page or a timeout stack.
  */
 function unavailableError(err: unknown): ToolError {
   const detail =
@@ -583,56 +504,46 @@ async function withAvailability<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function callSync(
-  state: ClientState,
+  state: VaultState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
   return withAvailability(() => callSyncOnce(state, params));
 }
 
 async function callSyncOnce(
-  state: ClientState,
+  state: VaultState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
-  const record = (res: http.SyncResponse): http.SyncResponse => {
+  const captureRoles = (res: http.SyncResponse): http.SyncResponse => {
     const roles = res.meta?.auth?.roles;
     if (roles) state.roles = roles.map((r) => r.name);
     return res;
   };
   try {
-    return record(
-      await http.sync(
-        { serverUrl: state.serverUrl, authToken: state.authToken },
-        params,
-      ),
+    return captureRoles(
+      await http.sync({ serverUrl: state.serverUrl, authToken: state.authToken }, params),
     );
   } catch (err) {
-    if (
-      !(err instanceof http.SnApiError) ||
-      err.status !== 401 ||
-      !state.refreshToken
-    ) {
+    if (!(err instanceof http.SnApiError) || err.status !== 401 || !state.refreshToken) {
       throw err;
     }
     await refreshTokens(state);
-    return record(
-      await http.sync(
-        { serverUrl: state.serverUrl, authToken: state.authToken },
-        params,
-      ),
+    return captureRoles(
+      await http.sync({ serverUrl: state.serverUrl, authToken: state.authToken }, params),
     );
   }
 }
 
-/** Authenticated GET with the same 401-refresh-retry behavior as callSync. */
+/** Authenticated GET with the same 401-refresh-retry behaviour as callSync. */
 function authedCall<T>(
-  state: ClientState,
+  state: VaultState,
   fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
 ): Promise<T> {
   return withAvailability(() => authedCallOnce(state, fn));
 }
 
 async function authedCallOnce<T>(
-  state: ClientState,
+  state: VaultState,
   fn: (cfg: { serverUrl: string; authToken: string }) => Promise<T>,
 ): Promise<T> {
   const cfg = (): { serverUrl: string; authToken: string } => ({
@@ -642,11 +553,7 @@ async function authedCallOnce<T>(
   try {
     return await fn(cfg());
   } catch (err) {
-    if (
-      !(err instanceof http.SnApiError) ||
-      err.status !== 401 ||
-      !state.refreshToken
-    ) {
+    if (!(err instanceof http.SnApiError) || err.status !== 401 || !state.refreshToken) {
       throw err;
     }
     await refreshTokens(state);
@@ -654,38 +561,32 @@ async function authedCallOnce<T>(
   }
 }
 
-/**
- * What the next sync still has to decrypt. A sync only decrypts the items
- * the server sent since the last one (plus earlier failures), not the whole
- * vault, so large vaults stay fast. `full` forces every item to be
- * decrypted: on the first sync of a state, and when an items key changes
- * (items encrypted with it may now decrypt differently).
- */
+/** What the next sync still has to decrypt (incremental, not the whole vault). */
 interface PendingDecrypt {
   full: boolean;
   uuids: Set<string>;
 }
-const pendingDecrypts = new WeakMap<ClientState, PendingDecrypt>();
+const pendingDecrypts = new WeakMap<VaultState, PendingDecrypt>();
 
-function pendingFor(state: ClientState): PendingDecrypt {
-  let p = pendingDecrypts.get(state);
-  if (!p) {
-    p = { full: true, uuids: new Set() };
-    pendingDecrypts.set(state, p);
+function pendingFor(state: VaultState): PendingDecrypt {
+  let pending = pendingDecrypts.get(state);
+  if (!pending) {
+    pending = { full: true, uuids: new Set() };
+    pendingDecrypts.set(state, pending);
   }
-  return p;
+  return pending;
 }
 
-/** Stores a raw item from the server and queues it for decryption. */
-function storeRaw(state: ClientState, item: http.RawItem): void {
+/** Store a raw server item and queue it for decryption. */
+function storeRaw(state: VaultState, item: http.RawItem): void {
   state.encryptedItemsRaw.set(item.uuid, item);
-  const p = pendingFor(state);
-  p.uuids.add(item.uuid);
-  if (item.content_type === "SN|ItemsKey") p.full = true;
+  const pending = pendingFor(state);
+  pending.uuids.add(item.uuid);
+  if (item.content_type === "SN|ItemsKey") pending.full = true;
 }
 
-/** Folds items the server sent back into the raw cache; deletions drop out of every cache. */
-function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
+/** Fold items the server sent back into the raw cache; deletions leave every cache. */
+function applyRetrieved(state: VaultState, items: http.RawItem[]): void {
   for (const item of items) {
     if (item.deleted) {
       if (state.itemsKeys.has(item.uuid)) pendingFor(state).full = true;
@@ -700,17 +601,15 @@ function applyRetrieved(state: ClientState, items: http.RawItem[]): void {
 }
 
 /** States that have completed at least one sync (their vault is loaded). */
-const firstSyncDone = new WeakSet<ClientState>();
+const firstSyncDone = new WeakSet<VaultState>();
 /** The sync running for a state, so concurrent callers share it. */
-const syncInFlight = new WeakMap<ClientState, Promise<void>>();
+const syncInFlight = new WeakMap<VaultState, Promise<void>>();
 
 /**
- * Syncs with the server. One sync per state at a time: a caller that
- * arrives while one is running waits for it instead of starting a second
- * one over the same caches (tool calls can overlap, and so can the
- * background retry after a failed first sync).
+ * One sync per state at a time: a caller that arrives while one is running
+ * waits for it instead of starting a second over the same caches.
  */
-function fullSync(state: ClientState): Promise<void> {
+function fullSync(state: VaultState): Promise<void> {
   const running = syncInFlight.get(state);
   if (running) return running;
   const run = fullSyncOnce(state).finally(() => syncInFlight.delete(state));
@@ -721,13 +620,8 @@ function fullSync(state: ClientState): Promise<void> {
 /** Retry delays after a failed first sync; the last one repeats. */
 const FIRST_SYNC_RETRY_MS = [5_000, 15_000, 30_000, 60_000, 120_000];
 
-/**
- * Keeps trying the first sync in the background while Standard Notes is
- * unavailable, so the vault is loaded by the time the user asks something.
- * Stops once any sync succeeds (a tool call's own sync counts), or on an
- * error that waiting won't fix (that one reaches the AI on the next call).
- */
-function retryFirstSync(state: ClientState, delays = FIRST_SYNC_RETRY_MS): void {
+/** Keep trying the first sync in the background until Standard Notes answers. */
+function retryFirstSync(state: VaultState, delays = FIRST_SYNC_RETRY_MS): void {
   let attempt = 0;
   const schedule = (): void => {
     const delay = delays[Math.min(attempt, delays.length - 1)] ?? 120_000;
@@ -743,17 +637,19 @@ function retryFirstSync(state: ClientState, delays = FIRST_SYNC_RETRY_MS): void 
           schedule();
           return;
         }
-        logger.warn("Background sync stopped", { message: err instanceof Error ? err.message : String(err) });
+        logger.warn("Background sync stopped", {
+          message: err instanceof Error ? err.message : String(err),
+        });
       },
     );
   };
   schedule();
 }
 
-async function fullSyncOnce(state: ClientState): Promise<void> {
+async function fullSyncOnce(state: VaultState): Promise<void> {
   let cursorToken: string | undefined;
   let syncToken: string | undefined = state.syncToken ?? undefined;
-  while (true) {
+  for (;;) {
     const res = await callSync(state, { syncToken, cursorToken, limit: 150 });
     applyRetrieved(state, res.retrieved_items);
     syncToken = res.sync_token;
@@ -766,21 +662,20 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
   const full = pending.full || state.itemsKeys.size === 0;
 
   if (full) {
-    // Everything is decrypted again, so start the failure lists over.
     state.decryptFailedNotes.clear();
     state.decryptFailedTags.clear();
 
-    // First pass: decrypt items_keys
+    // First pass: decrypt items keys.
     let mostRecentTs = -Infinity;
     for (const item of state.encryptedItemsRaw.values()) {
       if (item.content_type !== "SN|ItemsKey") continue;
       try {
-        const k = await decryptItemsKey(item, state.rootKey);
-        state.itemsKeys.set(k.uuid, k);
+        const key = await decryptItemsKey(item, state.rootKey);
+        state.itemsKeys.set(key.uuid, key);
         const ts = item.updated_at_timestamp ?? 0;
         if (ts >= mostRecentTs) {
           mostRecentTs = ts;
-          state.defaultItemsKeyUuid = k.uuid;
+          state.defaultItemsKeyUuid = key.uuid;
         }
       } catch (err) {
         logger.warn(`Failed to decrypt items_key ${item.uuid}`, {
@@ -790,19 +685,18 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
     }
     if (state.itemsKeys.size === 0) {
       throw new Error(
-        "No items_key decrypted — likely wrong password or account not on protocol 004.",
+        "No items_key decrypted â€” likely wrong password or account not on protocol 004.",
       );
     }
   }
 
   const itemsKeyBytesByUuid = new Map<string, Uint8Array>();
-  for (const [u, k] of state.itemsKeys.entries()) {
-    itemsKeyBytesByUuid.set(u, k.itemsKey);
+  for (const [uuid, key] of state.itemsKeys.entries()) {
+    itemsKeyBytesByUuid.set(uuid, key.itemsKey);
   }
 
-  // Which items to decrypt: all of them on a full pass; otherwise only those
-  // the server sent since the last sync, plus earlier failures (an items key
-  // that arrived since may fix them).
+  // Which items to decrypt: all of them on a full pass, otherwise only the
+  // ones sent since the last sync plus earlier failures.
   let toDecrypt: http.RawItem[];
   if (full) {
     toDecrypt = [...state.encryptedItemsRaw.values()];
@@ -815,13 +709,13 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
     state.decryptFailedNotes.clear();
     state.decryptFailedTags.clear();
     toDecrypt = [];
-    for (const u of uuids) {
-      const item = state.encryptedItemsRaw.get(u);
+    for (const uuid of uuids) {
+      const item = state.encryptedItemsRaw.get(uuid);
       if (item) toDecrypt.push(item);
     }
   }
 
-  // Second pass: decrypt notes
+  // Second pass: decrypt notes.
   for (const item of toDecrypt) {
     if (item.content_type !== "Note") continue;
     try {
@@ -835,7 +729,7 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
     }
   }
 
-  // Third pass: decrypt tags
+  // Third pass: decrypt tags.
   for (const item of toDecrypt) {
     if (item.content_type !== "Tag") continue;
     try {
@@ -873,16 +767,13 @@ async function fullSyncOnce(state: ClientState): Promise<void> {
   }
 }
 
-/** Characters of body text in list and search summaries (kept short: every
- * listed note costs the AI context window). */
+/** Characters of body text in list/search summaries (each listed note costs context). */
 const PREVIEW_CHARS = 120;
 
 function toSummary(n: DecryptedNote): NoteSummary {
-  // A YAML frontmatter block would fill the whole preview for the notes that
-  // have one ("--- org: wsd type: daily ...", 150 times in one list). The body
-  // is what a reader wants there; the metadata comes back as short fields.
-  // No frontmatter block at all means no `frontmatter` field, so a listing
-  // shows which notes still need one.
+  // A frontmatter block would fill the whole preview; the body is what a
+  // reader wants there. The metadata comes back as short fields, and no
+  // frontmatter block means no `frontmatter` field at all.
   const meta = compactFrontmatter(n.text);
   const body = stripFrontmatter(n.text).replace(/\s+/g, " ").trim();
   return {
@@ -897,29 +788,20 @@ function toSummary(n: DecryptedNote): NoteSummary {
     locked: n.locked,
     archived: n.archived,
     pinned: n.pinned,
-    // "unknown" only says the note opens in a custom editor, which every row of
-    // such a vault would repeat; notes_get reports the editor itself.
+    // "unknown" only says the note opens in a custom editor; notes_get reports the editor.
     ...(n.noteType !== "unknown" ? { noteType: n.noteType } : {}),
   };
 }
 
-function tagsForNote(
-  noteUuid: string,
-  tagsCache: Map<string, DecryptedTag>,
-): string[] {
+function tagsForNote(noteUuid: string, tagsCache: Map<string, DecryptedTag>): string[] {
   const titles: string[] = [];
   for (const tag of tagsCache.values()) {
-    if (tag.references.some((r) => r.uuid === noteUuid)) {
-      titles.push(tag.title);
-    }
+    if (tag.references.some((r) => r.uuid === noteUuid)) titles.push(tag.title);
   }
   return titles.sort((a, b) => a.localeCompare(b));
 }
 
-function toFullNote(
-  n: DecryptedNote,
-  tagsCache: Map<string, DecryptedTag>,
-): Note {
+function toFullNote(n: DecryptedNote, tagsCache: Map<string, DecryptedTag>): Note {
   return {
     uuid: n.uuid,
     title: n.title,
@@ -954,20 +836,18 @@ function toFullTag(t: DecryptedTag): Tag {
     title: t.title,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
-    noteUuids: t.references
-      .filter((r) => r.content_type === "Note")
-      .map((r) => r.uuid),
+    noteUuids: t.references.filter((r) => r.content_type === "Note").map((r) => r.uuid),
     parentUuid: parentUuidOf(t),
   };
 }
 
-function buildClient(state: ClientState): SnClient {
+function buildClient(state: VaultState): SnClient {
   const defaultItemsKey = (): DecryptedItemsKey => {
     const uuid = state.defaultItemsKeyUuid;
     if (!uuid) throw new Error("No default items_key available");
-    const k = state.itemsKeys.get(uuid);
-    if (!k) throw new Error(`Default items_key ${uuid} missing from state`);
-    return k;
+    const key = state.itemsKeys.get(uuid);
+    if (!key) throw new Error(`Default items_key ${uuid} missing from state`);
+    return key;
   };
 
   const pushItems = async (items: unknown[]): Promise<http.SyncResponse> => {
@@ -976,18 +856,14 @@ function buildClient(state: ClientState): SnClient {
       items,
       limit: 150,
     });
-    // A push response also carries changes made elsewhere since our last
-    // sync token (edits and deletions in the SN app). Dropping them while
-    // advancing the token loses them for good, so fold them in and mark
-    // the decrypted caches stale; the next read re-decrypts.
+    // A push response also carries changes made elsewhere since our last sync
+    // token. Fold them in and mark the decrypted caches stale rather than
+    // dropping them while advancing the token.
     const retrieved = res.retrieved_items ?? [];
     applyRetrieved(state, retrieved);
-    for (const saved of res.saved_items) {
-      storeRaw(state, saved);
-    }
+    for (const saved of res.saved_items) storeRaw(state, saved);
     if (retrieved.length > 0) state.lastSyncAt = 0;
-    // More pages pending: keep the old token so the next fullSync
-    // re-fetches them instead of skipping past.
+    // More pages pending: keep the old token so the next fullSync re-fetches.
     if (res.cursor_token) {
       state.lastSyncAt = 0;
     } else {
@@ -995,7 +871,6 @@ function buildClient(state: ClientState): SnClient {
     }
     return res;
   };
-
   const submitNoteUpdate = async (
     uuid: string,
     merged: {
@@ -1031,35 +906,23 @@ function buildClient(state: ClientState): SnClient {
     if (saved) return saved;
 
     const conflict = res.conflicts.find((c) => {
-      const cc = c as {
-        server_item?: { uuid?: string };
-        unsaved_item?: { uuid?: string };
-      };
-      return (
-        cc.server_item?.uuid === uuid || cc.unsaved_item?.uuid === uuid
-      );
+      const cc = c as { server_item?: { uuid?: string }; unsaved_item?: { uuid?: string } };
+      return cc.server_item?.uuid === uuid || cc.unsaved_item?.uuid === uuid;
     });
     if (!conflict) {
-      throw new Error(
-        `Server did not save note ${uuid} and reported no conflict`,
-      );
+      throw new Error(`Server did not save note ${uuid} and reported no conflict`);
     }
-    const cc = conflict as {
-      type?: string;
-      server_item?: http.RawItem;
-    };
+    const cc = conflict as { type?: string; server_item?: http.RawItem };
     if (cc.type === "sync_conflict" && cc.server_item && attempt < 1) {
-      logger.info(`sync_conflict on note ${uuid} — refreshing and retrying`);
+      logger.info(`sync_conflict on note ${uuid} â€” refreshing and retrying`);
       storeRaw(state, cc.server_item);
       return submitNoteUpdate(uuid, merged, attempt + 1);
     }
     throw new Error(
-      `Conflict on note ${uuid} (type=${cc.type ?? "unknown"}, attempts=${
-        attempt + 1
-      }). Run the sync tool and retry.`,
+      `Conflict on note ${uuid} (type=${cc.type ?? "unknown"}, attempts=${attempt + 1}). ` +
+        "Run the sync tool and retry.",
     );
   };
-
   const pushTag = async (
     existing: DecryptedTag | null,
     next: { uuid: string; title: string; references: TagReference[] },
@@ -1095,13 +958,10 @@ function buildClient(state: ClientState): SnClient {
     const saved = res.saved_items.find((i) => i.uuid === next.uuid);
     if (!saved) {
       const conflict = res.conflicts.find(
-        (c) =>
-          (c as { unsaved_item?: { uuid?: string } }).unsaved_item?.uuid ===
-          next.uuid,
+        (c) => (c as { unsaved_item?: { uuid?: string } }).unsaved_item?.uuid === next.uuid,
       );
       throw new Error(
-        `Server did not save tag ${next.uuid}` +
-          (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+        `Server did not save tag ${next.uuid}` + (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
       );
     }
     const stored: DecryptedTag = {
@@ -1110,22 +970,14 @@ function buildClient(state: ClientState): SnClient {
       references: next.references,
       createdAt: saved.created_at ?? existing?.createdAt ?? nowIso,
       updatedAt: saved.updated_at ?? nowIso,
-      created_at_timestamp:
-        saved.created_at_timestamp ?? existing?.created_at_timestamp ?? 0,
-      updated_at_timestamp:
-        saved.updated_at_timestamp ?? existing?.updated_at_timestamp ?? 0,
+      created_at_timestamp: saved.created_at_timestamp ?? existing?.created_at_timestamp ?? 0,
+      updated_at_timestamp: saved.updated_at_timestamp ?? existing?.updated_at_timestamp ?? 0,
     };
     state.tagsCache.set(next.uuid, stored);
     return stored;
   };
-
-  const attachTagInternal = async (
-    noteUuid: string,
-    tagUuid: string,
-  ): Promise<void> => {
-    if (!state.notesCache.has(noteUuid)) {
-      throw new Error(`Note ${noteUuid} not found`);
-    }
+  const attachTagInternal = async (noteUuid: string, tagUuid: string): Promise<void> => {
+    if (!state.notesCache.has(noteUuid)) throw new Error(`Note ${noteUuid} not found`);
     const tag = state.tagsCache.get(tagUuid);
     if (!tag) throw new Error(`Tag ${tagUuid} not found`);
     if (tag.references.some((r) => r.uuid === noteUuid)) return;
@@ -1136,10 +988,7 @@ function buildClient(state: ClientState): SnClient {
     await pushTag(tag, { uuid: tag.uuid, title: tag.title, references: nextRefs });
   };
 
-  const detachTagInternal = async (
-    noteUuid: string,
-    tagUuid: string,
-  ): Promise<void> => {
+  const detachTagInternal = async (noteUuid: string, tagUuid: string): Promise<void> => {
     const tag = state.tagsCache.get(tagUuid);
     if (!tag) throw new Error(`Tag ${tagUuid} not found`);
     if (!tag.references.some((r) => r.uuid === noteUuid)) return;
@@ -1147,15 +996,10 @@ function buildClient(state: ClientState): SnClient {
     await pushTag(tag, { uuid: tag.uuid, title: tag.title, references: nextRefs });
   };
 
-  const syncTagsToNote = async (
-    noteUuid: string,
-    tagUuids: string[],
-  ): Promise<void> => {
+  const syncTagsToNote = async (noteUuid: string, tagUuids: string[]): Promise<void> => {
     const desired = new Set(tagUuids);
     for (const uuid of desired) {
-      if (!state.tagsCache.has(uuid)) {
-        throw new Error(`Tag ${uuid} not found`);
-      }
+      if (!state.tagsCache.has(uuid)) throw new Error(`Tag ${uuid} not found`);
     }
     // Replacing tags only touches tags this client can see: a scoped client
     // must not strip tags outside its scope that it doesn't know exist.
@@ -1194,11 +1038,9 @@ function buildClient(state: ClientState): SnClient {
     });
     return { text: out, count };
   };
-
-  // Shared write path for the surgical text edits (append / replace_in).
-  // Mirrors updateNote's invariants: unconditional sync first, super notes
-  // refused (their body is rich-text JSON — line surgery would corrupt it),
-  // conflict-retried push via submitNoteUpdate.
+  // Shared write path for surgical text edits (append / replace_in). Same
+  // invariants as updateNote: sync first, refuse super/spreadsheet, retry
+  // conflicts via submitNoteUpdate.
   const applyTextEdit = async (
     uuid: string,
     transform: (text: string) => string,
@@ -1221,8 +1063,6 @@ function buildClient(state: ClientState): SnClient {
         "Use notes_update to replace the whole body instead.",
       );
     }
-    // A spreadsheet note's text is the editor's JSON document; editing it as
-    // text would break the sheet.
     if (existing.noteType === "spreadsheet") {
       throw new ToolError(
         "unsupported_note_type",
@@ -1250,29 +1090,20 @@ function buildClient(state: ClientState): SnClient {
       text: nextText,
       createdAt: saved.created_at ?? existing.createdAt,
       updatedAt: saved.updated_at ?? existing.updatedAt,
-      created_at_timestamp:
-        saved.created_at_timestamp ?? existing.created_at_timestamp,
-      updated_at_timestamp:
-        saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+      created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+      updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
     });
     return {
       previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
       currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
     };
   };
-
-  // Resolve a tag filter (UUID or case-insensitive title) to the set of
-  // note UUIDs it covers, optionally walking the whole subtree (SN sidebar
-  // folder behavior). Shared by listNotes and searchNotes.
-  const resolveTagFilter = (
-    tag: string,
-    includeDescendants: boolean,
-  ): Set<string> => {
+  // Resolve a tag filter (uuid or case-insensitive title) to the note uuids it
+  // covers, optionally walking the whole subtree (SN sidebar folder behaviour).
+  const resolveTagFilter = (tag: string, includeDescendants: boolean): Set<string> => {
     const matched =
       state.tagsCache.get(tag) ??
-      [...state.tagsCache.values()].find(
-        (t) => t.title.toLowerCase() === tag.toLowerCase(),
-      );
+      [...state.tagsCache.values()].find((t) => t.title.toLowerCase() === tag.toLowerCase());
     const scf = currentScope();
     if (
       !matched ||
@@ -1302,12 +1133,12 @@ function buildClient(state: ClientState): SnClient {
   const decodeCursor = (cursor: string | undefined): number => {
     if (cursor === undefined || cursor === "") return 0;
     try {
-      const parsed = JSON.parse(
-        Buffer.from(cursor, "base64url").toString("utf8"),
-      ) as { o?: unknown };
+      const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as {
+        o?: unknown;
+      };
       if (typeof parsed.o === "number" && parsed.o >= 0) return parsed.o;
     } catch {
-      // fall through
+      // fall through to the error below
     }
     throw new ToolError(
       "cursor_invalid",
@@ -1319,26 +1150,16 @@ function buildClient(state: ClientState): SnClient {
   const encodeCursor = (offset: number): string =>
     Buffer.from(JSON.stringify({ o: offset }), "utf8").toString("base64url");
 
-  // Read scope (SN_READ_TAGS / SN_DENY_TAGS), re-resolved per call because
-  // tag membership changes with every sync. Out-of-scope notes are treated
-  // as nonexistent — "not found" rather than "forbidden" so the scope's
-  // contents can't be probed.
-  // ----- SN plan gating (see ./entitlement.ts) -----
+  // SN plan gating (see ./entitlement.ts).
   const ent = (): Entitlement => entitlementFromRoles(state.roles);
-  // New notes default to markdown on paid accounts (the historical default)
-  // and plain-text on free ones; an explicit type goes through
-  // decideNoteType (paid editors → plain-text, super → refused).
+
   const noteTypeForCreate = (requested: NoteType | undefined): NoteType =>
     requested === undefined
       ? isPaid(ent())
         ? "markdown"
         : "plain-text"
       : decideNoteType(requested, ent()).noteType;
-  // Type and editor for a new note. `editor` asks for a plugin editor by
-  // identifier, which SN stores as noteType "unknown" plus editorIdentifier;
-  // without an explicit type or editor, a configured SN_NEW_NOTE_EDITOR opens
-  // it in that editor (paid accounts only: free accounts can't install
-  // custom plugins).
+
   const assertCustomEditorAllowed = (): void => {
     if (!isPaid(ent())) {
       throw paidFeatureError(
@@ -1348,6 +1169,10 @@ function buildClient(state: ClientState): SnClient {
       );
     }
   };
+
+  // Type and editor for a new note. An explicit `editor` becomes noteType
+  // "unknown" + editorIdentifier; otherwise SN_NEW_NOTE_EDITOR applies on
+  // paid accounts only.
   const createShape = (
     requested: NoteType | undefined,
     editor: string | undefined,
@@ -1360,13 +1185,16 @@ function buildClient(state: ClientState): SnClient {
       ? { noteType: "unknown", extra: { editorIdentifier: state.newNoteEditor } }
       : { noteType: noteTypeForCreate(requested), extra: {} };
   };
-  // A deliberate type change also drops the old editor, so the note opens in
-  // the new type's editor; otherwise the note keeps its editor.
+  // A deliberate type change drops the old editor so the note opens in the new
+  // type's editor; otherwise the note keeps its editor.
   const extraForType = (existing: DecryptedNote, nextType: NoteType): Record<string, unknown> => {
-    if (nextType === existing.noteType || !("editorIdentifier" in existing.extra)) return existing.extra;
+    if (nextType === existing.noteType || !("editorIdentifier" in existing.extra)) {
+      return existing.extra;
+    }
     const { editorIdentifier: _dropped, ...rest } = existing.extra;
     return rest;
   };
+
   // Updates keep a note's existing type; only an explicit change is gated.
   const noteTypeForUpdate = (
     requested: NoteType | undefined,
@@ -1375,10 +1203,9 @@ function buildClient(state: ClientState): SnClient {
     requested === undefined || requested === existing
       ? existing
       : decideNoteType(requested, ent()).noteType;
-  // Type and extra fields after an update. `editor` moves the note to a
-  // plugin editor: SN stores that as noteType "unknown" plus the editor's
-  // identifier, and the text is left alone. Custom plugins need a paid plan,
-  // and a Super note's text isn't markdown, so both are refused.
+
+  // Type and extra fields after an update. `editor` moves the note to a plugin
+  // editor (paid only; Super notes refused).
   const updateShape = (
     existing: DecryptedNote,
     noteType: NoteType | undefined,
@@ -1404,8 +1231,8 @@ function buildClient(state: ClientState): SnClient {
     const nextType = noteTypeForUpdate(noteType, existing.noteType);
     return { nextType, extra: extraForType(existing, nextType) };
   };
-  // Free accounts can view Super notes in the SN app but not edit them;
-  // mirror that rather than editing their content on the account's behalf.
+
+  // Free accounts can view but not edit Super notes; mirror that.
   const assertCanEditContent = (n: DecryptedNote, textChanging: boolean): void => {
     if (textChanging && n.noteType === "super" && !isPaid(ent())) {
       throw paidFeatureError(
@@ -1415,6 +1242,7 @@ function buildClient(state: ClientState): SnClient {
       );
     }
   };
+
   const assertCanNestTags = (): void => {
     if (!isPaid(ent())) {
       throw paidFeatureError(
@@ -1425,13 +1253,11 @@ function buildClient(state: ClientState): SnClient {
     }
   };
 
-  const currentScope = (): ResolvedScope | null =>
-    resolveScope(state.tagsCache, state.scope);
-
+  const currentScope = (): ResolvedScope | null => resolveScope(state.tagsCache, state.scope);
   /**
-   * Notes under the templates folder (see listTemplateNotes), or null when
-   * no non-denied folder matches `tag`. `shared` lifts only the
-   * SN_READ_TAGS allowlist: SN_DENY_TAGS, governance and trash still apply.
+   * Notes under the templates folder, or null when no non-denied folder
+   * matches `tag`. `shared` lifts only the SN_READ_TAGS allowlist; deny tags,
+   * governance and trash still apply.
    */
   const templateSet = (tag: string, shared: boolean): DecryptedNote[] | null => {
     const sc = currentScope();
@@ -1439,9 +1265,7 @@ function buildClient(state: ClientState): SnClient {
     const roots = (
       byUuid
         ? [byUuid]
-        : [...state.tagsCache.values()].filter(
-            (t) => t.title.toLowerCase() === tag.toLowerCase(),
-          )
+        : [...state.tagsCache.values()].filter((t) => t.title.toLowerCase() === tag.toLowerCase())
     ).filter((t) => sc === null || !sc.hiddenTags.has(t.uuid));
     if (roots.length === 0) return null;
     const noteUuids = new Set<string>();
@@ -1467,16 +1291,12 @@ function buildClient(state: ClientState): SnClient {
       "Run notes_search or notes_list to find the note's uuid.",
     );
 
-  // Frontmatter AI governance (see src/sn/governance.ts). `ai: no-access`
-  // notes are invisible; `ai: read-only` notes reject every write path.
+  // Frontmatter AI governance: `ai: no-access` notes are invisible; `ai:
+  // read-only` notes reject every write path.
   const aiPolicy = (n: DecryptedNote): AiPolicy =>
     state.governance ? aiPolicyOf(n.text, state.clientName()) : "ok";
 
-  /**
-   * A list/search row. Adds the governance flag (a read-only note says so,
-   * instead of the caller finding out by being refused) and drops the preview
-   * when the caller asked for a bulk listing without it.
-   */
+  /** A list/search row, with the governance flag and optional preview. */
   const summaryOf = (n: DecryptedNote, preview = true): NoteSummary => {
     const summary = toSummary(n);
     if (!preview) delete summary.preview;
@@ -1484,11 +1304,8 @@ function buildClient(state: ClientState): SnClient {
     return summary;
   };
 
-  // A note the user protected in the SN app (re-auth required to open it)
-  // is invisible to the AI, exactly like `ai: no-access`: no title, body,
-  // dates, tags, counts, search ranking or "it's protected" error — it is
-  // indistinguishable from a note that doesn't exist. Applies even with
-  // governance off, since protection is the user's own SN setting.
+  // A note the user protected in the SN app is indistinguishable from one that
+  // doesn't exist: no title, body, dates, tags, counts, or "protected" error.
   const aiReadable = (n: DecryptedNote): boolean =>
     !n.protected && aiPolicy(n) !== "no-access";
 
@@ -1500,25 +1317,19 @@ function buildClient(state: ClientState): SnClient {
 
   const assertAiWritable = (n: DecryptedNote): void => {
     if (n.protected) throw noteNotFound(n.uuid);
-    const p = aiPolicy(n);
-    if (p === "no-access") throw noteNotFound(n.uuid);
-    if (p === "read-only") {
+    const policy = aiPolicy(n);
+    if (policy === "no-access") throw noteNotFound(n.uuid);
+    if (policy === "read-only") {
       throw new ToolError(
         "governance_read_only",
-        `Note ${n.uuid} has frontmatter "ai: read-only" — the user has marked it as not editable by AI.`,
+        `Note ${n.uuid} has frontmatter "ai: read-only" â€” the user has marked it as not editable by AI.`,
         "Do not retry. If the user explicitly wants it edited, they can change or remove the `ai` frontmatter key.",
       );
     }
   };
-
-  // Under an allowlist scope (SN_READ_TAGS), creates and retags must keep
-  // the note inside the scope: at least one in-scope tag, never a denied
-  // (hidden) tag. Without this a scoped client could mint notes it cannot
-  // see or clean up, or untag existing notes out of its own scope.
-  const assertTagsWithinScope = (
-    sc: ResolvedScope | null,
-    tags: string[] | undefined,
-  ): void => {
+  // Under an allowlist scope, creates and retags must keep the note inside the
+  // scope: at least one in-scope tag, never a denied tag.
+  const assertTagsWithinScope = (sc: ResolvedScope | null, tags: string[] | undefined): void => {
     if (sc === null) return;
     const provided = tags ?? [];
     for (const t of provided) {
@@ -1547,21 +1358,14 @@ function buildClient(state: ClientState): SnClient {
       "Run tags_list to see the available tags and their uuids.",
     );
 
-  // Tag visibility under scope: a scoped client only sees tags inside its
-  // allowlist (and never denied tags). Without this, tag titles outside the
-  // scope leak via tags_list — and tag writes become a read-escalation:
-  // moving an out-of-scope tag under an allowed one would expose every
-  // note in it.
+  // A scoped client only sees tags inside its allowlist (and never denied tags).
   const assertTagVisible = (sc: ResolvedScope | null, tagUuid: string): void => {
     if (sc === null) return;
     if (sc.hiddenTags.has(tagUuid)) throw tagNotFoundErr(tagUuid);
-    if (sc.allowTags !== null && !sc.allowTags.has(tagUuid)) {
-      throw tagNotFoundErr(tagUuid);
-    }
+    if (sc.allowTags !== null && !sc.allowTags.has(tagUuid)) throw tagNotFoundErr(tagUuid);
   };
 
-  // Scope roots (the tags named in SN_READ_TAGS) are V's structure: a
-  // scoped client may work inside them but never rename/move/delete them.
+  // Scope roots may be worked inside but never renamed/moved/deleted.
   const assertTagMutable = (sc: ResolvedScope | null, tagUuid: string): void => {
     assertTagVisible(sc, tagUuid);
     if (sc !== null && sc.allowRoots !== null && sc.allowRoots.has(tagUuid)) {
@@ -1573,15 +1377,10 @@ function buildClient(state: ClientState): SnClient {
     }
   };
 
-  const tagsCountFor = (noteUuid: string): number => {    let count = 0;
+  const tagsCountFor = (noteUuid: string): number => {
+    let count = 0;
     for (const tag of state.tagsCache.values()) {
-      if (
-        tag.references.some(
-          (r) => r.uuid === noteUuid && r.content_type === "Note",
-        )
-      ) {
-        count++;
-      }
+      if (tag.references.some((r) => r.uuid === noteUuid && r.content_type === "Note")) count++;
     }
     return count;
   };
@@ -1596,27 +1395,19 @@ function buildClient(state: ClientState): SnClient {
     const matched = [...state.notesCache.values()]
       .filter((n) => scopeAllows(sc, n.uuid))
       .filter((n) => aiReadable(n))
-      .filter((n) =>
-        evaluatePredicate(predicate, notePredicateTarget(n, tagsCountFor(n.uuid))),
-      )
+      .filter((n) => evaluatePredicate(predicate, notePredicateTarget(n, tagsCountFor(n.uuid))))
       .sort((a, b) => b.updated_at_timestamp - a.updated_at_timestamp);
     return {
-      notes: matched
-        .slice(offset, offset + limit)
-        .map((n) => summaryOf(n, preview ?? true)),
+      notes: matched.slice(offset, offset + limit).map((n) => summaryOf(n, preview ?? true)),
       totalCount: matched.length,
     };
   };
 
   // Fetch + decrypt one revision. AAD of the stored payload is the NOTE's
-  // uuid, not the revision's — decrypt with item_uuid as the item identity.
+  // uuid, not the revision's â€” decrypt with item_uuid as the item identity.
   const revisionsRefused = (err: unknown): unknown =>
     err instanceof http.SnApiError && err.status === 403
-      ? paidFeatureError(
-          "Note history",
-          ent(),
-          "Use the Standard Notes app's built-in note history.",
-        )
+      ? paidFeatureError("Note history", ent(), "Use the Standard Notes app's built-in note history.")
       : err;
 
   const fetchRevision = async (
@@ -1630,13 +1421,11 @@ function buildClient(state: ClientState): SnClient {
     noteType: NoteType;
     revisionCreatedAt: string;
   }> => {
-    // Respect the plan's history window before fetching any content: the
-    // revision's required_role comes from the listing (see canViewRevision).
-    const listing = await authedCall(state, (cfg) =>
-      http.listRevisions(cfg, noteUuid),
-    ).catch((err: unknown) => {
-      throw revisionsRefused(err);
-    });
+    const listing = await authedCall(state, (cfg) => http.listRevisions(cfg, noteUuid)).catch(
+      (err: unknown) => {
+        throw revisionsRefused(err);
+      },
+    );
     const meta = listing.find((r) => r.uuid === revisionUuid);
     if (!meta) {
       throw new ToolError(
@@ -1652,9 +1441,7 @@ function buildClient(state: ClientState): SnClient {
         "Pick a more recent revision from notes_revisions operation=list.",
       );
     }
-    const rev = await authedCall(state, (cfg) =>
-      http.getRevision(cfg, noteUuid, revisionUuid),
-    );
+    const rev = await authedCall(state, (cfg) => http.getRevision(cfg, noteUuid, revisionUuid));
     if (!rev.content || !rev.enc_item_key) {
       throw new ToolError(
         "revision_empty",
@@ -1663,9 +1450,7 @@ function buildClient(state: ClientState): SnClient {
       );
     }
     const itemsKeyBytes = new Map<string, Uint8Array>();
-    for (const [u, k] of state.itemsKeys.entries()) {
-      itemsKeyBytes.set(u, k.itemsKey);
-    }
+    for (const [u, k] of state.itemsKeys.entries()) itemsKeyBytes.set(u, k.itemsKey);
     const decrypted = await decryptNote(
       {
         uuid: rev.item_uuid,
@@ -1687,17 +1472,12 @@ function buildClient(state: ClientState): SnClient {
       revisionCreatedAt: rev.created_at,
     };
   };
-
   return {
     async listNotes({ limit, offset, includeTrashed, tag, includeDescendants, preview }) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       let allowedNoteUuids: Set<string> | null = null;
       if (tag !== undefined && tag !== "") {
-        // With includeDescendants, walk the sub-tree from the matched tag
-        // and union the note refs of every tag inside it. Mirrors the SN
-        // sidebar: clicking a parent folder shows every note filed under
-        // any child, grandchild, etc.
         allowedNoteUuids = resolveTagFilter(tag, includeDescendants ?? false);
       }
       const all = [...state.notesCache.values()]
@@ -1712,17 +1492,14 @@ function buildClient(state: ClientState): SnClient {
     async stats() {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
-      // Same visibility as every other read: scope AND governance. Without
-      // aiReadable an `ai: no-access` note could surface by title as the
-      // largest/oldest/newest note and inflate the counts.
+      // Same visibility as every read: scope AND governance, or a no-access
+      // note could surface as the largest/oldest/newest and inflate counts.
       const notes = [...state.notesCache.values()]
         .filter((n) => scopeAllows(sc, n.uuid))
         .filter((n) => aiReadable(n));
       const visibleTagCount = [...state.tagsCache.values()]
         .filter((t) => sc === null || !sc.hiddenTags.has(t.uuid))
-        .filter(
-          (t) => sc === null || sc.allowTags === null || sc.allowTags.has(t.uuid),
-        ).length;
+        .filter((t) => sc === null || sc.allowTags === null || sc.allowTags.has(t.uuid)).length;
       const active = notes.filter((n) => !n.trashed);
       const byNoteType: Record<string, number> = {};
       let totalTextBytes = 0;
@@ -1748,33 +1525,24 @@ function buildClient(state: ClientState): SnClient {
         }
       }
       return {
-        notes: {
-          total: notes.length,
-          active: active.length,
-          trashed: notes.length - active.length,
-        },
+        notes: { total: notes.length, active: active.length, trashed: notes.length - active.length },
         tags: visibleTagCount,
         byNoteType,
         totalTextBytes,
-        averageTextBytes:
-          active.length === 0 ? 0 : Math.round(totalTextBytes / active.length),
+        averageTextBytes: active.length === 0 ? 0 : Math.round(totalTextBytes / active.length),
         largest,
         oldest,
         newest,
         syncedAt: new Date(state.lastSyncAt).toISOString(),
         cacheAgeMs: Date.now() - state.lastSyncAt,
-        // Vault-wide diagnostics; withheld from scoped clients, for whom
-        // they'd describe items outside their scope.
+        // Vault-wide diagnostics; withheld from scoped clients, for whom they
+        // would describe items outside the scope.
         decryptFailures:
           sc === null
-            ? {
-                notes: state.decryptFailedNotes.size,
-                tags: state.decryptFailedTags.size,
-              }
+            ? { notes: state.decryptFailedNotes.size, tags: state.decryptFailedTags.size }
             : { notes: 0, tags: 0 },
       };
     },
-
     async searchNotes(opts) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
@@ -1783,29 +1551,26 @@ function buildClient(state: ClientState): SnClient {
         tagFilter = resolveTagFilter(opts.tag, opts.includeDescendants);
       }
       const offset = decodeCursor(opts.cursor);
-      const { hits, totalCount } = searchDecryptedNotes(
-        state.notesCache.values(),
-        {
-          query: opts.query,
-          mode: opts.mode,
-          contextLength: opts.contextLength,
-          maxMatchesPerHit: opts.maxMatchesPerHit,
-          includeTrashed: opts.includeTrashed,
-          noteType: opts.noteType,
-          updatedAfter: opts.updatedAfter,
-          updatedBefore: opts.updatedBefore,
-          sort: opts.sort,
-          fuzzy: opts.fuzzy,
-          titleOnly: opts.titleOnly,
-          exactTitle: opts.exactTitle,
-          isAllowed: (uuid) => {
-            if (!scopeAllows(sc, uuid)) return false;
-            if (tagFilter !== null && !tagFilter.has(uuid)) return false;
-            const n = state.notesCache.get(uuid);
-            return n !== undefined && aiReadable(n);
-          },
+      const { hits, totalCount } = searchDecryptedNotes(state.notesCache.values(), {
+        query: opts.query,
+        mode: opts.mode,
+        contextLength: opts.contextLength,
+        maxMatchesPerHit: opts.maxMatchesPerHit,
+        includeTrashed: opts.includeTrashed,
+        noteType: opts.noteType,
+        updatedAfter: opts.updatedAfter,
+        updatedBefore: opts.updatedBefore,
+        sort: opts.sort,
+        fuzzy: opts.fuzzy,
+        titleOnly: opts.titleOnly,
+        exactTitle: opts.exactTitle,
+        isAllowed: (uuid) => {
+          if (!scopeAllows(sc, uuid)) return false;
+          if (tagFilter !== null && !tagFilter.has(uuid)) return false;
+          const n = state.notesCache.get(uuid);
+          return n !== undefined && aiReadable(n);
         },
-      );
+      });
       const page = hits.slice(offset, offset + opts.limit);
       const nextOffset = offset + page.length;
       return {
@@ -1832,8 +1597,7 @@ function buildClient(state: ClientState): SnClient {
       const uuid = crypto.randomUUID();
       const shape = createShape(noteType, editor);
       const resolvedType: NoteType = shape.noteType;
-      const resolvedText =
-        resolvedType === "super" ? normalizeSuperText(text) : text;
+      const resolvedText = resolvedType === "super" ? normalizeSuperText(text) : text;
       const encrypted = await encryptNote(
         {
           uuid,
@@ -1866,8 +1630,7 @@ function buildClient(state: ClientState): SnClient {
           (c) => (c as { unsaved_item?: { uuid?: string } }).unsaved_item?.uuid === uuid,
         );
         throw new Error(
-          `Server did not save note ${uuid}` +
-            (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+          `Server did not save note ${uuid}` + (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
         );
       }
       state.notesCache.set(uuid, {
@@ -1888,13 +1651,10 @@ function buildClient(state: ClientState): SnClient {
         extra: shape.extra,
       });
       if (tags && tags.length > 0) {
-        for (const tagUuid of tags) {
-          await attachTagInternal(uuid, tagUuid);
-        }
+        for (const tagUuid of tags) await attachTagInternal(uuid, tagUuid);
       }
       return uuid;
     },
-
     async createNotesBatch(inputs) {
       if (inputs.length === 0) return [];
       const scCreate = currentScope();
@@ -1915,10 +1675,7 @@ function buildClient(state: ClientState): SnClient {
       const prepared: Prepared[] = inputs.map((input) => {
         const shape = createShape(input.noteType, input.editor);
         const resolvedType: NoteType = shape.noteType;
-        const resolvedText =
-          resolvedType === "super"
-            ? normalizeSuperText(input.text)
-            : input.text;
+        const resolvedText = resolvedType === "super" ? normalizeSuperText(input.text) : input.text;
         return {
           uuid: crypto.randomUUID(),
           title: input.title,
@@ -1931,18 +1688,8 @@ function buildClient(state: ClientState): SnClient {
       const items = await Promise.all(
         prepared.map(async (p) => {
           const encrypted = await encryptNote(
-            {
-              uuid: p.uuid,
-              title: p.title,
-              text: p.text,
-              trashed: false,
-              noteType: p.noteType,
-              extra: p.extra,
-            },
-            {
-              uuid: defaultItemsKey().uuid,
-              itemsKey: defaultItemsKey().itemsKey,
-            },
+            { uuid: p.uuid, title: p.title, text: p.text, trashed: false, noteType: p.noteType, extra: p.extra },
+            { uuid: defaultItemsKey().uuid, itemsKey: defaultItemsKey().itemsKey },
           );
           return {
             uuid: p.uuid,
@@ -1986,21 +1733,15 @@ function buildClient(state: ClientState): SnClient {
         });
       }
       if (failed.length > 0) {
-        throw new Error(
-          `Server did not save ${failed.length} note(s) in batch: ${failed.join(", ")}`,
-        );
+        throw new Error(`Server did not save ${failed.length} note(s) in batch: ${failed.join(", ")}`);
       }
       for (const p of prepared) {
-        for (const tagUuid of p.tags) {
-          await attachTagInternal(p.uuid, tagUuid);
-        }
+        for (const tagUuid of p.tags) await attachTagInternal(p.uuid, tagUuid);
       }
       return prepared.map((p) => ({ uuid: p.uuid, title: p.title }));
     },
-
     async updateNotesBatch(inputs) {
-      // One sync + one push for the whole batch; per-note failures are
-      // collected instead of aborting the rest.
+      // One sync + one push for the whole batch; per-note failures are collected.
       await ensureFresh(state, 0, () => fullSync(state));
       const sc = currentScope();
       const failed: Array<{ uuid: string; error: string }> = [];
@@ -2022,8 +1763,7 @@ function buildClient(state: ClientState): SnClient {
       const prepared: Prepared[] = [];
       for (const input of inputs) {
         const existing = state.notesCache.get(input.uuid);
-        // Visibility first: a protected or no-access note reports "not
-        // found", never anything that confirms it exists.
+        // Visibility first: a protected or no-access note reports "not found".
         if (!existing || !scopeAllows(sc, input.uuid) || !aiReadable(existing)) {
           failed.push({ uuid: input.uuid, error: "not found" });
           continue;
@@ -2045,10 +1785,7 @@ function buildClient(state: ClientState): SnClient {
           try {
             assertTagsWithinScope(sc, input.tags);
           } catch (err) {
-            failed.push({
-              uuid: input.uuid,
-              error: err instanceof Error ? err.message : String(err),
-            });
+            failed.push({ uuid: input.uuid, error: err instanceof Error ? err.message : String(err) });
             continue;
           }
         }
@@ -2058,17 +1795,12 @@ function buildClient(state: ClientState): SnClient {
           assertCanEditContent(existing, input.text !== undefined);
           ({ nextType, extra: nextExtra } = updateShape(existing, input.noteType, input.editor));
         } catch (err) {
-          failed.push({
-            uuid: input.uuid,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          failed.push({ uuid: input.uuid, error: err instanceof Error ? err.message : String(err) });
           continue;
         }
         const nextTextRaw = input.text ?? existing.text;
         const nextText =
-          nextType === "super" && input.text !== undefined
-            ? normalizeSuperText(input.text)
-            : nextTextRaw;
+          nextType === "super" && input.text !== undefined ? normalizeSuperText(input.text) : nextTextRaw;
         const merged = {
           uuid: input.uuid,
           title: input.title ?? existing.title,
@@ -2113,14 +1845,12 @@ function buildClient(state: ClientState): SnClient {
             ...p.merged,
             createdAt: saved.created_at ?? p.existing.createdAt,
             updatedAt: saved.updated_at ?? p.existing.updatedAt,
-            created_at_timestamp:
-              saved.created_at_timestamp ?? p.existing.created_at_timestamp,
-            updated_at_timestamp:
-              saved.updated_at_timestamp ?? p.existing.updated_at_timestamp,
+            created_at_timestamp: saved.created_at_timestamp ?? p.existing.created_at_timestamp,
+            updated_at_timestamp: saved.updated_at_timestamp ?? p.existing.updated_at_timestamp,
           });
         }
       }
-      // Tag changes ride on the tag items, not the note push — apply after.
+      // Tag changes ride on the tag items, not the note push â€” apply after.
       for (const p of prepared) {
         if (p.tags !== undefined && state.notesCache.has(p.uuid)) {
           try {
@@ -2139,7 +1869,6 @@ function buildClient(state: ClientState): SnClient {
         failed,
       };
     },
-
     async deleteNotesBatch(uuids, permanent) {
       await ensureFresh(state, 0, () => fullSync(state));
       const sc = currentScope();
@@ -2183,10 +1912,7 @@ function buildClient(state: ClientState): SnClient {
               references: existing.references,
               extra: existing.extra,
             },
-            {
-              uuid: defaultItemsKey().uuid,
-              itemsKey: defaultItemsKey().itemsKey,
-            },
+            { uuid: defaultItemsKey().uuid, itemsKey: defaultItemsKey().itemsKey },
           );
           items.push({
             ...raw,
@@ -2215,25 +1941,19 @@ function buildClient(state: ClientState): SnClient {
                 ...t.existing,
                 trashed: true,
                 updatedAt: saved?.updated_at ?? t.existing.updatedAt,
-                updated_at_timestamp:
-                  saved?.updated_at_timestamp ??
-                  t.existing.updated_at_timestamp,
+                updated_at_timestamp: saved?.updated_at_timestamp ?? t.existing.updated_at_timestamp,
               });
             }
           }
         }
       }
       const failedUuids = new Set(failed.map((f) => f.uuid));
-      return {
-        deleted: uuids.filter((u) => !failedUuids.has(u)),
-        failed,
-      };
+      return { deleted: uuids.filter((u) => !failedUuids.has(u)), failed };
     },
 
     async updateNote({ uuid, title, text, noteType, editor, tags, trashed, archived, pinned }) {
-      // Sync inconditionnel avant mutation : sinon on peut écraser une
-      // révision plus récente produite par une autre instance du serveur
-      // (cf. intakes/mcp-standardnotes-cache-staleness.md).
+      // Sync before mutating, or we can overwrite a newer revision written by
+      // another server instance (cache staleness).
       await ensureFresh(state, 0, () => fullSync(state));
       if (!scopeAllows(currentScope(), uuid)) throw noteNotFound(uuid);
       const existing = state.notesCache.get(uuid);
@@ -2255,16 +1975,12 @@ function buildClient(state: ClientState): SnClient {
         editor !== undefined ||
         (archived !== undefined && archived !== existing.archived) ||
         (pinned !== undefined && pinned !== existing.pinned);
-      const trashChanged =
-        trashed !== undefined && trashed !== existing.trashed;
+      const trashChanged = trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
       if (contentChanged || trashChanged) {
         const { nextType, extra: nextExtra } = updateShape(existing, noteType, editor);
         const nextTextRaw = text ?? existing.text;
-        nextText =
-          nextType === "super" && text !== undefined
-            ? normalizeSuperText(text)
-            : nextTextRaw;
+        nextText = nextType === "super" && text !== undefined ? normalizeSuperText(text) : nextTextRaw;
         const merged = {
           uuid,
           title: title ?? existing.title,
@@ -2282,10 +1998,8 @@ function buildClient(state: ClientState): SnClient {
           ...merged,
           createdAt: saved.created_at ?? existing.createdAt,
           updatedAt: saved.updated_at ?? existing.updatedAt,
-          created_at_timestamp:
-            saved.created_at_timestamp ?? existing.created_at_timestamp,
-          updated_at_timestamp:
-            saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+          created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+          updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
         });
       }
       if (tags !== undefined) {
@@ -2297,7 +2011,6 @@ function buildClient(state: ClientState): SnClient {
         currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
       };
     },
-
     async appendNote({ uuid, content, position, section }) {
       return applyTextEdit(uuid, (text) => {
         if (section !== undefined && section !== "") {
@@ -2306,8 +2019,8 @@ function buildClient(state: ClientState): SnClient {
         const eol = text.includes("\r\n") ? "\r\n" : "\n";
         if (text === "") return content;
         if (position === "prepend") return content + eol + eol + text;
-        // Rows appended to a note that ends in a table join the table
-        // directly; a blank line between them would split it in two.
+        // Rows appended to a note that ends in a table join the table directly;
+        // a blank line between them would split it in two.
         const trimmed = text.replace(/(\r?\n)+$/, "");
         const lastLine = trimmed.split(/\r?\n/).pop();
         if (continuesBlock(lastLine, content)) return trimmed + eol + content;
@@ -2347,11 +2060,7 @@ function buildClient(state: ClientState): SnClient {
       if (!scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       const n = state.notesCache.get(noteUuid);
       if (!n || !aiReadable(n)) throw noteNotFound(noteUuid);
-      return outline(n.text).map((h) => ({
-        level: h.level,
-        title: h.title,
-        path: h.path,
-      }));
+      return outline(n.text).map((h) => ({ level: h.level, title: h.title, path: h.path }));
     },
 
     async deleteNote(uuid, permanent) {
@@ -2390,10 +2099,7 @@ function buildClient(state: ClientState): SnClient {
             references: existing.references,
             extra: existing.extra,
           },
-          {
-            uuid: defaultItemsKey().uuid,
-            itemsKey: defaultItemsKey().itemsKey,
-          },
+          { uuid: defaultItemsKey().uuid, itemsKey: defaultItemsKey().itemsKey },
         );
         const res = await pushItems([
           {
@@ -2409,12 +2115,10 @@ function buildClient(state: ClientState): SnClient {
         state.notesCache.set(uuid, {
           ...merged,
           updatedAt: saved?.updated_at ?? existing.updatedAt,
-          updated_at_timestamp:
-            saved?.updated_at_timestamp ?? existing.updated_at_timestamp,
+          updated_at_timestamp: saved?.updated_at_timestamp ?? existing.updated_at_timestamp,
         });
       }
     },
-
     async listTags() {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
@@ -2437,9 +2141,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       if (sc !== null && sc.hiddenTags.has(uuid)) return null;
-      if (sc !== null && sc.allowTags !== null && !sc.allowTags.has(uuid)) {
-        return null;
-      }
+      if (sc !== null && sc.allowTags !== null && !sc.allowTags.has(uuid)) return null;
       const t = state.tagsCache.get(uuid);
       if (!t) return null;
       const full = toFullTag(t);
@@ -2448,8 +2150,8 @@ function buildClient(state: ClientState): SnClient {
     },
 
     async createTag({ title, parent }) {
-      // Sync forcé : le duplicate-title-under-same-parent check ne vaut
-      // rien sur un cache périmé.
+      // Forced sync: the duplicate-title-under-same-parent check is worthless
+      // on a stale cache.
       await ensureFresh(state, 0, () => fullSync(state));
       const scCreateTag = currentScope();
       if (scCreateTag !== null && scCreateTag.allowTags !== null && parent === undefined) {
@@ -2462,36 +2164,26 @@ function buildClient(state: ClientState): SnClient {
       if (parent !== undefined) {
         assertCanNestTags();
         assertTagVisible(scCreateTag, parent);
-        if (!state.tagsCache.has(parent)) {
-          throw new Error(`Parent tag ${parent} not found`);
-        }
+        if (!state.tagsCache.has(parent)) throw new Error(`Parent tag ${parent} not found`);
       }
       // SN allows same-title tags under different parents (like folders), so
-      // scope the duplicate check to actual siblings, not the whole vault.
+      // scope the duplicate check to actual siblings.
       const sibling = [...state.tagsCache.values()].find(
         (t) => t.title === title && parentUuidOf(t) === (parent ?? null),
       );
       if (sibling) {
-        throw new Error(
-          `Tag with title "${title}" already exists under the same parent (uuid=${sibling.uuid})`,
-        );
+        throw new Error(`Tag with title "${title}" already exists under the same parent (uuid=${sibling.uuid})`);
       }
       const uuid = crypto.randomUUID();
-      const references: TagReference[] =
-        parent !== undefined ? [makeParentRef(parent)] : [];
+      const references: TagReference[] = parent !== undefined ? [makeParentRef(parent)] : [];
       await pushTag(null, { uuid, title, references });
       return uuid;
     },
-
     async updateTag({ uuid, title, parent }) {
       await ensureFresh(state, 0, () => fullSync(state));
       const scUpdateTag = currentScope();
       assertTagMutable(scUpdateTag, uuid);
-      if (
-        parent === null &&
-        scUpdateTag !== null &&
-        scUpdateTag.allowTags !== null
-      ) {
+      if (parent === null && scUpdateTag !== null && scUpdateTag.allowTags !== null) {
         throw new ToolError(
           "scope_move_denied",
           "Moving a tag to the top level would take it (and its notes) outside your config scope.",
@@ -2505,55 +2197,37 @@ function buildClient(state: ClientState): SnClient {
       const existing = state.tagsCache.get(uuid);
       if (!existing) throw new Error(`Tag ${uuid} not found`);
       if (title === undefined && parent === undefined) {
-        throw new Error(
-          `updateTag on ${uuid}: provide at least one of { title, parent }`,
-        );
+        throw new Error(`updateTag on ${uuid}: provide at least one of { title, parent }`);
       }
       let references = existing.references;
       if (parent !== undefined) {
         if (parent !== null) {
-          if (!state.tagsCache.has(parent)) {
-            throw new Error(`Parent tag ${parent} not found`);
-          }
+          if (!state.tagsCache.has(parent)) throw new Error(`Parent tag ${parent} not found`);
           if (wouldCreateCycle(state.tagsCache, uuid, parent)) {
-            throw new Error(
-              `Cannot make tag ${uuid} a child of ${parent}: would create a cycle`,
-            );
+            throw new Error(`Cannot make tag ${uuid} a child of ${parent}: would create a cycle`);
           }
         }
         references = stripParentRefs(references);
         if (parent !== null) references = [...references, makeParentRef(parent)];
       }
       const nextTitle = title ?? existing.title;
-      // Same sibling-uniqueness check as createTag, using whatever parent the
-      // tag will end up with after this update.
-      const nextParent =
-        parent !== undefined ? parent : parentUuidOf(existing);
+      const nextParent = parent !== undefined ? parent : parentUuidOf(existing);
       const sibling = [...state.tagsCache.values()].find(
-        (t) =>
-          t.uuid !== uuid &&
-          t.title === nextTitle &&
-          parentUuidOf(t) === (nextParent ?? null),
+        (t) => t.uuid !== uuid && t.title === nextTitle && parentUuidOf(t) === (nextParent ?? null),
       );
       if (sibling) {
-        throw new Error(
-          `Tag with title "${nextTitle}" already exists under the same parent (uuid=${sibling.uuid})`,
-        );
+        throw new Error(`Tag with title "${nextTitle}" already exists under the same parent (uuid=${sibling.uuid})`);
       }
-      await pushTag(existing, {
-        uuid,
-        title: nextTitle,
-        references,
-      });
+      await pushTag(existing, { uuid, title: nextTitle, references });
     },
 
     async deleteTag(uuid) {
       await ensureFresh(state, 0, () => fullSync(state));
       const scDelete = currentScope();
       assertTagMutable(scDelete, uuid);
-      // Under an allowlist, deleting a tag can orphan more than notes:
-      // child tags lose their parent link and fall out of scope, taking
-      // their notes with them. Refuse while either is at stake.
+      // Under an allowlist, deleting a tag can orphan more than notes: child
+      // tags lose their parent and fall out of scope, taking their notes with
+      // them. Refuse while either is at stake.
       if (scDelete !== null && scDelete.allowTags !== null) {
         const allowTags = scDelete.allowTags;
         const childTags = [...state.tagsCache.values()].filter(
@@ -2573,15 +2247,13 @@ function buildClient(state: ClientState): SnClient {
             (t) =>
               t.uuid !== uuid &&
               allowTags.has(t.uuid) &&
-              t.references.some(
-                (x) => x.uuid === r.uuid && x.content_type === "Note",
-              ),
+              t.references.some((x) => x.uuid === r.uuid && x.content_type === "Note"),
           );
         });
         if (orphanedNotes.length > 0) {
           throw new ToolError(
             "scope_orphan",
-            `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag — they would immediately fall outside your config scope.`,
+            `Deleting this tag would leave ${orphanedNotes.length} note(s) with no in-scope tag â€” they would immediately fall outside your config scope.`,
             "Re-file those notes under another in-scope tag first (notes_update with addTags), then delete.",
           );
         }
@@ -2601,16 +2273,13 @@ function buildClient(state: ClientState): SnClient {
       state.tagsCache.delete(uuid);
       state.encryptedItemsRaw.delete(uuid);
     },
-
     async attachTag(noteUuid, tagUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
-      // Scope escape guard: without this, a tag-scoped client could attach
-      // an invisible note to an allowed tag and then read it.
+      // Scope escape guard: without this, a scoped client could attach an
+      // invisible note to an allowed tag and then read it.
       const sc = currentScope();
       const n = state.notesCache.get(noteUuid);
-      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
-        throw noteNotFound(noteUuid);
-      }
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) throw noteNotFound(noteUuid);
       assertAiWritable(n);
       assertTagVisible(sc, tagUuid);
       await attachTagInternal(noteUuid, tagUuid);
@@ -2620,9 +2289,7 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, 0, () => fullSync(state));
       const sc = currentScope();
       const n = state.notesCache.get(noteUuid);
-      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) {
-        throw noteNotFound(noteUuid);
-      }
+      if (!n || !scopeAllows(sc, noteUuid) || !aiReadable(n)) throw noteNotFound(noteUuid);
       assertAiWritable(n);
       assertTagVisible(sc, tagUuid);
       // Under an allowlist, detaching the note's LAST in-scope tag would
@@ -2633,14 +2300,12 @@ function buildClient(state: ClientState): SnClient {
           (t) =>
             t.uuid !== tagUuid &&
             allowTags.has(t.uuid) &&
-            t.references.some(
-              (r) => r.uuid === noteUuid && r.content_type === "Note",
-            ),
+            t.references.some((r) => r.uuid === noteUuid && r.content_type === "Note"),
         );
         if (remaining.length === 0) {
           throw new ToolError(
             "scope_orphan",
-            "Detaching this tag would leave the note with no in-scope tag — it would immediately fall outside your config scope.",
+            "Detaching this tag would leave the note with no in-scope tag â€” it would immediately fall outside your config scope.",
             "Add another in-scope tag first (notes_update with addTags), then remove this one.",
           );
         }
@@ -2652,9 +2317,7 @@ function buildClient(state: ClientState): SnClient {
       let frontmatter: Record<string, unknown> = {};
       const delta = await applyTextEdit(uuid, (text) => {
         const next =
-          operation === "set"
-            ? setFrontmatterKey(text, key, value)
-            : deleteFrontmatterKey(text, key);
+          operation === "set" ? setFrontmatterKey(text, key, value) : deleteFrontmatterKey(text, key);
         frontmatter = parseFrontmatter(next).data;
         return next;
       });
@@ -2684,16 +2347,8 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       let tagFilter: Set<string> | null = null;
-      if (tag !== undefined && tag !== "") {
-        tagFilter = resolveTagFilter(tag, true);
-      }
-      const tasks: Array<{
-        noteUuid: string;
-        noteTitle: string;
-        line: number;
-        text: string;
-        done: boolean;
-      }> = [];
+      if (tag !== undefined && tag !== "") tagFilter = resolveTagFilter(tag, true);
+      const tasks: Array<{ noteUuid: string; noteTitle: string; line: number; text: string; done: boolean }> = [];
       for (const n of state.notesCache.values()) {
         if (tasks.length >= limit) break;
         if (n.trashed || n.noteType === "super") continue;
@@ -2702,13 +2357,7 @@ function buildClient(state: ClientState): SnClient {
         if (tagFilter !== null && !tagFilter.has(n.uuid)) continue;
         for (const t of extractTasks(n.text)) {
           if (!includeDone && t.done) continue;
-          tasks.push({
-            noteUuid: n.uuid,
-            noteTitle: n.title,
-            line: t.line,
-            text: t.text,
-            done: t.done,
-          });
+          tasks.push({ noteUuid: n.uuid, noteTitle: n.title, line: t.line, text: t.text, done: t.done });
           if (tasks.length >= limit) break;
         }
       }
@@ -2718,7 +2367,6 @@ function buildClient(state: ClientState): SnClient {
     async toggleTask(noteUuid, line, done) {
       return applyTextEdit(noteUuid, (text) => setTaskState(text, line, done));
     },
-
     async listNoteRevisions(noteUuid) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const n = state.notesCache.get(noteUuid);
@@ -2726,16 +2374,10 @@ function buildClient(state: ClientState): SnClient {
         throw noteNotFound(noteUuid);
       }
       try {
-        const revisions = await authedCall(state, (cfg) =>
-          http.listRevisions(cfg, noteUuid),
-        );
+        const revisions = await authedCall(state, (cfg) => http.listRevisions(cfg, noteUuid));
         return revisions
           .filter((r) => canViewRevision(r.required_role, ent()))
-          .map((r) => ({
-          uuid: r.uuid,
-          createdAt: r.created_at,
-          updatedAt: r.updated_at,
-        }));
+          .map((r) => ({ uuid: r.uuid, createdAt: r.created_at, updatedAt: r.updated_at }));
       } catch (err) {
         throw revisionsRefused(err);
       }
@@ -2753,9 +2395,7 @@ function buildClient(state: ClientState): SnClient {
     async restoreNoteRevision(noteUuid, revisionUuid) {
       await ensureFresh(state, 0, () => fullSync(state));
       const existing = state.notesCache.get(noteUuid);
-      if (!existing || !scopeAllows(currentScope(), noteUuid)) {
-        throw noteNotFound(noteUuid);
-      }
+      if (!existing || !scopeAllows(currentScope(), noteUuid)) throw noteNotFound(noteUuid);
       assertAiWritable(existing);
       const rev = await fetchRevision(noteUuid, revisionUuid);
       const merged = {
@@ -2775,10 +2415,8 @@ function buildClient(state: ClientState): SnClient {
         ...merged,
         createdAt: saved.created_at ?? existing.createdAt,
         updatedAt: saved.updated_at ?? existing.updatedAt,
-        created_at_timestamp:
-          saved.created_at_timestamp ?? existing.created_at_timestamp,
-        updated_at_timestamp:
-          saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+        created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+        updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
       });
       return {
         previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
@@ -2791,7 +2429,7 @@ function buildClient(state: ClientState): SnClient {
       if (!isPredicateJson(predicate)) {
         throw new ToolError(
           "predicate_invalid",
-          "The predicate must be an object with an `operator` field (leaf: {keypath, operator, value}; compound: {operator: \"and\"|\"or\", value: [...]}).",
+          'The predicate must be an object with an `operator` field (leaf: {keypath, operator, value}; compound: {operator: "and"|"or", value: [...]}).',
           'Example: {"operator":"and","value":[{"keypath":"trashed","operator":"=","value":false},{"keypath":"title","operator":"startsWith","value":"Weekly"}]}',
         );
       }
@@ -2808,8 +2446,7 @@ function buildClient(state: ClientState): SnClient {
       const tags = [...state.tagsCache.values()].filter(
         (t) =>
           sc === null ||
-          (!sc.hiddenTags.has(t.uuid) &&
-            (sc.allowTags === null || sc.allowTags.has(t.uuid))),
+          (!sc.hiddenTags.has(t.uuid) && (sc.allowTags === null || sc.allowTags.has(t.uuid))),
       ).length;
       return { notes, tags, syncedAt: new Date().toISOString() };
     },
@@ -2828,8 +2465,7 @@ function buildClient(state: ClientState): SnClient {
           (t) =>
             t.references.some((r) => r.uuid === uuid && r.content_type === "Note") &&
             (sc === null ||
-              (!sc.hiddenTags.has(t.uuid) &&
-                (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
+              (!sc.hiddenTags.has(t.uuid) && (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
         )
         .map((t) => t.uuid);
     },
@@ -2849,15 +2485,12 @@ function buildClient(state: ClientState): SnClient {
       const n = templateSet(tag, opts?.shared === true)?.find((t) => t.uuid === uuid);
       if (!n) return null;
       const sc = currentScope();
-      // Only folders this client could see anyway: a shared template's
-      // out-of-scope folders are never revealed or copied onto new notes.
       const visibleTagUuids = [...state.tagsCache.values()]
         .filter(
           (t) =>
             t.references.some((r) => r.uuid === uuid && r.content_type === "Note") &&
             (sc === null ||
-              (!sc.hiddenTags.has(t.uuid) &&
-                (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
+              (!sc.hiddenTags.has(t.uuid) && (sc.allowTags === null || sc.allowTags.has(t.uuid)))),
         )
         .map((t) => t.uuid);
       return {
@@ -2865,8 +2498,8 @@ function buildClient(state: ClientState): SnClient {
         title: n.title,
         text: n.text,
         noteType: n.noteType,
-        // The template's plugin editor, when it has one: a note copied from
-        // this template should open in it.
+        // The template's plugin editor, when it has one: a note copied from it
+        // should open in it.
         editor: typeof n.extra.editorIdentifier === "string" ? n.extra.editorIdentifier : undefined,
         visibleTagUuids,
       };
@@ -2878,8 +2511,6 @@ function buildClient(state: ClientState): SnClient {
     },
 
     scopeReport() {
-      // Before the first sync no tags are loaded, so every entry would
-      // look unmatched.
       if (!firstSyncDone.has(state)) return null;
       return scopeReport(state.tagsCache, state.scope);
     },
@@ -2887,13 +2518,12 @@ function buildClient(state: ClientState): SnClient {
     ready() {
       return firstSyncDone.has(state);
     },
-
     async getLinks(uuid) {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const sc = currentScope();
       // One visibility rule for source, targets and backlinkers: in scope,
       // AI-readable, not trashed. A hidden note is indistinguishable from a
-      // missing one — never listed, never counted, never "resolved".
+      // missing one â€” never listed, never counted, never "resolved".
       const visible = (n: DecryptedNote | undefined): n is DecryptedNote =>
         n !== undefined && !n.trashed && scopeAllows(sc, n.uuid) && aiReadable(n);
       const source = state.notesCache.get(uuid);
@@ -2960,7 +2590,6 @@ function buildClient(state: ClientState): SnClient {
         ambiguous,
       };
     },
-
     async linkNotes({ uuid, target, section }) {
       await ensureFresh(state, 0, () => fullSync(state));
       const sc = currentScope();
@@ -2996,9 +2625,7 @@ function buildClient(state: ClientState): SnClient {
         } else {
           const eol = source.text.includes("\r\n") ? "\r\n" : "\n";
           nextText =
-            source.text === ""
-              ? link
-              : source.text + (source.text.endsWith("\n") ? eol : eol + eol) + link;
+            source.text === "" ? link : source.text + (source.text.endsWith("\n") ? eol : eol + eol) + link;
         }
         wikilinkAdded = true;
       }
@@ -3019,7 +2646,12 @@ function buildClient(state: ClientState): SnClient {
       }
       const previousSizeInBytes = Buffer.byteLength(source.text, "utf8");
       if (!wikilinkAdded && !nativeLinkAdded) {
-        return { previousSizeInBytes, currentSizeInBytes: previousSizeInBytes, wikilinkAdded, nativeLinkAdded };
+        return {
+          previousSizeInBytes,
+          currentSizeInBytes: previousSizeInBytes,
+          wikilinkAdded,
+          nativeLinkAdded,
+        };
       }
       const merged = {
         uuid: source.uuid,

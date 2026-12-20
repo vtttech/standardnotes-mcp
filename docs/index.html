@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>standardnotes-mcp — private AI access to your Standard Notes vault</title>
+<meta name="description" content="A local MCP server that gives AI assistants end-to-end-encrypted access to your Standard Notes vault, with tag scopes and per-note AI rules enforced in the server.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#101418;color:#e7edf2;font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:#7db4f0;text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1060px;margin:0 auto;padding:0 24px 80px}
+header.hero{padding:56px 0 30px;border-bottom:1px solid #1e2833}
+.hero h1{font-size:32px;margin:0 0 8px;letter-spacing:-.01em}
+.hero p.tag{font-size:18px;color:#a8b6c4;margin:0 0 20px;max-width:760px}
+.links{display:flex;flex-wrap:wrap;gap:10px}
+.links a{border:1px solid #2a3440;background:#141b23;border-radius:999px;padding:6px 14px;font-size:13.5px;color:#cfe0f2}
+.links a:hover{border-color:#3b7dd8;text-decoration:none}
+h2{font-size:22px;margin:44px 0 6px}
+h3{font-size:16.5px;margin:22px 0 4px}
+p{margin:8px 0}
+.muted{color:#93a3b3}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-top:14px}
+.card{background:#171d24;border:1px solid #2a3440;border-radius:12px;padding:16px 18px}
+.card b{display:block;margin-bottom:4px;color:#e7edf2}
+.card span{color:#a8b6c4;font-size:13.5px;line-height:1.55}
+.flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:10px;align-items:center;margin-top:14px}
+.flow .box{background:#171d24;border:1px solid #2a3440;border-radius:12px;padding:12px 14px;font-size:13.5px;color:#a8b6c4}
+.flow .box b{display:block;color:#e7edf2;font-size:14.5px;margin-bottom:2px}
+.flow .arrow{color:#4c6382;font-size:20px;text-align:center}
+code{font-family:ui-monospace,Consolas,monospace;color:#cbd7e2;font-size:.92em}
+pre{background:#0e1318;border:1px solid #223040;border-radius:10px;padding:13px 15px;font-size:13px;line-height:1.55;overflow-x:auto;margin:10px 0;color:#cbd7e2}
+pre code{font-size:13px}
+table{border-collapse:collapse;width:100%;margin-top:10px;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #1e2833;vertical-align:top}
+th{color:#b7c4d0;font-weight:600;font-size:13px}
+td{color:#c7d3de}
+td b{color:#e7edf2}
+.pill{display:inline-block;font-size:11px;border:1px solid #245636;color:#9fdcb4;border-radius:999px;padding:1px 8px;margin-left:6px;vertical-align:middle}
+.pill.blue{border-color:#31506e;color:#cfe0f2;background:#16222f}
+ol.steps{counter-reset:s;list-style:none;padding:0;margin:12px 0 0}
+ol.steps>li{position:relative;padding:12px 14px 12px 52px;background:#171d24;border:1px solid #2a3440;border-radius:12px;margin-top:10px}
+ol.steps>li:before{counter-increment:s;content:counter(s);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:999px;background:#1a2b44;border:1px solid #31506e;color:#cfe0f2;font-weight:700;font-size:13px;display:grid;place-items:center}
+ol.steps b{color:#e7edf2}
+.warn{background:#1b1712;border:1px solid #4d3a1e;border-radius:12px;padding:12px 16px;margin-top:14px;color:#d9c9a6;font-size:14px}
+footer{margin-top:56px;border-top:1px solid #1e2833;padding-top:18px;color:#7f8fa0;font-size:13px}
+footer a{color:#93a3b3}
+@media (max-width:780px){.flow{grid-template-columns:1fr}.flow .arrow{transform:rotate(90deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="hero">
+  <h1>standardnotes-mcp</h1>
+  <p class="tag">A local <a href="https://modelcontextprotocol.io">MCP</a> server that gives AI assistants (Claude Desktop, Cursor, Claude Code, Lumo, or any MCP client) end-to-end-encrypted access to your <a href="https://standardnotes.com">Standard Notes</a> vault — with tag scopes and per-note AI rules enforced in the server, not by asking the AI nicely.</p>
+  <div class="links">
+    <a href="https://github.com/vtttech/standardnotes-mcp">GitHub</a>
+    <a href="https://www.npmjs.com/package/standardnotes-mcp">npm</a>
+    <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.vtttech%2Fstandardnotes-mcp">MCP Registry</a>
+    <a href="https://glama.ai/mcp/servers/vtttech/standardnotes-mcp">Glama</a>
+    <a href="https://github.com/vtttech/standardnotes-mcp#readme">Full README</a>
+  </div>
+</header>
+
+<h2>What it does</h2>
+<div class="cards">
+  <div class="card"><b>No secrets in AI configs</b><span>A one-time login stores the session in your OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). Client configs hold only your email and a name.</span></div>
+  <div class="card"><b>E2EE stays intact</b><span>Your password is used once to derive the key and discarded. Standard Notes' servers see ciphertext only — same as the official apps.</span></div>
+  <div class="card"><b>Per-AI control</b><span>Confine each AI to specific tags, mark notes read-only or invisible per client. Rules are enforced server-side: a misbehaving or prompt-injected model cannot reach what the server refuses to serve.</span></div>
+  <div class="card"><b>Local only</b><span>stdio transport, no network port, no model or index on disk. Search, wikilinks, templates and daily notes run in memory on your machine.</span></div>
+</div>
+
+<h2>How it works</h2>
+<div class="flow">
+  <div class="box"><b>Your AI app</b>Claude Desktop, Cursor, Claude Code, Lumo…</div>
+  <div class="arrow">⇄</div>
+  <div class="box"><b>standardnotes-mcp</b>Runs as a local process. Syncs, decrypts, enforces your rules (scopes, per-note AI rules, read-only), runs search, links and templates in memory.</div>
+  <div class="arrow">⇄</div>
+  <div class="box"><b>Standard Notes API</b><code>api.standardnotes.com</code> sees only ciphertext. Your key never leaves your machine.</div>
+</div>
+<p class="muted">Tools take note UUIDs, not titles; the AI finds a note with <code>notes_search</code> then reads or edits it. Nothing is sent anywhere except the sync traffic and whatever the AI itself chooses to read.</p>
+
+<h2>Get started</h2>
+<p>You need Node.js 20+ and a Standard Notes account on protocol 004 (any account created since 2020). Then pick one:</p>
+
+<h3>Option A — browser setup <span class="pill blue">new</span></h3>
+<p class="muted">A page served on <code>127.0.0.1</code> by your own machine walks through everything. Nothing goes anywhere except the sign-in you type, straight to Standard Notes.</p>
+<pre><code>npm install -g standardnotes-mcp
+standardnotes-mcp-setup --web</code></pre>
+<ol class="steps">
+  <li><b>Sign in.</b> Email, password, 2FA if enabled — skipped when a session is already stored. The password is used once and discarded; the session goes to your OS keychain.</li>
+  <li><b>Choose apps.</b> Apps found on this computer, or already connected, come with their check box already selected. Clear the check box for anything you don't use.</li>
+  <li><b>Name &amp; tags per app.</b> A name the per-note rules match (<code>ai-claude: no-access</code>), and the tags the app may see — select the check box for each from your vault's own tags.</li>
+  <li><b>Connect.</b> Writes each app's MCP settings (existing files are backed up first), then shows exactly what it wrote and where.</li>
+</ol>
+<p class="muted">Re-run the same command any time to change an app's tags or name: connected apps show what they see now, and only what you change is rewritten. Flags, on both <code>standardnotes-mcp-setup --web</code> and <code>standardnotes-mcp-login --web</code>: <code>--no-open</code> (print the link instead of opening a browser), <code>--port 45990</code>.</p>
+<p class="muted">The link is <b>one-time and lasts 10 minutes</b> from the moment you start the command — using the page doesn't extend it, and <b>Close</b> ends the run at once. A re-run prints a new link; an old one answers <code>403</code> (an earlier run) or <code>410</code> (expired). It is served on <code>127.0.0.1</code> only, so it must be opened on the same computer, and no MCP tool can open it for you: <code>--web</code> is the only way in.</p>
+
+<h3>Option B — the terminal</h3>
+<pre><code>npm install -g standardnotes-mcp
+standardnotes-mcp-login</code></pre>
+<p class="muted">Same steps as typed prompts: log in, pick apps, pick tags. <code>standardnotes-mcp-setup</code> re-runs it later; <code>standardnotes-mcp-logout &lt;email&gt;</code> wipes the keychain session; <code>standardnotes-mcp-install [desktop] [code]</code> is the non-interactive form. <code>standardnotes-mcp-login --web</code> opens the browser wizard too.</p>
+
+<h2>Connecting your AI apps</h2>
+<table>
+<tr><th>App</th><th>How the wizard connects it</th></tr>
+<tr><td><b>Claude (Desktop)</b></td><td>Writes <code>%APPDATA%\Claude\claude_desktop_config.json</code> (macOS: <code>~/Library/Application Support/Claude</code>; the Microsoft Store build: <code>%LOCALAPPDATA%\Claude-Data\&lt;package&gt;</code>, detected automatically).</td></tr>
+<tr><td><b>Cursor</b></td><td>Writes <code>~/.cursor/mcp.json</code>.</td></tr>
+<tr><td><b>Claude Code (CLI)</b></td><td>Runs <code>claude mcp add --scope user</code> for you. One entry in <code>~/.claude.json</code>, also read by the Claude extension for VS Code — so the CLI and VS Code share the name and tag scope.</td></tr>
+<tr><td><b>Lumo (Proton)</b></td><td>Shows the fields to fill in its Add MCP server form — no file involved.</td></tr>
+<tr><td><b>ChatGPT, Kimi Code, other</b></td><td>Copy-ready settings. ChatGPT takes remote connectors only (it has no local config file); Kimi reads <code>~/.kimi/</code>.</td></tr>
+</table>
+
+<h3>One more thing: the Frontmatter MD Editor plugin</h3>
+<p>Standard Notes shows frontmatter as plain text. The companion <a href="https://github.com/vtttech/standardnotes-frontmatter-editor">Frontmatter MD Editor</a> renders the note and folds the frontmatter into a bar with coloured AI-permission badges. In Standard Notes: <b>Preferences → Plugins → Install Custom Plugin</b>, paste <code>https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json</code>. Custom plugins are for paid Standard Notes accounts only, and the plugin is not required for the AI permissions to work — the server enforces frontmatter rules either way. The setup wizard sets <code>SN_NEW_NOTE_EDITOR=frontmatter-md-editor</code> for you on a paid account (free accounts keep it off), so new notes open in it.</p>
+
+<h2>Controlling what an AI can see</h2>
+<p>Two layers, both enforced by the server before a note ever reaches the model.</p>
+
+<h3>Tag scopes <span class="pill blue">per app</span></h3>
+<ul>
+  <li><code>SN_READ_TAGS</code> — allowlist: that app sees only notes under these tags (and their child tags).</li>
+  <li><code>SN_DENY_TAGS</code> — hidden subtrees; deny wins over allow.</li>
+  <li>Omitted = the whole vault. <code>server_status</code> reports which scopes are active and any tag that matched nothing (a typo would otherwise leave the AI seeing nothing).</li>
+</ul>
+
+<h3>Per-note rules (frontmatter)</h3>
+<pre><code>---
+ai: read-only          # every AI client: read, never change
+ai-claude: no-access   # the app named "claude" never sees this note
+ai-lumo: read-only
+---</code></pre>
+<table>
+  <tr><th>Rule</th><th>Effect for that client</th></tr>
+  <tr><td><code>ai: ok</code> (default)</td><td>normal access — nothing shown in listings</td></tr>
+  <tr><td><code>ai: read-only</code> / <code>ai-&lt;name&gt;: read-only</code></td><td>can read the note, cannot change it; listings show <code>readOnly: true</code></td></tr>
+  <tr><td><code>ai: no-access</code> / <code>ai-&lt;name&gt;: no-access</code></td><td>the note never appears and cannot be read — it looks like it doesn't exist</td></tr>
+</table>
+<p class="muted">The name is <code>SN_CLIENT_NAME</code> in that app's config (or the MCP handshake name if unset — always set it). <code>SN_GOVERNANCE=off</code> disables enforcement — not recommended.</p>
+
+<h3>Read-only mode</h3>
+<p><code>SN_READ_ONLY=true</code> registers only the read tools: the AI cannot create, edit or delete anything.</p>
+
+<h2>The security model — what each layer stops</h2>
+<ol class="steps">
+  <li><b>The AI model — fully bound.</b> Refused content never enters its context; no prompt, injection or persuasion changes what the server serves.</li>
+  <li><b>The client app — mostly bound.</b> Scopes and identity come from config <i>you</i> wrote. Check <code>server_status</code> for the active identity and policy.</li>
+  <li><b>Code running as your OS user — not bound.</b> Any program running as you can read your keychain or this server's memory and decrypt the vault without going through the MCP. For a hard boundary, run AI agents that execute commands under a separate OS user, or point them at a test account.</li>
+</ol>
+<div class="warn"><b>Things to know.</b> Client identity is not verified: anything that can edit an app's config can claim another client's name, so treat those files as sensitive. Deletes can be permanent — for clients that never delete, use <code>SN_READ_ONLY=true</code> or a narrow scope (every delete asks you first; see <code>SN_DELETE_CONFIRM</code>). Decrypted notes live in RAM while the server runs; full-disk encryption covers swap. And E2EE ends at this server by design: whatever the AI reads is sent to that AI's provider — scopes and <code>ai:</code> rules decide what it ever sees.</div>
+
+<h2>Tools</h2>
+<p>21 tools in the core set; optional groups are added with <code>SN_TOOLS</code>.</p>
+<table>
+  <tr><th>Area</th><th>Tools</th></tr>
+  <tr><td><b>Notes</b></td><td><code>notes_list</code> · <code>notes_search</code> (ranked, typo-tolerant, regex, titleOnly, exactTitle) · <code>notes_get</code> · <code>notes_create</code> (one, or up to 50 with <code>notes</code>; <code>editor</code> for a plugin editor) · <code>notes_update</code> · <code>notes_append</code> · <code>notes_replace_in</code> · <code>notes_delete</code> · <code>notes_frontmatter</code> · <code>notes_query</code> (filter by frontmatter, type, tag, date) · <code>notes_links</code> (wikilinks and backlinks) · <code>notes_tasks</code> · <code>notes_task_toggle</code></td></tr>
+  <tr><td><b>Templates</b></td><td><code>templates_list</code> · <code>notes_create_from_template</code> (<code>{{date}}</code>, <code>{{time}}</code>, … plus your own <code>vars</code>)</td></tr>
+  <tr><td><b>Tags</b></td><td><code>tags_list</code> · <code>tags_get</code> · <code>tags_create</code> · <code>tags_update</code> · <code>tags_delete</code></td></tr>
+  <tr><td><b>Status</b></td><td><code>server_status</code> — sync health, plan, active scopes, note counts</td></tr>
+  <tr><td><b><code>SN_TOOLS=history</code></b></td><td><code>notes_revisions</code> — list, get and restore past versions</td></tr>
+  <tr><td><b><code>SN_TOOLS=periodic</code></b></td><td><code>periodic_get</code> · <code>periodic_list</code> · <code>periodic_append</code> — daily, weekly and monthly notes</td></tr>
+  <tr><td><b><code>SN_TOOLS=vault</code></b></td><td><code>sync</code> · <code>vault_export</code> (opt-in, <code>SN_ALLOW_EXPORT=true</code>)</td></tr>
+</table>
+
+<h2>Configuration</h2>
+<p>Set in each app's <code>env</code> block — the wizard writes the first three for you.</p>
+<table>
+  <tr><th>Variable</th><th>What it does</th></tr>
+  <tr><td><code>SN_EMAIL</code></td><td>Your account (the email you logged in with)</td></tr>
+  <tr><td><code>SN_CLIENT_NAME</code></td><td>This app's identity for <code>ai-&lt;name&gt;:</code> rules, e.g. <code>claude</code>, <code>lumo</code></td></tr>
+  <tr><td><code>SN_READ_TAGS</code> / <code>SN_DENY_TAGS</code></td><td>Tag scope: allowlist / hidden subtrees (comma-separated)</td></tr>
+  <tr><td><code>SN_READ_ONLY</code></td><td><code>true</code> = write tools not registered</td></tr>
+  <tr><td><code>SN_TOOLS</code></td><td>Extra tool groups: <code>history,periodic</code>, or <code>all</code></td></tr>
+  <tr><td><code>SN_GOVERNANCE</code></td><td><code>on</code> (default) or <code>off</code> — frontmatter <code>ai:</code> enforcement</td></tr>
+  <tr><td><code>SN_NEW_NOTE_EDITOR</code></td><td>Editor new notes open in, e.g. <code>frontmatter-md-editor</code> (paid; free accounts get plain text)</td></tr>
+  <tr><td><code>SN_TEMPLATES_TAG</code> / <code>SN_SHARED_TEMPLATES</code></td><td>Template folder (default <code>Templates</code>) / reach templates outside the tag scope</td></tr>
+  <tr><td><code>SN_PERIODIC_TAG</code> / <code>SN_PERIODIC_TITLE</code></td><td>Tag added to daily notes; title format, e.g. <code>Today - {weekdayShort} {monthShort} {day}</code></td></tr>
+  <tr><td><code>SN_DELETE_CONFIRM</code></td><td><code>auto</code> (default): the app's own confirmation prompt, or ask you in chat</td></tr>
+  <tr><td><code>SN_TIMEZONE</code></td><td>An <b>IANA timezone name</b> for dates, journal and periodic notes and template dates — e.g. <code>Europe/London</code>, <code>America/New_York</code>. Default: your computer's timezone.</td></tr>
+  <tr><td><code>SN_SERVER_URL</code></td><td>Self-hosted server URL (default <code>https://api.standardnotes.com</code>)</td></tr>
+</table>
+
+<footer>
+  <p>More: <a href="https://github.com/vtttech/standardnotes-mcp#readme">README</a> · <a href="https://github.com/vtttech/standardnotes-mcp/blob/main/docs/troubleshooting.md">Troubleshooting</a> · <a href="https://github.com/vtttech/standardnotes-mcp/blob/main/docs/self-hosted.md">Self-hosted</a> · <a href="https://github.com/vtttech/standardnotes-mcp/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/vtttech/standardnotes-frontmatter-editor">Frontmatter MD Editor</a></p>
+  <p>MIT licence. Not affiliated with Standard Notes. Your notes never leave your machine except as your AI app sends them.</p>
+</footer>
+
+
+
+
+</div>
+</body>
+</html>

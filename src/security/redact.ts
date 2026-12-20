@@ -1,35 +1,50 @@
-const SENSITIVE_KEY_RE =
-  /\b(password|pw|mk|ak|masterKey|rootKey|itemsKey|authKey|serverPassword|session|accessToken|refreshToken|jwt|authorization)\b/i;
+/** Field names that are masked outright, in any casing. */
+const SECRET_NAMES = [
+  "password",
+  "pw",
+  "mk",
+  "ak",
+  "masterKey",
+  "rootKey",
+  "itemsKey",
+  "authKey",
+  "serverPassword",
+  "session",
+  "accessToken",
+  "refreshToken",
+  "jwt",
+  "authorization",
+];
+const SECRET_FIELD = new RegExp(`\\b(?:${SECRET_NAMES.join("|")})\\b`, "i");
 
-const LONG_TOKEN_RE = /\b[A-Za-z0-9+/_-]{32,}={0,2}\b/g;
+/** Anything that looks like a base64-ish blob of 32+ characters is treated as a token. */
+const TOKENLIKE_RUN = /\b[A-Za-z0-9+/_-]{32,}={0,2}\b/g;
 
-const MAX_DEPTH = 8;
+const NESTING_CAP = 8;
+const MASK = "[REDACTED]";
 
-export function redact(value: unknown, depth = 0): unknown {
-  if (depth > MAX_DEPTH) return "[depth-limit]";
-  if (value === null || value === undefined) return value;
-
-  if (typeof value === "string") {
-    return value.replace(LONG_TOKEN_RE, "[REDACTED]");
-  }
-
-  if (typeof value !== "object") return value;
-
-  if (Array.isArray(value)) {
-    return value.map((v) => redact(v, depth + 1));
-  }
-
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_KEY_RE.test(k)) {
-      out[k] = "[REDACTED]";
-    } else {
-      out[k] = redact(v, depth + 1);
-    }
-  }
-  return out;
+/** Replace token-like runs inside plain text. */
+function maskRuns(text: string): string {
+  return text.replace(TOKENLIKE_RUN, MASK);
 }
 
-export function redactString(s: string): string {
-  return s.replace(LONG_TOKEN_RE, "[REDACTED]");
+/** Deep copy of a log payload with secrets replaced by placeholders. */
+export function redact(payload: unknown, level = 0): unknown {
+  if (level > NESTING_CAP) return "[depth-limit]";
+  if (payload === null || payload === undefined) return payload;
+
+  if (typeof payload === "string") return maskRuns(payload);
+  if (typeof payload !== "object") return payload;
+  if (Array.isArray(payload)) return payload.map((entry) => redact(entry, level + 1));
+
+  const masked: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(payload as Record<string, unknown>)) {
+    masked[field] = SECRET_FIELD.test(field) ? MASK : redact(value, level + 1);
+  }
+  return masked;
+}
+
+/** Redact token-like runs in a single free-text string. */
+export function redactString(text: string): string {
+  return maskRuns(text);
 }

@@ -1,16 +1,17 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
 
-export const uuidSchema = z.string().uuid();
+const UUID = z.string().uuid();
+const TITLE = z.string().min(1).max(256);
 
-const titleSchema = z.string().min(1).max(256);
+export const uuidSchema = UUID;
 
 export const tagsListInput = z.object({});
 
 export const tagsGetInput = z.object({ uuid: uuidSchema });
 
 export const tagsCreateInput = z.object({
-  title: titleSchema,
+  title: TITLE,
   parent: uuidSchema
     .optional()
     .describe("Optional parent tag UUID (nests the new tag under it)"),
@@ -19,17 +20,11 @@ export const tagsCreateInput = z.object({
 export const tagsUpdateInput = z
   .object({
     uuid: uuidSchema,
-    title: titleSchema.optional(),
-    // `null` moves the tag back to the top level; omit to leave the parent
-    // link untouched.
-    parent: uuidSchema
-      .nullable()
-      .optional()
-      .describe(
-        "Tag uuid, or null for top level",
-      ),
+    title: TITLE.optional(),
+    // `null` returns the tag to the top level; omitting leaves the parent untouched.
+    parent: uuidSchema.nullable().optional().describe("Tag uuid, or null for top level"),
   })
-  .refine((v) => v.title !== undefined || v.parent !== undefined, {
+  .refine((value) => value.title !== undefined || value.parent !== undefined, {
     message: "provide at least one of title or parent",
   });
 

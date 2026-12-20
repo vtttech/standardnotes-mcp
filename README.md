@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/standardnotes-mcp)](https://www.npmjs.com/package/standardnotes-mcp) [![standardnotes-mcp MCP server](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp/badges/score.svg)](https://glama.ai/mcp/servers/vtttech/standardnotes-mcp)
 
-A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants (Lumo, Claude, Kimi, or any MCP client) end-to-end-encrypted access to your [Standard Notes](https://standardnotes.com) vault — with per-client tag scopes and per-note rules enforced in the server, not by asking the AI nicely.
+A private [MCP](https://modelcontextprotocol.io) server that implements the **Standard Notes protocol 004 (end-to-end encryption)** and gives AI assistants (Lumo, Claude, Kimi, or any MCP client) access to your [Standard Notes](https://standardnotes.com) vault — with per-client tag scopes and per-note rules enforced in the server, not by asking the AI nicely.
 
 **Built for free Standard Notes accounts.** Standard Notes includes end-to-end encryption on its free plan, so you get a private, AI-connected notes vault — with links, backlinks, ranked search, templates and weekly notes — without paying for a subscription. Paid Standard Notes features work when your account has them.
 
@@ -27,7 +27,7 @@ A private [MCP](https://modelcontextprotocol.io) server that gives AI assistants
 - **No credentials in your AI client's settings.** A one-time login stores the session in the OS keychain (Windows Credential Manager, macOS Keychain, Linux Secret Service). Client configs hold only your email and a name — nothing secret.
 - **E2EE intact.** Your password is used once at login and discarded; the derived encryption key is stored only in your OS keychain. Standard Notes' servers see ciphertext only, same as the official apps.
 - **Per-AI control.** Confine each AI client to specific tags, mark notes read-only or invisible per client, and know that every rule is enforced server-side — a misbehaving or prompt-injected model cannot reach what the server refuses to serve.
-- **Local only.** stdio transport, no network port opened, no model or index on disk. Search, links and templates all run in memory on this machine.
+- **Local only.** stdio transport, no network port opened by the server, no model or index on disk. Search, links and templates all run in memory on this machine. (The optional [`--web` setup page](#browser-setup---web) briefly listens on `127.0.0.1` while it runs; the MCP server itself opens no port.)
 
 ## Requirements
 
@@ -48,7 +48,7 @@ standardnotes-mcp-login
 |---|---|
 | `standardnotes-mcp-login` | Log in, then connect AI clients. `--no-setup` logs in only (re-login, or add another account) |
 | `standardnotes-mcp-setup` | Connect or reconfigure AI clients later (logs in first if no session exists) |
-| `standardnotes-mcp-setup --web` | The same setup in your browser: sign in, pick apps, tick tag scopes from your vault, write the configs. `--no-open` prints the link instead of opening it |
+| `standardnotes-mcp-setup --web` | The same setup in your browser: sign in, pick apps, select the check box for each tag an app may see, write the configs. One-time link, good for 10 minutes: `--no-open` prints it instead of opening it, `--port N` fixes the port. [Details](#browser-setup---web) |
 | `standardnotes-mcp-logout <email>` | Wipe the keychain session — revokes MCP access without touching your SN password |
 | `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
 | `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
@@ -67,15 +67,44 @@ npm run setup
 
 In a source checkout the commands are `npm run setup`, `npm run login` and `npm run logout -- <email>`, and the server is `dist/index.js`. After pulling changes, run `npm run build` and restart your AI clients.
 
+### Browser setup (`--web`)
+
+Setup can run as a page instead of the typed prompts — the same steps, the same config files and backups, in your browser. The page is served by your own computer on `127.0.0.1`.
+
+```bash
+standardnotes-mcp-setup --web      # connect or reconfigure AI clients (asks you to sign in if no session is stored)
+standardnotes-mcp-login --web      # the same page, straight after logging in
+npm run setup -- --web             # from a source checkout (runs from source; no build needed)
+```
+
+Both commands take the same flags:
+
+| Flag | Effect |
+|---|---|
+| `--no-open` | print the link instead of opening your browser (handy over SSH or in a terminal you're already watching) |
+| `--port N` | serve on a fixed port (default: any free port) |
+
+**The link is one-time and time-limited.** It carries a random token that only that run accepts, so:
+
+- it is valid for **10 minutes from the moment the command starts** — using the page does not extend it;
+- pressing **Close** on the last page ends the run at once, and the command exits (a timeout also exits non-zero, after printing `timed out waiting; closing.`);
+- **a new run makes a new link.** An earlier link answers `403 Bad or missing token` (belongs to a previous run) or `410 Link expired` (past the 10 minutes), or fails to connect if the command has already exited — start the command again rather than reloading;
+- it listens on `127.0.0.1` only, so the browser must be on the same computer;
+- with more than one account in the keychain the page asks which one first; `SN_EMAIL` preselects it.
+
+The sign-in form on that page posts straight to Standard Notes; nothing else leaves the machine. **There is no MCP tool for this page** — `--web` (on `standardnotes-mcp-setup` or `standardnotes-mcp-login`) is the only way to open it, so an AI cannot trigger it on its own.
+
+If the link stops answering, see [troubleshooting](./docs/troubleshooting.md#the-browser-setup-link-stopped-working-403-or-410).
+
 ## Connecting AI clients
 
 The app step (in `standardnotes-mcp-login`, or later `standardnotes-mcp-setup`) offers Claude Desktop, Claude Code, ChatGPT, Kimi Code, Lumo, Cursor, or any custom client. Claude Desktop, Claude Code and Cursor are marked when they're found on this computer, and pressing Enter connects those. For Claude Desktop and Cursor it writes the config directly, with a timestamped backup. For Claude Code it offers to run `claude mcp add --scope user ...` for you (the server is then available in every project), and prints the command instead if you decline or it fails. For the rest it prints ready-to-paste settings with the exact paths for your machine.
 
 Claude Desktop's config is written to the file **that build reads**: `%APPDATA%\Claude\claude_desktop_config.json` for the standard Windows installer, and `%LOCALAPPDATA%\Claude-Data\<package family>\claude_desktop_config.json` for the Microsoft Store build (which never reads the `%APPDATA%` file). The full path written is always printed, and if its folder didn't exist setup says so rather than assuming — see [troubleshooting](./docs/troubleshooting.md#windows-claude-desktop-never-shows-the-server) if the server doesn't appear. `--config <path>` (or `SN_CLAUDE_CONFIG`) writes to the file you name instead.
 
-Prefer a page to the prompts? **`standardnotes-mcp-setup --web`** (or `standardnotes-mcp-login --web`) opens the same steps in your browser: sign in (skipped when a session is already stored), tick the apps, tick the tags each may see from your vault, and it writes the same configs — including on a re-run, where every connected app shows what it currently sees. The page is served by your own computer on `127.0.0.1` with a one-time link; nothing is sent anywhere except the sign-in you type, straight to Standard Notes. `--no-open` prints the link instead of opening it, `--port N` fixes the port.
+Prefer a page to the prompts? **[Browser setup (`--web`)](#browser-setup---web)** opens the same steps in your browser: sign in (skipped when a session is already stored), select the check box for each app to connect and for each tag it may see from your vault, and it writes the same configs — including on a re-run, where every connected app shows what it currently sees. The page is served by your own computer on `127.0.0.1` with a one-time link that lasts 10 minutes; nothing is sent anywhere except the sign-in you type, straight to Standard Notes.
 
-Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings.
+Each app gets a name (`SN_CLIENT_NAME`) that per-note rules such as `ai-lumo: no-access` match. Setup doesn't ask: it keeps the name already in the app's config, or uses the app's default (`claude`, `lumo`, `cursor`, ...); only "Other" asks for one. To change it, edit `SN_CLIENT_NAME` in the app's MCP settings. Claude Code's entry is the top-level `mcpServers` entry in `~/.claude.json`, which the **Claude extension for VS Code** reads too — one entry, so the CLI and VS Code share the same name and tag scope, and VS Code sessions are recorded under the CLI's `SN_CLIENT_NAME` as well.
 
 For each client it asks which tags it may see, checks the names against your vault, and writes them as `SN_READ_TAGS` (see [scopes](#limiting-an-ai-to-tags-scopes)). Press Enter for the whole vault. When re-running setup for a client that already has tags set, Enter keeps them and `all` removes the limit. Settings you added by hand, such as `SN_DENY_TAGS` or `SN_READ_ONLY`, are kept.
 
@@ -115,7 +144,7 @@ Run `standardnotes-mcp-login` and pick Lumo: it prints these fields with the exa
 | **Description (optional)** | `Search, read and edit notes in my Standard Notes vault.` — Lumo is sent this text; never put credentials in it. |
 | **Transport** | `Local (command)` |
 | **Command** | `node` (if Lumo can't find it, use the full path from `where node` / `which node`) |
-| **Args (one per line)** | The absolute path to the server: the output of `npm root -g` followed by `\standardnotes-mcp\dist\index.js` (e.g. `C:\Users\you\AppData\Roaming\npm\node_modules\standardnotes-mcp\dist\index.js`), or `dist\index.js` in a source checkout — one line, no quotes |
+| **Args (one per line)** | The absolute path to the server: the output of `npm root -g` followed by `/standardnotes-mcp/dist/index.js` — on Windows that is `\standardnotes-mcp\dist\index.js` (e.g. `C:\Users\you\AppData\Roaming\npm\node_modules\standardnotes-mcp\dist\index.js`), on macOS/Linux `/usr/local/lib/node_modules/standardnotes-mcp/dist/index.js` — or `dist/index.js` in a source checkout. One line, no quotes |
 | **Environment** | `SN_EMAIL=you@example.com` and `SN_CLIENT_NAME=lumo`, one per line; optionally `SN_READ_TAGS=...`, `SN_DENY_TAGS=...`, `SN_READ_ONLY=true`, `SN_TOOLS=...` |
 | **Secret environment** | Leave empty. Your session is in the OS keychain. Never put your Standard Notes password anywhere. |
 
@@ -257,7 +286,7 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 
 ### Frontmatter MD Editor plugin
 
-Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins need a paid Standard Notes plan; on a free account, frontmatter works the same, it just shows as text at the top of the note.
+Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins are for paid Standard Notes accounts only, and the plugin is not required for the AI permissions to work — the server enforces frontmatter rules whether or not it is installed; on a free account frontmatter works the same, it just shows as text at the top of the note.
 
 Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
 
@@ -265,7 +294,7 @@ Install it in Standard Notes under **Preferences > Plugins > Install Custom Plug
 https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json
 ```
 
-This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` — one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed.
+This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` — one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed. The browser setup sets `SN_NEW_NOTE_EDITOR=frontmatter-md-editor` for you on a paid account when the app's config has no editor of its own (an existing `SN_NEW_NOTE_EDITOR` is kept), and leaves it unset on a free plan. If the plugin is not installed yet, those notes open in Standard Notes' Plain editor until it is — the text is intact and they switch to the plugin once it is installed.
 
 ## The security model — what each layer stops
 
@@ -346,7 +375,7 @@ All tools validate input. Mutating note tools return size deltas so an accidenta
 | `SN_SHARED_TEMPLATES` | `false` | `true` = this AI can use every note with that tag as a template, even outside `SN_READ_TAGS` (read-only, template tools only; see [Templates with tag scopes](#templates-with-tag-scopes)) |
 | `SN_PERIODIC_TAG` | unset | Tag added to new daily/weekly/monthly notes |
 | `SN_PERIODIC_TITLE` | unset | Title format for the **daily** journal note, e.g. `Today - {weekdayShort} {monthShort} {day}` for daily notes named `Today - Thu Dec 10`; the same format finds *and* creates the note. Placeholders: `{label}` (2026-12-10), `{date}`, `{year}`, `{month}`, `{monthShort}`, `{monthLong}`, `{day}`, `{weekdayShort}`, `{weekdayLong}`, `{isoWeek}`, `{week}` (English names). Unset: `Journal {label}`. Weekly and monthly notes keep `Week {label}` / `Month {label}`. Unknown placeholders are logged and ignored |
-| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `frontmatter-md-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. |
+| `SN_NEW_NOTE_EDITOR` | unset | Editor new notes open in when the AI doesn't ask for a type, e.g. `frontmatter-md-editor` for a custom plugin. Paid accounts only, since Standard Notes doesn't let free accounts install custom plugins; free accounts keep plain text. The text stays plain markdown, so the note is still readable in other editors. Unset: Markdown on paid, plain text on free. The browser setup sets it to `frontmatter-md-editor` on a paid account when the app's config has no editor of its own, and leaves it unset on a free plan. |
 | `SN_DELETE_CONFIRM` | `auto` | How deletes and trashing are confirmed. `auto`: the app's confirmation prompt, or the AI asks you in chat in apps without one (such as Lumo). `prompt`: only the app's prompt; apps without one can't delete. `off`: no confirmation. The older `SN_DELETE_ELICITATION=true` means `prompt`. |
 | `SN_ALLOW_EXPORT` | `false` | `true` registers `vault_export` (writes decrypted plaintext to disk) |
 | `SN_EXPORT_DIR` | unset | Confine exports to this directory |
@@ -413,4 +442,4 @@ npm run dev       # tsx watch
 
 ## Credits & license
 
-MIT. Based on [lozit/mcp-standardnotes](https://github.com/lozit/mcp-standardnotes) by Guillaume Ferrari. Cryptographic primitives by [libsodium](https://doc.libsodium.org). Developed in collaboration with [Lumo](https://lumo.proton.me), Proton's private AI assistant. Not affiliated with Standard Notes or Proton.
+MIT. This project implements the Standard Notes protocol 004 (end-to-end encryption) — see [docs/protocol-004.md](./docs/protocol-004.md). Cryptographic primitives by [libsodium](https://doc.libsodium.org). Developed in collaboration with [Lumo](https://lumo.proton.me), Proton's private AI assistant. Not affiliated with Standard Notes or Proton.
