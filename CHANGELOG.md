@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.5.1] - 2026-12-19
 
 ### Changed
 - On macOS, a Node running from a Homebrew Cellar path (for example `/opt/homebrew/Cellar/node/23.11.0/bin/node`) is now written to client configs as Homebrew's stable link, `/opt/homebrew/bin/node` on Apple Silicon or `/usr/local/bin/node` on Intel, when that link resolves to the same binary. `brew upgrade node` no longer leaves the config pointing at a removed version. Other paths and platforms are written as before.
