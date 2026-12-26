@@ -44,12 +44,12 @@ ai-kimi: ok          # Kimi specifically: full access (per-client beats global)
 
 ### Frontmatter MD Editor plugin
 
-Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins are for paid Standard Notes accounts only, and the plugin is not required for the AI permissions to work - the server enforces frontmatter rules whether or not it is installed; on a free account frontmatter works the same, it just shows as text at the top of the note.
+Standard Notes' own editors show frontmatter as raw text at the top of the note. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-md-editor) is a companion editor plugin. It shows markdown notes rendered, and folds the frontmatter into a one-line bar with the note's AI permissions as coloured badges. It reads frontmatter by the same rules as this server. Custom plugins are for paid Standard Notes accounts only, and the plugin is not required for the AI permissions to work - the server enforces frontmatter rules whether or not it is installed; on a free account frontmatter works the same, it just shows as text at the top of the note.
 
 Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
 
 ```
-https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json
+https://vtttech.github.io/standardnotes-frontmatter-md-editor/frontmatter-md-editor.json
 ```
 
 This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` - one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed. The browser setup sets `SN_NEW_NOTE_EDITOR=frontmatter-md-editor` for you on a paid account when the app's config has no editor of its own (an existing `SN_NEW_NOTE_EDITOR` is kept), and leaves it unset on a free plan. If the plugin is not installed yet, those notes open in Standard Notes' Plain editor until it is - the text is intact and they switch to the plugin once it is installed.

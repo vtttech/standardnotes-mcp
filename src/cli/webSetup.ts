@@ -509,7 +509,7 @@ function scopePage(opts: {
 }
 
 const FRONTMATTER_PLUGIN_URL =
-  "https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json";
+  "https://vtttech.github.io/standardnotes-frontmatter-md-editor/frontmatter-md-editor.json";
 
 /** Editor identifier of the companion plugin (SN_NEW_NOTE_EDITOR), paid accounts only. */
 const FRONTMATTER_EDITOR_ID = "frontmatter-md-editor";
