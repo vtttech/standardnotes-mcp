@@ -508,8 +508,10 @@ function scopePage(opts: {
   );
 }
 
-const FRONTMATTER_PLUGIN_URL =
-  "https://vtttech.github.io/standardnotes-frontmatter-md-editor/frontmatter-md-editor.json";
+// Served by vtttech.com, not from the plugin's GitHub Pages site: Standard Notes
+// fetches a plugin manifest with credentials, and Pages' wildcard CORS is
+// refused for those requests (see docs/scopes-and-rules.md).
+const FRONTMATTER_PLUGIN_URL = "https://vtttech.com/plugins/frontmatter-md-editor.json";
 
 /** Editor identifier of the companion plugin (SN_NEW_NOTE_EDITOR), paid accounts only. */
 const FRONTMATTER_EDITOR_ID = "frontmatter-md-editor";
