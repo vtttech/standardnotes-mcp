@@ -49,7 +49,9 @@ Standard Notes' own editors show frontmatter as raw text at the top of the note.
 Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
 
 ```
-https://vtttech.github.io/standardnotes-frontmatter-md-editor/frontmatter-md-editor.json
+https://vtttech.com/plugins/frontmatter-md-editor.json
 ```
+
+That address serves the plugin's manifest. It is not the plugin's GitHub Pages address: Standard Notes downloads a custom plugin's manifest with credentials, and a browser refuses a credentialed response from GitHub Pages (which answers `Access-Control-Allow-Origin: *`); installing straight from Pages ends in "Error downloading package details. Please check the extension link and try again.". The plugin's own files still come from GitHub Pages - the editor loads in an iframe, which this does not affect.
 
 This server keeps a note in that editor when the AI edits it. To have new notes open in it too, set `SN_NEW_NOTE_EDITOR=frontmatter-md-editor`, or let the AI name one per note with `editor` on `notes_create` - one call, so the note never exists briefly in another editor. To move existing notes, ask the AI to switch them: it sets `editor` with `notes_update`, up to 50 notes at a time, and the text is not changed. The browser setup sets `SN_NEW_NOTE_EDITOR=frontmatter-md-editor` for you on a paid account when the app's config has no editor of its own (an existing `SN_NEW_NOTE_EDITOR` is kept), and leaves it unset on a free plan. If the plugin is not installed yet, those notes open in Standard Notes' Plain editor until it is - the text is intact and they switch to the plugin once it is installed.
