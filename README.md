@@ -78,7 +78,7 @@ Setup connects [Claude Desktop](./docs/clients.md#claude-desktop), [Claude Code]
 - **Templates and daily notes**: copy a template into a new note with placeholders filled; daily, weekly and monthly notes, in your own title format. Read [docs/templates-and-daily.md](./docs/templates-and-daily.md).
 - **Scopes and AI rules**: confine each AI to tags, mark notes read-only or invisible per client, and know that every rule is enforced in the server. Read [docs/scopes-and-rules.md](./docs/scopes-and-rules.md).
 - **Free vs paid**: what works on a free Standard Notes account, what is limited, and how the plan is detected. Read [docs/free-vs-paid.md](./docs/free-vs-paid.md).
-- **Frontmatter MD Editor plugin**: a companion editor for paid accounts that renders the note and folds its frontmatter into a bar of AI permission badges, read by the same rules. Read [docs/scopes-and-rules.md](./docs/scopes-and-rules.md#frontmatter-md-editor-plugin).
+- **[Frontmatter MD Editor plugin](https://github.com/vtttech/standardnotes-frontmatter-md-editor)**: a companion editor for paid accounts that renders the note and folds its frontmatter into a bar of AI permission badges, read by the same rules. Read [docs/scopes-and-rules.md](./docs/scopes-and-rules.md#frontmatter-md-editor-plugin).
 - **Tools and settings**: every tool and the optional groups in [docs/tools.md](./docs/tools.md); every `SN_*` variable in [docs/configuration.md](./docs/configuration.md).
 
 ## Security

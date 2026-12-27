@@ -251,7 +251,7 @@ describe("web setup wizard", () => {
     await w.post("/scope", { name: "claude", tag: [] });
     const done = await text(await w.get("/done"));
     expect(done).toContain("Recommended: the Frontmatter MD Editor plugin");
-    expect(done).toContain("https://vtttech.github.io/standardnotes-frontmatter-editor/frontmatter-md-editor.json");
+    expect(done).toContain("https://vtttech.github.io/standardnotes-frontmatter-md-editor/frontmatter-md-editor.json");
     await w.post("/close", {});
     await w.promise;
   });
