@@ -49,6 +49,13 @@ export interface NoteSummary {
 export interface SizeDelta {
   previousSizeInBytes: number;
   currentSizeInBytes: number;
+  /**
+   * Whether the note's text actually changed. False means the edit was a
+   * no-op (a replacement that matched nothing, a frontmatter key already at
+   * that value) and nothing was written: the result says so instead of
+   * answering a bare ok (issue #40).
+   */
+  changed: boolean;
 }
 
 export interface ReplacementSpec {

@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Unknown tool parameters are refused instead of silently dropped (issue #40). zod's object schemas discard the keys they don't declare, so `notes_create` with `content` (the field is `text`; `content` is notes_append's) created an empty note and answered ok. Each tool now checks its arguments first: an unknown key comes back as a `ToolError` with `reason: "invalid_input"`, naming the parameters the tool does take and the closest one to what was typed (`tile` → `title`). Batch entries (`notes`, `updates`) are checked the same way, and the message names the entry by position (`notes[0]`).
+- An edit that changes nothing is no longer written, and says so with `changed: false`. `applyTextEdit` (`notes_append`, `notes_replace_in`, `notes_frontmatter`, task toggles), `notes_update` and revision restore skip the submission when the result equals the note as it is, and each result carries `changed` (`true` when something was written, including a tag change on `notes_update`). A replacement rule that matched nothing, a frontmatter key set to the value it already has, a link that was already present, or a patch with the note's current values can be told apart from a real write without a readback; a no-op no longer bumps the note's updated time.
+
 ## [3.5.1] - 2026-12-19
 
 ### Changed

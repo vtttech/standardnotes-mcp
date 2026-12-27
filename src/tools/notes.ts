@@ -10,6 +10,7 @@ import {
   toMarkdownTable,
 } from "../sn/spreadsheet.js";
 import { ToolError } from "../security/errors.js";
+import { unknownParamsError } from "./params.js";
 import { parseDateInput, resolveTimeZone } from "../sn/dates.js";
 import { parseFrontmatter } from "../sn/frontmatter.js";
 import type { DeleteGuard } from "../confirmDelete.js";
@@ -345,6 +346,20 @@ function isBatch(raw: unknown, listKey: string, singleKeys: readonly string[]): 
   return true;
 }
 
+/**
+ * Refuses keys a batch entry doesn't declare (`notes[0]`, `updates[1]`). The
+ * batch lists are described as "same fields as above" in the tool schema, so
+ * the top-level argument check never looks inside them.
+ */
+function checkBatchEntries(raw: unknown, listKey: string, tool: string, shape: z.ZodRawShape): void {
+  const list = (raw as Record<string, unknown> | null)?.[listKey];
+  if (!Array.isArray(list)) return;
+  list.forEach((entry, i) => {
+    const error = unknownParamsError(tool, shape, entry, `${listKey}[${i}]`);
+    if (error !== null) throw error;
+  });
+}
+
 const CREATE_FIELDS = ["title", "text", "noteType", "editor", "rows", "tags"] as const;
 const UPDATE_FIELDS = Object.keys(updateFields.shape);
 
@@ -615,6 +630,10 @@ export function registerNoteHandlers(client: SnClient, opts: NoteHandlerOptions 
       );
     },
     notes_create_many: async (raw: unknown) => {
+      // Batch entries are declared as "same fields as above" in the tool
+      // schema, so their fields are only checked here: an entry with a
+      // misspelled field would otherwise lose it and create a thin note.
+      checkBatchEntries(raw, "notes", "notes_create", createInput.shape);
       const { notes } = createManyInput.parse(raw);
       const prepared = notes.map((n) => prepareCreate(client, n));
       const created = await client.createNotesBatch(prepared.map((p) => p.input));
@@ -670,6 +689,7 @@ export function registerNoteHandlers(client: SnClient, opts: NoteHandlerOptions 
       return { ok: true, ...result };
     },
     notes_update_many: async (raw: unknown) => {
+      checkBatchEntries(raw, "updates", "notes_update", updateFields.shape);
       const { updates, confirmToken } = updateManyInput.parse(raw);
       if (opts.guardDelete) {
         const trashing: Array<{ uuid: string; title: string }> = [];
@@ -792,6 +812,7 @@ export function registerNoteHandlers(client: SnClient, opts: NoteHandlerOptions 
         uuid: string;
         ok: boolean;
         error?: string;
+        changed?: boolean;
         exists?: boolean;
         value?: unknown;
         frontmatter?: Record<string, unknown>;
@@ -816,8 +837,8 @@ export function registerNoteHandlers(client: SnClient, opts: NoteHandlerOptions 
             continue;
           }
           if (note.locked) refuseWrite(note, "edit frontmatter of");
-          await client.updateFrontmatter({ uuid, operation, key: key as string, value });
-          results.push({ uuid, ok: true });
+          const done = await client.updateFrontmatter({ uuid, operation, key: key as string, value });
+          results.push({ uuid, ok: true, changed: done.changed });
         } catch (err) {
           results.push({ uuid, ok: false, error: err instanceof Error ? err.message : String(err) });
         }
