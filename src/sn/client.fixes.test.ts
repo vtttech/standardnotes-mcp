@@ -569,3 +569,62 @@ describe("spreadsheet notes can't be edited as text", () => {
     expect(vault.pushed.filter((i) => i.uuid === SHEET)).toEqual([]);
   });
 });
+
+// Issue #40: a write that changes nothing used to push the note anyway and
+// answer a bare ok. Now it is not written at all and the result says
+// changed=false, so a caller can tell a real edit from a no-op.
+describe("edits that change nothing write nothing and say so", () => {
+  const N = uuid(120);
+
+  const replace = (find: string, replace: string) => ({
+    uuid: N,
+    replacements: [{ find, replace, useRegex: false, caseSensitive: true, replaceAll: true }],
+  });
+
+  it("a replacement rule that matches nothing", async () => {
+    const { client, vault } = await clientFor([{ uuid: N, title: "t", text: "hello world" }]);
+    await client.getNote(N);
+    const before = vault.pushed.length;
+    const res = await client.replaceInNote(replace("zzz", "y"));
+    expect(res).toMatchObject({ changed: false, totalReplacements: 0 });
+    expect(vault.pushed.length).toBe(before);
+    expect((await client.getNote(N))?.text).toBe("hello world");
+  });
+
+  it("a replacement that does change the text still writes, and says changed=true", async () => {
+    const { client, vault } = await clientFor([{ uuid: N, title: "t", text: "hello world" }]);
+    await client.getNote(N);
+    const before = vault.pushed.length;
+    const res = await client.replaceInNote(replace("world", "there"));
+    expect(res).toMatchObject({ changed: true, totalReplacements: 1 });
+    expect(vault.pushed.length).toBeGreaterThan(before);
+    expect((await client.getNote(N))?.text).toBe("hello there");
+  });
+
+  it("frontmatter set to the value the note already has", async () => {
+    const { client, vault } = await clientFor([{ uuid: N, title: "t", text: "---\nstatus: draft\n\n---\n\nbody" }]);
+    await client.getNote(N);
+    const before = vault.pushed.length;
+    const res = await client.updateFrontmatter({ uuid: N, operation: "set", key: "status", value: "draft" });
+    expect(res.changed).toBe(false);
+    expect(vault.pushed.length).toBe(before);
+  });
+
+  it("notes_update sent the values the note already has", async () => {
+    const { client, vault } = await clientFor([{ uuid: N, title: "t", text: "body" }]);
+    await client.getNote(N);
+    const before = vault.pushed.length;
+    const res = await client.updateNote({ uuid: N, title: "t", text: "body" });
+    expect(res.changed).toBe(false);
+    expect(vault.pushed.length).toBe(before);
+  });
+
+  it("notes_update with a real change still writes", async () => {
+    const { client, vault } = await clientFor([{ uuid: N, title: "t", text: "body" }]);
+    await client.getNote(N);
+    const before = vault.pushed.length;
+    const res = await client.updateNote({ uuid: N, title: "renamed" });
+    expect(res.changed).toBe(true);
+    expect(vault.pushed.length).toBeGreaterThan(before);
+  });
+});

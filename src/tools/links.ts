@@ -77,6 +77,8 @@ export function registerLinkHandlers(
         ...(section !== undefined ? { section } : {}),
       });
       await client.sync();
+      // changed=false: the link was already there and nothing was written
+      // (issue #40: a bare ok looked the same as a link being added).
       return { operation, ok: true, ...result };
     },
   };

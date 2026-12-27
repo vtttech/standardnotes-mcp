@@ -996,7 +996,7 @@ function buildClient(state: VaultState): SnClient {
     await pushTag(tag, { uuid: tag.uuid, title: tag.title, references: nextRefs });
   };
 
-  const syncTagsToNote = async (noteUuid: string, tagUuids: string[]): Promise<void> => {
+  const syncTagsToNote = async (noteUuid: string, tagUuids: string[]): Promise<boolean> => {
     const desired = new Set(tagUuids);
     for (const uuid of desired) {
       if (!state.tagsCache.has(uuid)) throw new Error(`Tag ${uuid} not found`);
@@ -1004,6 +1004,7 @@ function buildClient(state: VaultState): SnClient {
     // Replacing tags only touches tags this client can see: a scoped client
     // must not strip tags outside its scope that it doesn't know exist.
     const sc = currentScope();
+    let changed = false;
     for (const tag of state.tagsCache.values()) {
       if (
         sc !== null &&
@@ -1014,10 +1015,13 @@ function buildClient(state: VaultState): SnClient {
       const hasRef = tag.references.some((r) => r.uuid === noteUuid);
       if (desired.has(tag.uuid) && !hasRef) {
         await attachTagInternal(noteUuid, tag.uuid);
+        changed = true;
       } else if (!desired.has(tag.uuid) && hasRef) {
         await detachTagInternal(noteUuid, tag.uuid);
+        changed = true;
       }
     }
+    return changed;
   };
 
   const escapeRegExp = (s: string): string =>
@@ -1073,29 +1077,33 @@ function buildClient(state: VaultState): SnClient {
     const raw = state.encryptedItemsRaw.get(uuid);
     if (!raw) throw new Error(`Note ${uuid} has no encrypted record`);
     const nextText = transform(existing.text);
-    const merged = {
-      uuid,
-      title: existing.title,
-      text: nextText,
-      trashed: existing.trashed,
-      archived: existing.archived,
-      pinned: existing.pinned,
-      noteType: existing.noteType,
-      references: existing.references,
-      extra: existing.extra,
-    };
-    const saved = await submitNoteUpdate(uuid, merged, 0);
-    state.notesCache.set(uuid, {
-      ...existing,
-      text: nextText,
-      createdAt: saved.created_at ?? existing.createdAt,
-      updatedAt: saved.updated_at ?? existing.updatedAt,
-      created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
-      updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
-    });
+    const changed = nextText !== existing.text;
+    if (changed) {
+      const merged = {
+        uuid,
+        title: existing.title,
+        text: nextText,
+        trashed: existing.trashed,
+        archived: existing.archived,
+        pinned: existing.pinned,
+        noteType: existing.noteType,
+        references: existing.references,
+        extra: existing.extra,
+      };
+      const saved = await submitNoteUpdate(uuid, merged, 0);
+      state.notesCache.set(uuid, {
+        ...existing,
+        text: nextText,
+        createdAt: saved.created_at ?? existing.createdAt,
+        updatedAt: saved.updated_at ?? existing.updatedAt,
+        created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+        updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+      });
+    }
     return {
       previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
       currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
+      changed,
     };
   };
   // Resolve a tag filter (uuid or case-insensitive title) to the note uuids it
@@ -1977,6 +1985,7 @@ function buildClient(state: VaultState): SnClient {
         (pinned !== undefined && pinned !== existing.pinned);
       const trashChanged = trashed !== undefined && trashed !== existing.trashed;
       let nextText = existing.text;
+      let wroteNote = false;
       if (contentChanged || trashChanged) {
         const { nextType, extra: nextExtra } = updateShape(existing, noteType, editor);
         const nextTextRaw = text ?? existing.text;
@@ -1992,23 +2001,37 @@ function buildClient(state: VaultState): SnClient {
           references: existing.references,
           extra: nextExtra,
         };
-        const saved = await submitNoteUpdate(uuid, merged, 0);
-        state.notesCache.set(uuid, {
-          ...existing,
-          ...merged,
-          createdAt: saved.created_at ?? existing.createdAt,
-          updatedAt: saved.updated_at ?? existing.updatedAt,
-          created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
-          updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
-        });
+        // Sending the values the note already has is not a write (issue #40):
+        // nothing is submitted and the result says changed=false.
+        wroteNote =
+          merged.title !== existing.title ||
+          merged.text !== existing.text ||
+          merged.trashed !== existing.trashed ||
+          merged.archived !== existing.archived ||
+          merged.pinned !== existing.pinned ||
+          merged.noteType !== existing.noteType ||
+          (nextExtra.editorIdentifier ?? null) !== (existing.extra.editorIdentifier ?? null);
+        if (wroteNote) {
+          const saved = await submitNoteUpdate(uuid, merged, 0);
+          state.notesCache.set(uuid, {
+            ...existing,
+            ...merged,
+            createdAt: saved.created_at ?? existing.createdAt,
+            updatedAt: saved.updated_at ?? existing.updatedAt,
+            created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+            updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+          });
+        }
       }
+      let tagsChanged = false;
       if (tags !== undefined) {
         assertTagsWithinScope(currentScope(), tags);
-        await syncTagsToNote(uuid, tags);
+        tagsChanged = await syncTagsToNote(uuid, tags);
       }
       return {
         previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
         currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
+        changed: wroteNote || tagsChanged,
       };
     },
     async appendNote({ uuid, content, position, section }) {
@@ -2409,18 +2432,27 @@ function buildClient(state: VaultState): SnClient {
         references: existing.references,
         extra: extraForType(existing, rev.noteType),
       };
-      const saved = await submitNoteUpdate(noteUuid, merged, 0);
-      state.notesCache.set(noteUuid, {
-        ...existing,
-        ...merged,
-        createdAt: saved.created_at ?? existing.createdAt,
-        updatedAt: saved.updated_at ?? existing.updatedAt,
-        created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
-        updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
-      });
+      // Restoring the text the note already has is not a write (issue #40).
+      const changed =
+        merged.title !== existing.title ||
+        merged.text !== existing.text ||
+        merged.noteType !== existing.noteType ||
+        (merged.extra.editorIdentifier ?? null) !== (existing.extra.editorIdentifier ?? null);
+      if (changed) {
+        const saved = await submitNoteUpdate(noteUuid, merged, 0);
+        state.notesCache.set(noteUuid, {
+          ...existing,
+          ...merged,
+          createdAt: saved.created_at ?? existing.createdAt,
+          updatedAt: saved.updated_at ?? existing.updatedAt,
+          created_at_timestamp: saved.created_at_timestamp ?? existing.created_at_timestamp,
+          updated_at_timestamp: saved.updated_at_timestamp ?? existing.updated_at_timestamp,
+        });
+      }
       return {
         previousSizeInBytes: Buffer.byteLength(existing.text, "utf8"),
         currentSizeInBytes: Buffer.byteLength(rev.text, "utf8"),
+        changed,
       };
     },
 
@@ -2651,6 +2683,7 @@ function buildClient(state: VaultState): SnClient {
           currentSizeInBytes: previousSizeInBytes,
           wikilinkAdded,
           nativeLinkAdded,
+          changed: false,
         };
       }
       const merged = {
@@ -2677,6 +2710,7 @@ function buildClient(state: VaultState): SnClient {
         currentSizeInBytes: Buffer.byteLength(nextText, "utf8"),
         wikilinkAdded,
         nativeLinkAdded,
+        changed: true,
       };
     },
   };

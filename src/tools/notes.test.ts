@@ -46,13 +46,14 @@ function fakeClient(): SnClient {
     createNotesBatch: vi.fn(async () => [{ uuid: UUID, title: "t" }]),
     updateNotesBatch: vi.fn(async () => ({ updated: [UUID], failed: [] })),
     deleteNotesBatch: vi.fn(async () => ({ deleted: [UUID], failed: [] })),
-    updateNote: vi.fn(async () => ({ previousSizeInBytes: 4, currentSizeInBytes: 8 })),
-    appendNote: vi.fn(async () => ({ previousSizeInBytes: 4, currentSizeInBytes: 12 })),
+    updateNote: vi.fn(async () => ({ previousSizeInBytes: 4, currentSizeInBytes: 8, changed: true })),
+    appendNote: vi.fn(async () => ({ previousSizeInBytes: 4, currentSizeInBytes: 12, changed: true })),
     replaceInNote: vi.fn(async () => ({
       previousSizeInBytes: 4,
       currentSizeInBytes: 6,
       totalReplacements: 2,
       perReplacement: [{ find: "a", count: 2 }],
+      changed: true,
     })),
     getSection: vi.fn(async () => "section body"),
     getOutline: vi.fn(async () => [{ level: 1, title: "H", path: ["H"] }]),
@@ -256,7 +257,7 @@ describe("notes_frontmatter", () => {
     });
     const updateFrontmatter = vi.fn(async ({ uuid: id }: { uuid: string }) => {
       if (failing.includes(id)) throw new Error("boom");
-      return { previousSizeInBytes: 1, currentSizeInBytes: 1, frontmatter: { status: "done" } };
+      return { previousSizeInBytes: 1, currentSizeInBytes: 1, frontmatter: { status: "done" }, changed: true };
     });
     (c as unknown as Record<string, unknown>).updateFrontmatter = updateFrontmatter;
     return { c, updateFrontmatter };
@@ -294,9 +295,9 @@ describe("notes_frontmatter", () => {
     expect(updateFrontmatter).toHaveBeenCalledTimes(3);
     expect(res.ok).toBe(false);
     expect(res.results).toEqual([
-      { uuid: UUID, ok: true },
+      { uuid: UUID, ok: true, changed: true },
       { uuid: UUID3, ok: false, error: "boom" },
-      { uuid: UUID2, ok: true },
+      { uuid: UUID2, ok: true, changed: true },
     ]);
   });
 
@@ -308,7 +309,7 @@ describe("notes_frontmatter", () => {
       key: "status",
     })) as { ok: boolean; results: Array<{ ok: boolean; error?: string }> };
     expect(res.ok).toBe(false);
-    expect(res.results[0]).toEqual({ uuid: UUID, ok: true });
+    expect(res.results[0]).toEqual({ uuid: UUID, ok: true, changed: true });
     expect(res.results[1]?.error).toMatch(/not found/);
   });
 
@@ -455,7 +456,7 @@ describe("surgical edit tools", () => {
       position: "append",
       section: "Log",
     });
-    expect(res).toEqual({ ok: true, previousSizeInBytes: 4, currentSizeInBytes: 12 });
+    expect(res).toEqual({ ok: true, previousSizeInBytes: 4, currentSizeInBytes: 12, changed: true });
     expect(c.sync).toHaveBeenCalled();
   });
 
@@ -498,12 +499,84 @@ describe("surgical edit tools", () => {
     (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote({ trashed: true }));
     const res = await registerNoteHandlers(c).notes_update({ uuid: UUID, trashed: false });
     expect(c.updateNote).toHaveBeenCalledWith(expect.objectContaining({ uuid: UUID, trashed: false }));
-    expect(res).toEqual({ ok: true, previousSizeInBytes: 4, currentSizeInBytes: 8 });
+    expect(res).toEqual({ ok: true, previousSizeInBytes: 4, currentSizeInBytes: 8, changed: true });
   });
 
   it("notes_update still rejects an empty patch", async () => {
     const c = fakeClient();
     await expect(registerNoteHandlers(c).notes_update({ uuid: UUID })).rejects.toThrow();
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_replace_in says changed=false when nothing matched", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(fullNote());
+    (c.replaceInNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 4,
+      totalReplacements: 0,
+      perReplacement: [{ find: "zzz", count: 0 }],
+      changed: false,
+    });
+    const res = await registerNoteHandlers(c).notes_replace_in({
+      uuid: UUID,
+      replacements: [{ find: "zzz", replace: "y" }],
+    });
+    expect(res).toMatchObject({ ok: true, changed: false, totalReplacements: 0 });
+  });
+
+  it("notes_frontmatter says changed=false for the value the note already has", async () => {
+    const fake = fakeClient();
+    const updateFrontmatter = vi.fn(async () => ({
+      previousSizeInBytes: 13,
+      currentSizeInBytes: 13,
+      frontmatter: { status: "draft" },
+      changed: false,
+    }));
+    (fake as unknown as Record<string, unknown>).updateFrontmatter = updateFrontmatter;
+    (fake.getNote as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      fullNote({ text: "---\nstatus: draft\n---\n\nbody" }),
+    );
+    const res = await registerNoteHandlers(fake).notes_frontmatter({
+      uuid: UUID,
+      operation: "set",
+      key: "status",
+      value: "draft",
+    });
+    expect(res).toMatchObject({ ok: true, changed: false });
+  });
+});
+
+// Issue #40: the batch tools' entries are declared as "same fields as above",
+// so nothing checked their keys; a misspelled field was dropped and the note
+// was created or updated without it.
+describe("batch entries refuse unknown fields", () => {
+  it("notes_create refuses a field the note fields don't include", async () => {
+    const c = fakeClient();
+    await expect(
+      registerNoteHandlers(c).notes_create({ notes: [{ title: "A", content: "x" }] }),
+    ).rejects.toMatchObject({
+      reason: "invalid_input",
+      message: "notes_create (notes[0]) does not take `content`.",
+    });
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("names the entry's position when a later one is wrong", async () => {
+    const c = fakeClient();
+    await expect(
+      registerNoteHandlers(c).notes_create({
+        notes: [{ title: "A", text: "ok" }, { title: "B", texty: "typo" }],
+      }),
+    ).rejects.toThrow(/notes_create \(notes\[1\]\) does not take `texty`/);
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+  });
+
+  it("notes_update refuses a field its patch fields don't include", async () => {
+    const c = fakeClient();
+    await expect(
+      registerNoteHandlers(c).notes_update({ updates: [{ uuid: UUID, body: "new" }] }),
+    ).rejects.toThrow(/notes_update \(updates\[0\]\) does not take `body`/);
     expect(c.updateNote).not.toHaveBeenCalled();
   });
 });

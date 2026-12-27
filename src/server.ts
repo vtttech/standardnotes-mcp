@@ -2,7 +2,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { logger } from "./security/logger.js";
-import { isToolError } from "./security/errors.js";
+import { isToolError, type ToolError } from "./security/errors.js";
 import { makeDeleteGuard } from "./confirmDelete.js";
 import { compactResult, installSlimToolList } from "./slimTools.js";
 import { loadConfig } from "./config.js";
@@ -42,6 +42,7 @@ import { registerTaskHandlers, tasksInput, taskToggleInput } from "./tools/tasks
 import { exportInput, registerExportHandlers } from "./tools/export.js";
 import { registerHistoryHandlers, revisionsInput } from "./tools/history.js";
 import { linksInput, registerLinkHandlers } from "./tools/links.js";
+import { unknownParamsError } from "./tools/params.js";
 import {
   createFromTemplateInput,
   registerTemplateHandlers,
@@ -145,18 +146,50 @@ export async function startServer(): Promise<void> {
     "tags_update",
     "tags_delete",
   ]);
+  /** The MCP error result a ToolError becomes: reason, message, recovery hint. */
+  const toolErrorResult = (err: ToolError) => ({
+    isError: true,
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify({
+          reason: err.reason,
+          message: err.message,
+          recoveryHint: err.recoveryHint,
+        }),
+      },
+    ],
+  });
+
   type ToolRegistrar = (
     name: string,
     description: string,
     shape: z.ZodRawShape,
     handler: (args: unknown) => Promise<unknown>,
   ) => void;
+  /** The SDK takes a raw shape or a complete zod schema as the input schema. */
+  type ServerTool = (
+    name: string,
+    description: string,
+    schema: unknown,
+    handler: (args: unknown) => Promise<unknown>,
+  ) => unknown;
   const registerTool: ToolRegistrar = (name, description, shape, handler) => {
     if (config.readOnly && WRITE_TOOLS.has(name)) return;
     // SN_TOOLS: only the core set and the groups the user added. vault_export
     // has its own opt-in (SN_ALLOW_EXPORT).
     if (name !== "vault_export" && !toolEnabled(config.tools, name)) return;
-    (server.tool as ToolRegistrar)(name, description, shape, handler);
+    // A zod object drops the keys it doesn't declare, so a misspelled
+    // parameter used to vanish and the tool ran without it (issue #40:
+    // notes_create with `content` instead of `text` created an empty note).
+    // The catchall keeps unknown keys through validation so the guard below
+    // can refuse them by name before the handler runs. Defaults still apply.
+    const argsSchema = z.object(shape).catchall(z.unknown());
+    const guarded = async (args: unknown) => {
+      const error = unknownParamsError(name, shape, args);
+      return error !== null ? toolErrorResult(error) : handler(args);
+    };
+    (server.tool as unknown as ServerTool)(name, description, argsSchema, guarded);
   };
 
   const respond =
@@ -168,21 +201,7 @@ export async function startServer(): Promise<void> {
       } catch (err) {
         // ToolErrors carry a machine-readable reason + recovery hint so the
         // agent can self-correct instead of retrying the same call blindly.
-        if (isToolError(err)) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: "text" as const,
-                text: JSON.stringify({
-                  reason: err.reason,
-                  message: err.message,
-                  recoveryHint: err.recoveryHint,
-                }),
-              },
-            ],
-          };
-        }
+        if (isToolError(err)) return toolErrorResult(err);
         throw err;
       }
     };

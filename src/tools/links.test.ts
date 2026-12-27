@@ -33,7 +33,13 @@ function fakeClient() {
       tags: [],
       noteType: "markdown" as const,
     })),
-    linkNotes: vi.fn(async () => ({ linked: B, alreadyPresent: false })),
+    linkNotes: vi.fn(async () => ({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 10,
+      wikilinkAdded: true,
+      nativeLinkAdded: true,
+      changed: true,
+    })),
     sync: vi.fn(async () => ({
       notes: 1,
       tags: 0,
@@ -68,7 +74,20 @@ describe("notes_links", () => {
     });
     expect(c.linkNotes).toHaveBeenCalledWith({ uuid: A, target: B, section: "Related" });
     expect(c.sync).toHaveBeenCalled();
-    expect(res).toMatchObject({ operation: "add", ok: true });
+    expect(res).toMatchObject({ operation: "add", ok: true, changed: true });
+  });
+
+  it("says changed=false when the link was already there (issue #40)", async () => {
+    const c = fakeClient();
+    (c.linkNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      previousSizeInBytes: 4,
+      currentSizeInBytes: 4,
+      wikilinkAdded: false,
+      nativeLinkAdded: false,
+      changed: false,
+    });
+    const res = await registerLinkHandlers(c).notes_links({ operation: "add", uuid: A, target: B });
+    expect(res).toMatchObject({ operation: "add", ok: true, changed: false });
   });
 
   it("refuses to write a locked note", async () => {
