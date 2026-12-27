@@ -1,4 +1,8 @@
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  McpServer,
+  ResourceTemplate,
+  type ToolCallback,
+} from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { logger } from "./security/logger.js";
@@ -167,13 +171,6 @@ export async function startServer(): Promise<void> {
     shape: z.ZodRawShape,
     handler: (args: unknown) => Promise<unknown>,
   ) => void;
-  /** The SDK takes a raw shape or a complete zod schema as the input schema. */
-  type ServerTool = (
-    name: string,
-    description: string,
-    schema: unknown,
-    handler: (args: unknown) => Promise<unknown>,
-  ) => unknown;
   const registerTool: ToolRegistrar = (name, description, shape, handler) => {
     if (config.readOnly && WRITE_TOOLS.has(name)) return;
     // SN_TOOLS: only the core set and the groups the user added. vault_export
@@ -189,7 +186,11 @@ export async function startServer(): Promise<void> {
       const error = unknownParamsError(name, shape, args);
       return error !== null ? toolErrorResult(error) : handler(args);
     };
-    (server.tool as unknown as ServerTool)(name, description, argsSchema, guarded);
+    server.registerTool(
+      name,
+      { description, inputSchema: argsSchema },
+      guarded as ToolCallback<typeof argsSchema>,
+    );
   };
 
   const respond =
