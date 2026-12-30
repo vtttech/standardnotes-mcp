@@ -12,6 +12,7 @@ import { compactResult, installSlimToolList } from "./slimTools.js";
 import { loadConfig } from "./config.js";
 import { VERSION } from "./version.js";
 import { TOOL_GROUPS, toolEnabled } from "./toolSets.js";
+import { annotationsFor } from "./toolAnnotations.js";
 import { createClientFromSession } from "./sn/client.js";
 import { degradedFeatures } from "./sn/entitlement.js";
 import {
@@ -186,9 +187,19 @@ export async function startServer(): Promise<void> {
       const error = unknownParamsError(name, shape, args);
       return error !== null ? toolErrorResult(error) : handler(args);
     };
+    const annotation = annotationsFor(name);
     server.registerTool(
       name,
-      { description, inputSchema: argsSchema },
+      {
+        title: annotation.title,
+        description,
+        inputSchema: argsSchema,
+        annotations: {
+          title: annotation.title,
+          readOnlyHint: annotation.readOnlyHint,
+          destructiveHint: annotation.destructiveHint,
+        },
+      },
       guarded as ToolCallback<typeof argsSchema>,
     );
   };
