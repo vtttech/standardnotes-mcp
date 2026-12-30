@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - docs/troubleshooting.md: new entry for PowerShell's "running scripts is disabled on this system" after `npm install -g`, with the Command Prompt and `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` fixes.
 - docs/platforms.md (Windows): open a new terminal after installing Node.js, and a link to the PowerShell entry.
 
+### Security
+- `minimatch` is 11.0.31 in the lockfile (dependabot, #47), up from 11.0.10, with `@isaacs/nonrecursive-glob-match` 1.1.14. The advisory fixed in 11.0.25 (GHSA-p9q2-3w37-w9wr: a crafted ~6.5 KB glob pattern can stall compilation for seconds in `mergeRows()` via repeated `#mergeKeys()` recomputation) is not reachable here - `minimatch` is a dev-only dependency of `eslint` and `@typescript-eslint/parser` and is never loaded by the server - but the lockfile installs the patched version.
+
 ## [3.5.2] - 2026-12-27
 
 ### Fixed
