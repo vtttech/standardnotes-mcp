@@ -1,0 +1,22 @@
+{
+  "name": "vtttech",
+  "owner": {
+    "name": "VTT Tech",
+    "url": "https://github.com/vtttech"
+  },
+  "description": "Plugins by VTT Tech for Standard Notes and other tools.",
+  "plugins": [
+    {
+      "name": "standardnotes-mcp",
+      "source": "./claude-plugin",
+      "description": "Connect Claude to your end-to-end encrypted Standard Notes vault: search, read, create and edit notes, with tag scopes and per-note AI rules enforced in the local MCP server.",
+      "category": "productivity",
+      "tags": [
+        "standard-notes",
+        "notes",
+        "e2ee",
+        "privacy"
+      ]
+    }
+  ]
+}

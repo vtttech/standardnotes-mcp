@@ -4,13 +4,16 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.5.3] - 2026-12-30
 
 ### Added
 - `docs/install-with-ai.md`: a step-by-step install and connect guide written for an AI assistant walking someone through setup (also usable by a person): which app first, then Node, install, `setup --web`, a full restart, and a `server_status` check that defines "done", with a check after each step and rules for the assistant (never ask for the password or 2FA code in chat, never put secrets in configs, the person runs the commands, it cannot restart its own app).
 - `llms.txt` at the repository root, pointing AI tools to the install guide and the main docs.
+- `claude-plugin/`: a Claude plugin package for submitting `standardnotes-mcp` to Anthropic's directory - `.claude-plugin/plugin.json` with listing links and user settings, `.mcp.json` running `npx -y standardnotes-mcp@3.5.3`, a `standard-notes` skill, README with privacy section, LICENSE, and a 512 px icon - plus `.claude-plugin/marketplace.json` so the repository can be added as a plugin marketplace, and `PRIVACY.md` at the repository root for the listing's privacy policy URL.
 
 ### Changed
+- Every tool now carries MCP annotations: a human-readable `title`, `readOnlyHint` and `destructiveHint` (new `src/toolAnnotations.ts`). Tools that can delete or overwrite content (`notes_delete`, `notes_update`, `notes_replace_in`, `notes_frontmatter`, `tags_delete`, `notes_revisions`, `vault_export`) are marked destructive; read-only tools are marked read-only.
+- Claude plugin: display name is "Standard Notes (community MCP)" with a not-affiliated notice, and the `SN_TOOLS` setting defaults to the core tool set instead of `all`.
 - README: a pointer to the AI install guide under Quick start and in the Docs list.
 - README: the Frontmatter MD Editor moved out of the feature list into its own section ("Companion editor: Frontmatter MD Editor") explaining how it improves the per-note rules experience.
 - docs/troubleshooting.md: new entry for PowerShell's "running scripts is disabled on this system" after `npm install -g`, with the Command Prompt and `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` fixes.

@@ -1,0 +1,71 @@
+{
+  "name": "standardnotes-mcp",
+  "displayName": "Standard Notes (community MCP)",
+  "version": "3.5.3",
+  "description": "Connect Claude to your end-to-end encrypted Standard Notes vault: search, read, create and edit notes, with per-client tag scopes and per-note AI rules enforced in the local MCP server.",
+  "author": {
+    "name": "VTT Tech",
+    "url": "https://github.com/vtttech"
+  },
+  "homepage": "https://github.com/vtttech/standardnotes-mcp",
+  "repository": "https://github.com/vtttech/standardnotes-mcp",
+  "license": "MIT",
+  "icon": "./icon.png",
+  "keywords": [
+    "standard-notes",
+    "notes",
+    "mcp",
+    "e2ee",
+    "privacy"
+  ],
+  "documentationUrl": "https://github.com/vtttech/standardnotes-mcp/blob/main/docs/setup.md",
+  "supportUrl": "https://github.com/vtttech/standardnotes-mcp/issues",
+  "privacyPolicyUrl": "https://github.com/vtttech/standardnotes-mcp/blob/main/PRIVACY.md",
+  "network": {
+    "hosts": [
+      "api.standardnotes.com",
+      "registry.npmjs.org"
+    ]
+  },
+  "userConfig": {
+    "email": {
+      "type": "string",
+      "title": "Standard Notes email",
+      "description": "The email address of the Standard Notes account you signed in with.",
+      "required": true
+    },
+    "client_name": {
+      "type": "string",
+      "title": "Client name",
+      "description": "This client's identity for per-client rules such as ai-claude: no-access.",
+      "default": "claude"
+    },
+    "read_tags": {
+      "type": "string",
+      "title": "Visible tags (optional)",
+      "description": "Comma-separated tags this client may see, including their subtags. Leave empty for the whole vault."
+    },
+    "deny_tags": {
+      "type": "string",
+      "title": "Hidden tags (optional)",
+      "description": "Comma-separated tags this client must never see. A hidden tag wins over a visible one."
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read only",
+      "description": "When on, write tools are not registered and Claude can only read notes.",
+      "default": false
+    },
+    "tools": {
+      "type": "string",
+      "title": "Tool groups",
+      "description": "Extra tool groups added to the core set (for example history,periodic). Leave empty for the core set, or all for every tool.",
+      "default": ""
+    },
+    "new_note_editor": {
+      "type": "string",
+      "title": "New note editor (optional)",
+      "description": "Editor new notes open in when Claude does not ask for one, for example frontmatter-md-editor on a paid Standard Notes account."
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "standardnotes-mcp": {
+      "command": "npx",
+      "args": ["-y", "standardnotes-mcp@3.5.3"],
+      "env": {
+        "SN_EMAIL": "${user_config.email}",
+        "SN_CLIENT_NAME": "${user_config.client_name}",
+        "SN_READ_TAGS": "${user_config.read_tags}",
+        "SN_DENY_TAGS": "${user_config.deny_tags}",
+        "SN_READ_ONLY": "${user_config.read_only}",
+        "SN_TOOLS": "${user_config.tools}",
+        "SN_NEW_NOTE_EDITOR": "${user_config.new_note_editor}"
+      }
+    }
+  }
+}
