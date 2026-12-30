@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `docs/install-with-ai.md`: a step-by-step install and connect guide written for an AI assistant walking someone through setup (also usable by a person): which app first, then Node, install, `setup --web`, a full restart, and a `server_status` check that defines "done", with a check after each step and rules for the assistant (never ask for the password or 2FA code in chat, never put secrets in configs, the person runs the commands, it cannot restart its own app).
+- `llms.txt` at the repository root, pointing AI tools to the install guide and the main docs.
+
+### Changed
+- README: a pointer to the AI install guide under Quick start and in the Docs list.
+- README: the Frontmatter MD Editor moved out of the feature list into its own section ("Companion editor: Frontmatter MD Editor") explaining how it improves the per-note rules experience.
+- docs/troubleshooting.md: new entry for PowerShell's "running scripts is disabled on this system" after `npm install -g`, with the Command Prompt and `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` fixes.
+- docs/platforms.md (Windows): open a new terminal after installing Node.js, and a link to the PowerShell entry.
+
 ## [3.5.2] - 2026-12-27
 
 ### Fixed

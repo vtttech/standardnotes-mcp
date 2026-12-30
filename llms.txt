@@ -1,0 +1,20 @@
+# standardnotes-mcp
+
+> Local MCP server for end-to-end encrypted Standard Notes vaults (protocol 004). Gives AI apps scoped, rule-governed access to notes. Login is stored in the OS keychain; no secrets go in AI configs. stdio only.
+
+AI assistants helping someone install or connect this server: follow docs/install-with-ai.md step by step. Never ask for the Standard Notes password or 2FA code in chat.
+
+## Install and connect
+
+- [Installing with an AI assistant](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/install-with-ai.md): ordered steps, checks, and rules for the assistant
+- [Setup](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/setup.md): browser setup (--web), flags, from source, auth lifecycle
+- [Connecting AI clients](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/clients.md): one section per app, manual JSON config
+- [Platforms](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/platforms.md): macOS, Windows, Linux notes
+- [Troubleshooting](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/troubleshooting.md): common errors and fixes
+
+## Reference
+
+- [Configuration](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/configuration.md): every SN_* setting
+- [Tools](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/tools.md): every tool and optional group
+- [Scopes and AI rules](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/scopes-and-rules.md)
+- [Security model](https://github.com/vtttech/standardnotes-mcp/blob/main/docs/security-model.md)

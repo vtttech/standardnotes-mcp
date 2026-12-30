@@ -9,6 +9,7 @@
 
 ## Windows
 
+- After installing Node.js, open a **new** terminal window so `node` and `npm` are found. If PowerShell refuses to run `standardnotes-mcp-setup` with "running scripts is disabled on this system", see [troubleshooting](./troubleshooting.md#windows-running-scripts-is-disabled-on-this-system).
 - Claude Desktop's config goes to `%APPDATA%\Claude\claude_desktop_config.json` for the standard installer, or `%LOCALAPPDATA%\Claude-Data\<package family>\claude_desktop_config.json` for the Microsoft Store build: see [Claude Desktop](./clients.md#claude-desktop).
 - `standardnotes-mcp-setup` writes the `"command": "node"` form for you. If you wrote the config by hand and the server doesn't start, see [troubleshooting](./troubleshooting.md#windows-the-client-cant-start-standardnotes-mcp).
 - Run the tests from a path with an uppercase drive letter (`C:\...`); see [troubleshooting](./troubleshooting.md#windows-every-test-file-fails-before-running).
