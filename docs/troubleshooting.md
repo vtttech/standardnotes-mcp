@@ -48,6 +48,16 @@ The `args` path is the server inside your global npm folder (`npm root -g` print
 
 Logs go to stderr; MCP clients capture and display them.
 
+### Windows: "running scripts is disabled on this system"
+
+PowerShell blocks the `.ps1` wrappers that `npm install -g` creates, so `standardnotes-mcp-setup` (or `npm` itself) fails with `cannot be loaded because running scripts is disabled on this system`. Either run the command from **Command Prompt** (`cmd`), which uses the `.cmd` wrappers instead, or allow local scripts for your user once in PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Then run the command again. This only affects the commands you type; AI clients start the server with `node` directly and are not affected.
+
 ### Windows: the client can't start `standardnotes-mcp`
 
 Many clients can't start npm's `.cmd` command wrappers, so `"command": "standardnotes-mcp"` fails silently. Use `"command": "node"` with `"args": ["<path>\\standardnotes-mcp\\dist\\index.js"]`, where `<path>` is the output of `npm root -g` (for a source checkout, the path to its `dist\index.js`). `standardnotes-mcp-setup` writes this form for you. Restart the client fully afterwards.

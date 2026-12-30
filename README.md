@@ -63,6 +63,8 @@ Setup opens a page in your browser, served by your own computer on `127.0.0.1` w
 | `standardnotes-mcp-install [desktop] [code]` | Non-interactive: add the server to Claude Desktop and/or print the Claude Code command |
 | `standardnotes-mcp` | The MCP server itself; AI clients start it, you don't need to |
 
+**Installing with an AI assistant?** Point it at [docs/install-with-ai.md](./docs/install-with-ai.md): the steps in order, a check after each one, and the rules it must follow (it never asks for your password).
+
 **From a source checkout:** `git clone`, `npm install`, `npm run build`, `npm run setup` - see [docs/setup.md](./docs/setup.md#from-source).
 
 **Updating:** `npm install -g standardnotes-mcp@latest`, then fully restart your AI clients. What changed in each version is in [CHANGELOG.md](./CHANGELOG.md).
@@ -78,8 +80,21 @@ Setup connects [Claude Desktop](./docs/clients.md#claude-desktop), [Claude Code]
 - **Templates and daily notes**: copy a template into a new note with placeholders filled; daily, weekly and monthly notes, in your own title format. Read [docs/templates-and-daily.md](./docs/templates-and-daily.md).
 - **Scopes and AI rules**: confine each AI to tags, mark notes read-only or invisible per client, and know that every rule is enforced in the server. Read [docs/scopes-and-rules.md](./docs/scopes-and-rules.md).
 - **Free vs paid**: what works on a free Standard Notes account, what is limited, and how the plan is detected. Read [docs/free-vs-paid.md](./docs/free-vs-paid.md).
-- **[Frontmatter MD Editor plugin](https://github.com/vtttech/standardnotes-frontmatter-md-editor)**: a companion editor for paid accounts that renders the note and folds its frontmatter into a bar of AI permission badges, read by the same rules. Read [docs/scopes-and-rules.md](./docs/scopes-and-rules.md#frontmatter-md-editor-plugin).
 - **Tools and settings**: every tool and the optional groups in [docs/tools.md](./docs/tools.md); every `SN_*` variable in [docs/configuration.md](./docs/configuration.md).
+
+## Companion editor: Frontmatter MD Editor
+
+Per-note rules live in a note's frontmatter (`ai: read-only`, `ai-claude: no-access`). Standard Notes' own editors show that block as raw text at the top of every note, which makes the rules harder to read and easier to mistype. [Frontmatter MD Editor](https://github.com/vtttech/standardnotes-frontmatter-md-editor) is a companion plugin built for this server: it renders the markdown note and folds the frontmatter into a one-line bar, where each AI permission becomes a coloured badge (green `ok`, amber `read-only`, red `no-access`), other keys sit beside them, and **Show** opens the block for editing.
+
+It reads frontmatter by the same rules as the server, so the bar shows at a glance what each AI may do with the note, and notes the AI edits stay in the editor. With `SN_NEW_NOTE_EDITOR=frontmatter-md-editor` - which the browser setup sets for you on a paid account - new notes open in it too.
+
+The plugin is optional: the server enforces per-note rules whether or not it is installed. Custom plugins need a paid Standard Notes account; on a free account frontmatter still works, it just shows as text. Install it in Standard Notes under **Preferences > Plugins > Install Custom Plugin** with:
+
+```
+https://vtttech.com/plugins/frontmatter-md-editor.json
+```
+
+More: [docs/scopes-and-rules.md](./docs/scopes-and-rules.md#frontmatter-md-editor-plugin).
 
 ## Security
 
@@ -87,6 +102,7 @@ The AI model is fully bound by the server: refused content never enters its cont
 
 ## Docs
 
+- [docs/install-with-ai.md](./docs/install-with-ai.md): step-by-step install for an AI assistant (or a person), with checks and rules
 - [docs/setup.md](./docs/setup.md): browser setup (`--web`) and its one-time link, flags, from-source install, auth lifecycle
 - [docs/clients.md](./docs/clients.md): one section per AI app, and the manual JSON config
 - [docs/scopes-and-rules.md](./docs/scopes-and-rules.md): tag scopes, `SN_READ_ONLY`, per-note `ai:` rules, the Frontmatter MD Editor plugin
